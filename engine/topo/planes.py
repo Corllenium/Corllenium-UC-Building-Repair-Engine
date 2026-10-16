@@ -69,10 +69,13 @@ def cluster_planes(tri, normals, area, material, ok, quanta, facing_dot=0.9, tol
         member = np.zeros(len(tri), bool)
         member[s] = True
         tol = tol_quanta * float(np.abs(n) @ quanta)
-        for _ in range(max_refit):
+        for it in range(max_refit):
             tol = tol_quanta * float(np.abs(n) @ quanta)
+            if float(np.abs(n).max()) < 0.999:
+                tol = max(tol, 0.05)
             cand = free & (normals @ n > facing_dot)
-            cand &= np.abs((tri - p0) @ n).max(axis=1) <= tol
+            allow = tol + (0.0005 * np.linalg.norm(tri - p0, axis=2).max(axis=1) if it == 0 else 0.0)
+            cand &= np.abs((tri - p0) @ n).max(axis=1) <= allow
             cand[s] = True          # the seed defines the region; it can never reject itself
             if np.array_equal(cand, member):
                 break

@@ -1322,8 +1322,9 @@ def _region_uvs(mesh: MeshData, topo: Topology, plan: _Plan, kept: np.ndarray, f
     uv = mesh.uvs[mesh.face_vt[plan.members]]
     area = 0.5 * np.abs((tri_xy[:, 1, 0] - tri_xy[:, 0, 0]) * (tri_xy[:, 2, 1] - tri_xy[:, 0, 1])
                         - (tri_xy[:, 1, 1] - tri_xy[:, 0, 1]) * (tri_xy[:, 2, 0] - tri_xy[:, 0, 0]))
-    _, fits = cluster_uv(tri_xy, uv, area)
-    jacobian, offset = fits[0]
+    labels, fits = cluster_uv(tri_xy, uv, area)
+    best_k = max(range(len(fits)), key=lambda k: float(area[labels == k].sum()))
+    jacobian, offset = fits[best_k]
     rows = plan.vertex_xy[np.searchsorted(plan.vertex_ids, kept)] @ jacobian.T + offset
     if int(mesh.face_material[plan.members[0]]) in flat:
         rows = rows - np.floor(rows.min(axis=0))
