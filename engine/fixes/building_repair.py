@@ -273,8 +273,6 @@ def prepare_building_materials(mesh: MeshData, mtl_dict: dict) -> MeshData:
         if not untex_fids:
             continue
         if not tex_fids:
-            for uf in untex_fids:
-                drop_untex[uf] = True
             continue
 
         u_ax, v_ax = plane_basis(cn)
@@ -289,8 +287,6 @@ def prepare_building_materials(mesh: MeshData, mtl_dict: dict) -> MeshData:
                 mat_to_fids.setdefault(m_id, []).append(tf)
 
         if not tex_polys:
-            for uf in untex_fids:
-                drop_untex[uf] = True
             continue
 
         tex_union = unary_union([p for _, _, p in tex_polys])
@@ -517,8 +513,12 @@ def _triangulate_clipped_face(
     return new_pos, new_uv, new_fv, new_fvt, new_fmat, next_v_idx, next_vt_idx
 
 
-def remove_coplanar_overlaps(mesh: MeshData, overlap_ratio: float = 0.20) -> tuple[MeshData, int]:
-    """Remove coplanar overlapping duplicate/end-cap triangles and clip partial overlaps so no wall area is lost."""
+def remove_coplanar_overlaps(
+    mesh: MeshData,
+    overlap_ratio: float = 0.20,
+    drop_only: bool = False,
+) -> tuple[MeshData, int]:
+    """Remove coplanar overlapping duplicate/end-cap triangles and optionally clip partial overlaps."""
     pts = mesh.positions[mesh.face_v]
     fn = face_normals(mesh.positions, mesh.face_v, np.ones(mesh.n_faces, dtype=bool))
     clusters = cluster_coplanar_faces(mesh.positions, mesh.face_v, fn, np.ones(mesh.n_faces, dtype=bool))
@@ -567,6 +567,9 @@ def remove_coplanar_overlaps(mesh: MeshData, overlap_ratio: float = 0.20) -> tup
                 rem_area = area_f - ovl
                 if rem_area < 20.0 or ovl >= 0.88 * area_f:
                     drop_mask[f] = True
+                    continue
+                if drop_only:
+                    cov_u = cov_u.union(pl) if not cov_u.is_empty else pl
                     continue
                 rem_geom = pl.difference(cov_u).buffer(0)
                 if rem_geom.is_empty or float(rem_geom.area) < 20.0:
@@ -644,8 +647,7 @@ def restore_missing_visible_wall_faces(
     n_restored = 0
 
     for cn, fids in clusters:
-        if abs(float(cn[2])) > 0.5:
-            continue
+        is_horiz = abs(float(cn[2])) > 0.5
         bfids = [f for f in fids if f < ref_mesh.n_faces and visible_wall_mask[f]]
         afids = [f - ref_mesh.n_faces for f in fids if f >= ref_mesh.n_faces]
         if not bfids:
@@ -663,7 +665,10 @@ def restore_missing_visible_wall_faces(
                 else:
                     neg_area += float(p.area)
         a_u = unary_union(a_polys) if a_polys else Polygon()
-        dom_normal = cn if pos_area >= neg_area else -cn
+        if is_horiz:
+            dom_normal = cn if float(cn[2]) > 0.0 else -cn
+        else:
+            dom_normal = cn if pos_area >= neg_area else -cn
 
         for bf in bfids:
             p2 = np.stack([pts_b[bf] @ u_ax, pts_b[bf] @ v_ax], axis=-1)
@@ -765,6 +770,50 @@ def compact_mesh(mesh: MeshData, rings: dict | None = None) -> tuple[MeshData, d
     return out, rings_out
 
 
+def remove_cavity_liner_backfaces(mesh: MeshData) -> tuple[MeshData, int]:
+    """Drop inward-facing cavity-liner backfaces that are covered by outward-facing faces on the same plane."""
+    pts = mesh.positions[mesh.face_v]
+    fn = face_normals(mesh.positions, mesh.face_v, np.ones(mesh.n_faces, dtype=bool))
+    ok = (~np.isnan(fn).any(axis=1)) & (np.linalg.norm(fn, axis=1) > 0.5)
+    if not ok.any():
+        return mesh, 0
+    caster = EmbreeCaster(mesh.positions, mesh.face_v[ok])
+    pts_f = np.einsum("sb,fbk->fsk", BARY, pts) + 1.0 * fn[:, None, :]
+    dirs_f = np.repeat(fn[:, None, :], len(BARY), axis=1).reshape(-1, 3)
+    _, t_f = caster.first_hit(pts_f.reshape(-1, 3), dirs_f)
+    tf_med = np.median(t_f.reshape(mesh.n_faces, len(BARY)), axis=1)
+
+    clusters = cluster_coplanar_faces(mesh.positions, mesh.face_v, fn, ok)
+    drop_liner = np.zeros(mesh.n_faces, dtype=bool)
+    for cn, fids in clusters:
+        if len(fids) < 2:
+            continue
+        u_ax, v_ax = plane_basis(cn)
+        pos_f = [f for f in fids if float(np.dot(fn[f], cn)) >= 0]
+        neg_f = [f for f in fids if float(np.dot(fn[f], cn)) < 0]
+        if not pos_f or not neg_f:
+            continue
+        pos_polys = {f: Polygon(np.stack([pts[f] @ u_ax, pts[f] @ v_ax], axis=-1)) for f in pos_f}
+        neg_polys = {f: Polygon(np.stack([pts[f] @ u_ax, pts[f] @ v_ax], axis=-1)) for f in neg_f}
+        pos_u = unary_union([p for p in pos_polys.values() if p.is_valid and p.area > 0.1])
+        neg_u = unary_union([p for p in neg_polys.values() if p.is_valid and p.area > 0.1])
+        if pos_u.is_empty or neg_u.is_empty:
+            continue
+        for nf, npoly in neg_polys.items():
+            if npoly.is_valid and npoly.area > 0.1 and float(tf_med[nf]) < 22.0:
+                if float(npoly.intersection(pos_u).area) >= 0.80 * float(npoly.area):
+                    drop_liner[nf] = True
+        for pf, ppoly in pos_polys.items():
+            if ppoly.is_valid and ppoly.area > 0.1 and float(tf_med[pf]) < 22.0 and not drop_liner[pf]:
+                if float(ppoly.intersection(neg_u).area) >= 0.80 * float(ppoly.area):
+                    drop_liner[pf] = True
+
+    if not drop_liner.any():
+        return mesh, 0
+    out, _ = remove_faces(mesh, drop_liner)
+    return out, int(drop_liner.sum())
+
+
 def repair_building_floor_mesh(
     in_mesh_ckpt: MeshData,
     mtl_path: Path,
@@ -772,6 +821,7 @@ def repair_building_floor_mesh(
     """Run the complete universal building/floor repair pipeline on a CKPT17-coordinate MeshData."""
     mtl_dict = parse_mtl(mtl_path)
     mesh_prep = prepare_building_materials(in_mesh_ckpt, mtl_dict)
+    mesh_orig_vis = copy.deepcopy(mesh_prep)
 
     flatness: dict[str, float] = {}
     for name, mat in mtl_dict.items():
@@ -780,10 +830,14 @@ def repair_building_floor_mesh(
             if tp.is_file():
                 flatness[name] = min(texture_flatness(tp), 6.0)
 
+    mesh_prep, n_liners_dropped = remove_cavity_liner_backfaces(mesh_prep)
+    mesh_prep, n_pre_ovl_dropped = remove_coplanar_overlaps(mesh_prep, overlap_ratio=0.10, drop_only=True)
     in_mesh_filled, n_notches_before = fill_wall_cap_notches(mesh_prep)
 
     # Extract only horizontal downward-facing doorway soffits from solidify without deleting any original faces
-    sol_tmp = dict(FIX_STAGES)["solidify"](start_fix(copy.deepcopy(in_mesh_filled), flatness, FixProfile()))
+    sol_tmp = dict(FIX_STAGES)["solidify"](
+        start_fix(copy.deepcopy(in_mesh_filled), flatness, FixProfile(guard_size=(128, 128)))
+    )
     sol_new_mask = np.asarray(sol_tmp.solidify_result.new_faces, dtype=bool)
     n_appended_sol = int(sol_new_mask.sum())
     sol_m = sol_tmp.mesh
@@ -810,8 +864,10 @@ def repair_building_floor_mesh(
         in_mesh_filled.face_vn = np.vstack([in_mesh_filled.face_vn, np.full((len(soffit_fids), 3), -1, dtype=np.int64)])
         in_mesh_filled.face_line = np.concatenate([in_mesh_filled.face_line, np.zeros(len(soffit_fids), dtype=np.int64)])
 
-    state = start_fix(in_mesh_filled, flatness, FixProfile(solidify=False))
+    state = start_fix(in_mesh_filled, flatness, FixProfile(solidify=False, guard_size=(256, 256)))
     for st_name, st_fn in FIX_STAGES:
+        if st_name == "merge":
+            continue
         state = st_fn(state)
         if st_name == "hidden":
             ref_m = state.mesh
@@ -823,24 +879,22 @@ def repair_building_floor_mesh(
 
             caster = EmbreeCaster(state.positions_c, topo_ref.face_w[topo_ref.ok])
             tri_c = state.positions_c[topo_ref.face_w]
-            pts_f = np.einsum("sb,fbk->fsk", BARY, tri_c) + EPS_IN * fn_ref[:, None, :]
-            pts_b = np.einsum("sb,fbk->fsk", BARY, tri_c) - EPS_IN * fn_ref[:, None, :]
+            pts_f = np.einsum("sb,fbk->fsk", BARY, tri_c) + 1.0 * fn_ref[:, None, :]
+            pts_b = np.einsum("sb,fbk->fsk", BARY, tri_c) - 1.0 * fn_ref[:, None, :]
             dirs_f = np.repeat(fn_ref[:, None, :], len(BARY), axis=1).reshape(-1, 3)
             _, t_f = caster.first_hit(pts_f.reshape(-1, 3), dirs_f)
             _, t_b = caster.first_hit(pts_b.reshape(-1, 3), -dirs_f)
-            max_t_either = np.maximum(
-                t_f.reshape(ref_m.n_faces, len(BARY)).max(axis=1),
-                t_b.reshape(ref_m.n_faces, len(BARY)).max(axis=1),
-            )
+            tf_med = np.median(t_f.reshape(ref_m.n_faces, len(BARY)), axis=1)
+            tb_med = np.median(t_b.reshape(ref_m.n_faces, len(BARY)), axis=1)
+            max_t_either = np.maximum(tf_med, tb_med)
+            t_up = np.where(fn_ref[:, 2] >= 0.0, tf_med, tb_med)
 
-            untextured_mats = {i for i, mname in enumerate(ref_m.materials) if mname not in flatness}
-            is_textured = ~np.isin(ref_m.face_material, list(untextured_mats))
-            is_vert_wall = (np.abs(fn_ref[:, 2]) < 0.95) & (z_min >= z_floor - 0.5) & is_textured
-            is_elev_cap = (np.abs(fn_ref[:, 2]) >= 0.95) & (z_mean > z_floor + 5.0) & is_textured
+            is_vert_wall = (np.abs(fn_ref[:, 2]) < 0.95) & (z_min >= z_floor - 0.5)
+            is_elev_cap = (np.abs(fn_ref[:, 2]) >= 0.95) & (z_mean > z_floor + 5.0) & (t_up > 18.0)
             is_wall_or_cap = is_vert_wall | is_elev_cap
 
             kept_now = ~state.removed_hidden_full
-            has_open_room_air = is_vert_wall & (max_t_either > 18.0)
+            has_open_room_air = is_vert_wall & (max_t_either > 22.0)
             active_wall_regs = set(
                 topo_ref.face_region[(kept_now | has_open_room_air) & is_wall_or_cap].tolist()
             )
@@ -852,7 +906,7 @@ def repair_building_floor_mesh(
                 & (has_open_room_air | np.isin(topo_ref.face_region, list(active_wall_regs)))
             )
 
-            clusters = cluster_coplanar_faces(topo_ref.positions_w, topo_ref.face_w, fn_ref, topo_ref.ok & is_textured)
+            clusters = cluster_coplanar_faces(topo_ref.positions_w, topo_ref.face_w, fn_ref, topo_ref.ok)
             rescue_mask = np.zeros(ref_m.n_faces, dtype=bool)
             drop_endcap_mask = np.zeros(ref_m.n_faces, dtype=bool)
 
@@ -914,13 +968,13 @@ def repair_building_floor_mesh(
                     rescue_mask[cf] = True
                     covered_union = covered_union.union(c_poly) if not covered_union.is_empty else c_poly
 
-            untex_drop = ((~is_textured) & topo_ref.ok) | drop_endcap_mask
-            state.removed_hidden_full = (state.removed_hidden_full & (~rescue_mask)) | untex_drop
-            state.removed_pass1 = (state.removed_pass1 & (~rescue_mask)) | untex_drop
+            state.removed_hidden_full = (state.removed_hidden_full & (~rescue_mask)) | drop_endcap_mask
+            state.removed_pass1 = (state.removed_pass1 & (~rescue_mask)) | drop_endcap_mask
             state.n_removed_hidden = int(state.removed_hidden_full.sum())
 
-    res = finish_fix(state)
-    repaired = unify_single_layer_coplanar_normals(res.mesh)
+    repaired = unify_single_layer_coplanar_normals(state.mesh_overlapped)
+    repaired, _ = remove_coplanar_overlaps(repaired, overlap_ratio=0.10, drop_only=True)
+
     flat_mats = flat_material_indices(repaired, flatness)
     topo_uni = analyse_topology(repaired, flat_mats)
     m_res = merge_regions(repaired, topo_uni, flat_mats)
@@ -928,34 +982,54 @@ def repair_building_floor_mesh(
     res_rings = m_res.rings
 
     total_post_notches = 0
-    for _ in range(4):
+    for _ in range(3):
         repaired, n_post = fill_wall_cap_notches(repaired)
         if n_post == 0:
             break
         total_post_notches += n_post
+    if total_post_notches > 0:
         flat_mats = flat_material_indices(repaired, flatness)
         topo_post = analyse_topology(repaired, flat_mats)
         m_res_post = merge_regions(repaired, topo_post, flat_mats)
         repaired = m_res_post.mesh
         res_rings = m_res_post.rings
 
-    repaired, n_dropped_fin = remove_coplanar_overlaps(repaired, overlap_ratio=0.10)
-    vis_wall_mask = is_vert_wall & (max_t_either > 35.0)
-    repaired, n_restored_walls = restore_missing_visible_wall_faces(in_mesh_filled, repaired, vis_wall_mask)
+    repaired, n_dropped_fin = remove_coplanar_overlaps(repaired, overlap_ratio=0.05, drop_only=False)
+
+    pts_orig = mesh_orig_vis.positions[mesh_orig_vis.face_v]
+    fn_orig = face_normals(mesh_orig_vis.positions, mesh_orig_vis.face_v, np.ones(mesh_orig_vis.n_faces, dtype=bool))
+    ok_orig = (~np.isnan(fn_orig).any(axis=1)) & (np.linalg.norm(fn_orig, axis=1) > 0.5)
+    caster_orig = EmbreeCaster(mesh_orig_vis.positions, mesh_orig_vis.face_v[ok_orig])
+    pf_orig = np.einsum("sb,fbk->fsk", BARY, pts_orig) + 1.0 * fn_orig[:, None, :]
+    pb_orig = np.einsum("sb,fbk->fsk", BARY, pts_orig) - 1.0 * fn_orig[:, None, :]
+    df_orig = np.repeat(fn_orig[:, None, :], len(BARY), axis=1).reshape(-1, 3)
+    _, tf_o = caster_orig.first_hit(pf_orig.reshape(-1, 3), df_orig)
+    _, tb_o = caster_orig.first_hit(pb_orig.reshape(-1, 3), -df_orig)
+    tf_o_max = tf_o.reshape(mesh_orig_vis.n_faces, len(BARY)).max(axis=1)
+    tb_o_max = tb_o.reshape(mesh_orig_vis.n_faces, len(BARY)).max(axis=1)
+    tup_o = np.where(fn_orig[:, 2] >= 0.0, tf_o_max, tb_o_max)
+    vis_surface_mask = ok_orig & (
+        ((np.abs(fn_orig[:, 2]) > 0.5) & np.isinf(tup_o))
+        | ((np.abs(fn_orig[:, 2]) <= 0.5) & (np.maximum(tf_o_max, tb_o_max) > 40.0))
+    )
+    repaired, n_restored_walls = restore_missing_visible_wall_faces(
+        mesh_orig_vis, repaired, vis_surface_mask, min_missing_area=20.0
+    )
     if n_dropped_fin > 0 or n_restored_walls > 0:
         flat_mats = flat_material_indices(repaired, flatness)
         topo_fin = analyse_topology(repaired, flat_mats)
         m_res_fin = merge_regions(repaired, topo_fin, flat_mats)
         repaired = m_res_fin.mesh
         res_rings = m_res_fin.rings
+        repaired, _ = remove_coplanar_overlaps(repaired, overlap_ratio=0.05, drop_only=False)
 
     repaired, res_rings = compact_mesh(repaired, res_rings)
 
     stats = {
-        "n_removed_hidden": int(state.n_removed_hidden),
+        "n_removed_hidden": int(state.n_removed_hidden + n_liners_dropped + n_pre_ovl_dropped),
         "n_solidified": len(soffit_fids),
         "n_holes_filled": int(n_notches_before + total_post_notches),
-        "n_flipped": int(getattr(res, "n_flipped", 0)),
+        "n_flipped": int(getattr(state, "n_flipped", 0)),
         "merge_report": m_res.report,
     }
     return repaired, res_rings, stats
