@@ -7,6 +7,7 @@ from engine.fixes.building_repair import (
     cluster_coplanar_faces,
     compact_mesh,
     remove_coplanar_overlaps,
+    restore_missing_visible_wall_faces,
 )
 from engine.model import MeshData
 from engine.topo.planes import face_normals
@@ -116,3 +117,44 @@ def test_compact_mesh_strips_unreferenced_vertices_and_uvs() -> None:
     assert compacted.face_v.tolist() == [[0, 1, 2]]
     assert compacted.face_vt.tolist() == [[0, 1, 2]]
     assert rings_out[0]["outer"] == [0, 1, 2]
+
+
+def test_remove_coplanar_overlaps_clips_partial_overlap_without_losing_wall_area() -> None:
+    positions = np.array(
+        [
+            [0.0, 23500.0, 0.0],
+            [60.0, 23500.0, 0.0],
+            [60.0, 23500.0, 60.0],
+            [0.0, 23500.0, 60.0],
+            [30.0, 23500.0, 0.0],
+            [100.0, 23500.0, 0.0],
+            [100.0, 23500.0, 60.0],
+        ],
+        dtype=np.float64,
+    )
+    face_v = np.array([[0, 1, 2], [0, 2, 3], [4, 5, 6]], dtype=np.int64)
+    face_mat = np.array([0, 0, 1], dtype=np.int64)
+    mesh = _make_mesh(positions, face_v, face_mat, ["mat_dom", "mat_part"])
+    cleaned, n_mod = remove_coplanar_overlaps(mesh, overlap_ratio=0.10)
+    assert n_mod == 1
+    assert 1 in set(cleaned.face_material.tolist())
+
+
+def test_restore_missing_visible_wall_faces_recovers_dropped_wall_polygon() -> None:
+    positions = np.array(
+        [
+            [0.0, 23500.0, 0.0],
+            [50.0, 23500.0, 0.0],
+            [50.0, 23500.0, 50.0],
+            [0.0, 23500.0, 50.0],
+        ],
+        dtype=np.float64,
+    )
+    ref_fv = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int64)
+    ref_mesh = _make_mesh(positions, ref_fv, np.array([0, 0]), ["mat_wall"])
+    rep_mesh = _make_mesh(positions, np.array([[0, 1, 2]], dtype=np.int64), np.array([0]), ["mat_wall"])
+    vis_mask = np.array([True, True], dtype=bool)
+    restored, n_rest = restore_missing_visible_wall_faces(ref_mesh, rep_mesh, vis_mask, min_missing_area=20.0)
+    assert n_rest == 1
+    assert restored.n_faces >= 2
+

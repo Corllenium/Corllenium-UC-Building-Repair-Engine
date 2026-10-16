@@ -18,6 +18,7 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 import numpy as np
+import shapely
 from shapely.geometry import Polygon
 from shapely.ops import unary_union
 
@@ -37,7 +38,7 @@ def cluster_coplanar_faces(
     face_v: np.ndarray,
     fn: np.ndarray,
     valid_mask: np.ndarray,
-    normal_dot_tol: float = 0.999,
+    normal_dot_tol: float = 0.998,
     dist_tol: float = 0.75,
 ) -> list[tuple[np.ndarray, list[int]]]:
     """Cluster faces into exact geometric planes without rounding-boundary bucket splits."""
@@ -56,33 +57,40 @@ def cluster_coplanar_faces(
                     cn_arr[idx] = -n
                 break
 
-    # Sort by coarse normal component and plane offset for fast sweep clustering
-    d_coarse = np.einsum("ij,ij->i", pts[fids, 0], cn_arr)
-    order = np.lexsort((d_coarse, np.round(cn_arr[:, 2], 1), np.round(cn_arr[:, 1], 1), np.round(cn_arr[:, 0], 1)))
-    clusters: list[tuple[np.ndarray, float, np.ndarray, list[int]]] = []
+    # Seed plane clusters from largest triangles first so cluster normals are never skewed by tiny slivers
+    tri_f = pts[fids]
+    areas = 0.5 * np.linalg.norm(np.cross(tri_f[:, 1] - tri_f[:, 0], tri_f[:, 2] - tri_f[:, 0]), axis=1)
+    order = np.argsort(-areas, kind="stable")
+    clusters: list[tuple[np.ndarray, np.ndarray, list[int]]] = []
+    buckets: dict[tuple[float, float, float], list[int]] = {}
     for idx in order:
         f = int(fids[idx])
         cn = cn_arr[idx]
-        p0 = pts[f, 0]
-        d0 = float(np.dot(p0, cn))
+        p0 = pts[f].mean(axis=0)
+        nb = (round(float(cn[0]), 1), round(float(cn[1]), 1), round(float(cn[2]), 1))
         matched = False
-        # Search recent clusters with similar normal
-        for c_idx in range(len(clusters) - 1, max(-1, len(clusters) - 64), -1):
-            c_n, c_d, c_p0, c_list = clusters[c_idx]
-            if float(np.dot(cn, c_n)) >= normal_dot_tol and abs(float(np.dot(p0 - c_p0, c_n))) <= dist_tol:
-                c_list.append(f)
-                matched = True
+        for dx in (-0.1, 0.0, 0.1):
+            for dy in (-0.1, 0.0, 0.1):
+                for dz in (-0.1, 0.0, 0.1):
+                    key = (round(nb[0] + dx, 1), round(nb[1] + dy, 1), round(nb[2] + dz, 1))
+                    for c_idx in buckets.get(key, ()):
+                        c_n, c_p0, c_list = clusters[c_idx]
+                        if float(np.dot(cn, c_n)) >= normal_dot_tol and abs(float(np.dot(p0 - c_p0, c_n))) <= dist_tol:
+                            c_list.append(f)
+                            matched = True
+                            break
+                    if matched:
+                        break
+                if matched:
+                    break
+            if matched:
                 break
         if not matched:
-            for c_n, c_d, c_p0, c_list in clusters:
-                if float(np.dot(cn, c_n)) >= normal_dot_tol and abs(float(np.dot(p0 - c_p0, c_n))) <= dist_tol:
-                    c_list.append(f)
-                    matched = True
-                    break
-        if not matched:
-            clusters.append((cn, d0, p0, [f]))
+            new_cid = len(clusters)
+            clusters.append((cn, p0, [f]))
+            buckets.setdefault(nb, []).append(new_cid)
 
-    return [(c_n, c_list) for c_n, _, _, c_list in clusters]
+    return [(c_n, c_list) for c_n, _, c_list in clusters]
 
 
 def fill_wall_cap_notches(mesh: MeshData) -> tuple[MeshData, int]:
@@ -408,24 +416,136 @@ def unify_single_layer_coplanar_normals(mesh: MeshData) -> MeshData:
     return out
 
 
+def _triangulate_clipped_face(
+    pts_f: np.ndarray,
+    p2_f: np.ndarray,
+    orig_fv: np.ndarray,
+    orig_fvt: np.ndarray,
+    uvs_f: np.ndarray | None,
+    f_normal: np.ndarray,
+    f_mat: int,
+    rem_geom,
+    next_v_idx: int,
+    next_vt_idx: int,
+) -> tuple[list[np.ndarray], list[np.ndarray], list[list[int]], list[list[int]], list[int], int, int]:
+    """Triangulate a 2D clipped polygon `rem_geom` inside triangle `pts_f` with exact barycentric 3D/UV interpolation."""
+    new_pos: list[np.ndarray] = []
+    new_uv: list[np.ndarray] = []
+    new_fv: list[list[int]] = []
+    new_fvt: list[list[int]] = []
+    new_fmat: list[int] = []
+
+    try:
+        simp_geom = rem_geom.simplify(0.02, preserve_topology=True).buffer(0)
+        if not simp_geom.is_empty and float(simp_geom.area) >= 15.0:
+            rem_geom = simp_geom
+        cdt = shapely.constrained_delaunay_triangles(rem_geom)
+        parts = list(cdt.geoms) if hasattr(cdt, "geoms") else [cdt]
+        valid_parts = [p for p in parts if isinstance(p, Polygon) and p.is_valid and float(p.area) >= 2.0]
+        if not valid_parts:
+            return new_pos, new_uv, new_fv, new_fvt, new_fmat, next_v_idx, next_vt_idx
+    except Exception:
+        return new_pos, new_uv, new_fv, new_fvt, new_fmat, next_v_idx, next_vt_idx
+
+    q0, q1, q2 = p2_f
+    v0_2d = q1 - q0
+    v1_2d = q2 - q0
+    det = float(v0_2d[0] * v1_2d[1] - v0_2d[1] * v1_2d[0])
+    if abs(det) < 1e-6:
+        return new_pos, new_uv, new_fv, new_fvt, new_fmat, next_v_idx, next_vt_idx
+
+    P0, P1, P2 = pts_f
+    has_uvs = uvs_f is not None
+    if has_uvs:
+        UV0, UV1, UV2 = uvs_f
+    else:
+        UV0 = UV1 = UV2 = np.zeros(2, dtype=np.float64)
+
+    vert_cache: dict[tuple[float, float], tuple[int, int, np.ndarray]] = {}
+    for part in valid_parts:
+        tri_xy = np.asarray(part.exterior.coords[:3], dtype=np.float64)
+        if len(tri_xy) < 3:
+            continue
+        tri_v: list[int] = []
+        tri_vt: list[int] = []
+        tri_p3d: list[np.ndarray] = []
+        for qx, qy in tri_xy:
+            q_pt = np.array([qx, qy], dtype=np.float64)
+            d_orig = np.linalg.norm(p2_f - q_pt[None, :], axis=1)
+            k_min = int(np.argmin(d_orig))
+            if float(d_orig[k_min]) <= 0.05 and int(orig_fv[k_min]) >= 0:
+                vi = int(orig_fv[k_min])
+                vti = int(orig_fvt[k_min])
+                p3d = pts_f[k_min]
+            else:
+                key = (round(float(qx), 3), round(float(qy), 3))
+                if key in vert_cache:
+                    vi, vti, p3d = vert_cache[key]
+                else:
+                    v2_2d = q_pt - q0
+                    l1 = float(v2_2d[0] * v1_2d[1] - v2_2d[1] * v1_2d[0]) / det
+                    l2 = float(v0_2d[0] * v2_2d[1] - v0_2d[1] * v2_2d[0]) / det
+                    l0 = 1.0 - l1 - l2
+                    p3d = np.round(l0 * P0 + l1 * P1 + l2 * P2, 2)
+                    vi = next_v_idx
+                    next_v_idx += 1
+                    new_pos.append(p3d)
+                    if has_uvs:
+                        uv2d = l0 * UV0 + l1 * UV1 + l2 * UV2
+                        vti = next_vt_idx
+                        next_vt_idx += 1
+                        new_uv.append(uv2d)
+                    else:
+                        vti = -1
+                    vert_cache[key] = (vi, vti, p3d)
+            tri_v.append(vi)
+            tri_vt.append(vti)
+            tri_p3d.append(p3d)
+
+        if len({tri_v[0], tri_v[1], tri_v[2]}) < 3:
+            continue
+        cr = np.cross(tri_p3d[1] - tri_p3d[0], tri_p3d[2] - tri_p3d[0])
+        if float(np.linalg.norm(cr)) < 1e-3:
+            continue
+        if float(np.dot(cr, f_normal)) < 0.0:
+            tri_v = [tri_v[0], tri_v[2], tri_v[1]]
+            tri_vt = [tri_vt[0], tri_vt[2], tri_vt[1]]
+        new_fv.append(tri_v)
+        new_fvt.append(tri_vt)
+        new_fmat.append(f_mat)
+
+    return new_pos, new_uv, new_fv, new_fvt, new_fmat, next_v_idx, next_vt_idx
+
+
 def remove_coplanar_overlaps(mesh: MeshData, overlap_ratio: float = 0.20) -> tuple[MeshData, int]:
-    """Remove coplanar overlapping duplicate/end-cap triangles across all planes using exact plane clustering."""
+    """Remove coplanar overlapping duplicate/end-cap triangles and clip partial overlaps so no wall area is lost."""
     pts = mesh.positions[mesh.face_v]
     fn = face_normals(mesh.positions, mesh.face_v, np.ones(mesh.n_faces, dtype=bool))
     clusters = cluster_coplanar_faces(mesh.positions, mesh.face_v, fn, np.ones(mesh.n_faces, dtype=bool))
 
     drop_mask = np.zeros(mesh.n_faces, dtype=bool)
+    new_pos_list: list[np.ndarray] = []
+    new_uv_list: list[np.ndarray] = []
+    new_fv_list: list[list[int]] = []
+    new_fvt_list: list[list[int]] = []
+    new_fmat_list: list[int] = []
+    has_uvs = mesh.uvs is not None and len(mesh.uvs) > 0 and mesh.face_vt is not None
+    next_v_idx = len(mesh.positions)
+    next_vt_idx = len(mesh.uvs) if has_uvs else 0
+
     for cn, fids in clusters:
         if len(fids) < 2:
             continue
         u_ax, v_ax = plane_basis(cn)
         mat_area: dict[int, float] = {}
         poly_p: dict[int, Polygon] = {}
+        p2_map: dict[int, np.ndarray] = {}
         for f in fids:
             p2 = np.stack([pts[f] @ u_ax, pts[f] @ v_ax], axis=-1)
             poly = Polygon(p2)
             if poly.is_valid and poly.area > 0.1:
                 poly_p[f] = poly
+                p2_map[f] = p2
                 m_id = int(mesh.face_material[f])
                 mat_area[m_id] = mat_area.get(m_id, 0.0) + float(poly.area)
         is_hs = abs(float(cn[2])) > 0.5
@@ -441,16 +561,157 @@ def remove_coplanar_overlaps(mesh: MeshData, overlap_ratio: float = 0.20) -> tup
         cov_u = Polygon()
         for f in fids_sorted:
             pl = poly_p[f]
+            area_f = float(pl.area)
             ovl = float(pl.intersection(cov_u).area) if not cov_u.is_empty else 0.0
-            if ovl > overlap_ratio * float(pl.area) or ovl > 5.0:
-                drop_mask[f] = True
+            if ovl > overlap_ratio * area_f or ovl > 5.0:
+                rem_area = area_f - ovl
+                if rem_area < 20.0 or ovl >= 0.88 * area_f:
+                    drop_mask[f] = True
+                    continue
+                rem_geom = pl.difference(cov_u).buffer(0)
+                if rem_geom.is_empty or float(rem_geom.area) < 20.0:
+                    drop_mask[f] = True
+                    continue
+                orig_fvt = mesh.face_vt[f] if has_uvs else np.array([-1, -1, -1], dtype=np.int64)
+                uvs_f = mesh.uvs[orig_fvt] if (has_uvs and (orig_fvt >= 0).all()) else None
+                npos, nuv, nfv, nfvt, nfmat, next_v_idx, next_vt_idx = _triangulate_clipped_face(
+                    pts[f], p2_map[f], mesh.face_v[f], orig_fvt, uvs_f, fn[f], int(mesh.face_material[f]),
+                    rem_geom, next_v_idx, next_vt_idx,
+                )
+                if nfv:
+                    drop_mask[f] = True
+                    new_pos_list.extend(npos)
+                    new_uv_list.extend(nuv)
+                    new_fv_list.extend(nfv)
+                    new_fvt_list.extend(nfvt)
+                    new_fmat_list.extend(nfmat)
+                    cov_u = cov_u.union(pl) if not cov_u.is_empty else pl
                 continue
+
             cov_u = cov_u.union(pl) if not cov_u.is_empty else pl
 
-    if not drop_mask.any():
+    if not drop_mask.any() and not new_fv_list:
         return mesh, 0
     out, _ = remove_faces(mesh, drop_mask)
+    if new_fv_list:
+        if new_pos_list:
+            out.positions = np.vstack([out.positions, np.asarray(new_pos_list, dtype=np.float64)])
+        if has_uvs and new_uv_list:
+            out.uvs = np.vstack([out.uvs, np.asarray(new_uv_list, dtype=np.float64)])
+        out.face_v = np.vstack([out.face_v, np.asarray(new_fv_list, dtype=np.int64)])
+        if out.face_vt is not None:
+            out.face_vt = np.vstack([out.face_vt, np.asarray(new_fvt_list, dtype=np.int64)])
+        if out.face_vn is not None:
+            out.face_vn = np.vstack([out.face_vn, np.full((len(new_fv_list), 3), -1, dtype=np.int64)])
+        out.face_material = np.concatenate([out.face_material, np.asarray(new_fmat_list, dtype=np.int64)])
+        out.face_line = np.concatenate([out.face_line, np.zeros(len(new_fv_list), dtype=np.int64)])
     return out, int(drop_mask.sum())
+
+
+def restore_missing_visible_wall_faces(
+    ref_mesh: MeshData,
+    repaired_mesh: MeshData,
+    visible_wall_mask: np.ndarray,
+    min_missing_area: float = 35.0,
+) -> tuple[MeshData, int]:
+    """Restore any visible vertical wall region from `ref_mesh` that is uncovered in `repaired_mesh`."""
+    pts_b = ref_mesh.positions[ref_mesh.face_v]
+    fn_b = face_normals(ref_mesh.positions, ref_mesh.face_v, np.ones(ref_mesh.n_faces, dtype=bool))
+    pts_a = repaired_mesh.positions[repaired_mesh.face_v]
+    fn_a = face_normals(repaired_mesh.positions, repaired_mesh.face_v, np.ones(repaired_mesh.n_faces, dtype=bool))
+
+    all_pos = np.vstack([ref_mesh.positions, repaired_mesh.positions])
+    all_fv = np.vstack([ref_mesh.face_v, repaired_mesh.face_v + len(ref_mesh.positions)])
+    all_fn = np.vstack([fn_b, fn_a])
+    valid_all = np.concatenate([visible_wall_mask, np.ones(repaired_mesh.n_faces, dtype=bool)])
+    clusters = cluster_coplanar_faces(all_pos, all_fv, all_fn, valid_all)
+
+    has_uvs = (
+        repaired_mesh.uvs is not None
+        and len(repaired_mesh.uvs) > 0
+        and repaired_mesh.face_vt is not None
+        and ref_mesh.uvs is not None
+        and len(ref_mesh.uvs) > 0
+        and ref_mesh.face_vt is not None
+    )
+    next_v_idx = len(repaired_mesh.positions)
+    next_vt_idx = len(repaired_mesh.uvs) if has_uvs else 0
+    new_pos_list: list[np.ndarray] = []
+    new_uv_list: list[np.ndarray] = []
+    new_fv_list: list[list[int]] = []
+    new_fvt_list: list[list[int]] = []
+    new_fmat_list: list[int] = []
+    n_restored = 0
+
+    for cn, fids in clusters:
+        if abs(float(cn[2])) > 0.5:
+            continue
+        bfids = [f for f in fids if f < ref_mesh.n_faces and visible_wall_mask[f]]
+        afids = [f - ref_mesh.n_faces for f in fids if f >= ref_mesh.n_faces]
+        if not bfids:
+            continue
+        u_ax, v_ax = plane_basis(cn)
+        a_polys: list[Polygon] = []
+        pos_area = 0.0
+        neg_area = 0.0
+        for af in afids:
+            p = Polygon(np.stack([pts_a[af] @ u_ax, pts_a[af] @ v_ax], axis=-1))
+            if p.is_valid and p.area > 0.5:
+                a_polys.append(p)
+                if float(np.dot(fn_a[af], cn)) >= 0.0:
+                    pos_area += float(p.area)
+                else:
+                    neg_area += float(p.area)
+        a_u = unary_union(a_polys) if a_polys else Polygon()
+        dom_normal = cn if pos_area >= neg_area else -cn
+
+        for bf in bfids:
+            p2 = np.stack([pts_b[bf] @ u_ax, pts_b[bf] @ v_ax], axis=-1)
+            pl = Polygon(p2)
+            if not pl.is_valid or float(pl.area) < min_missing_area:
+                continue
+            rem_geom = pl.difference(a_u).buffer(0) if not a_u.is_empty else pl
+            if rem_geom.is_empty or float(rem_geom.area) < min_missing_area or float(rem_geom.area) < 0.25 * float(pl.area):
+                continue
+            orig_fvt = ref_mesh.face_vt[bf] if has_uvs else np.array([-1, -1, -1], dtype=np.int64)
+            uvs_f = ref_mesh.uvs[orig_fvt] if (has_uvs and (orig_fvt >= 0).all()) else None
+            target_n = dom_normal if len(afids) > 0 else fn_b[bf]
+            npos, nuv, nfv, nfvt, nfmat, next_v_idx, next_vt_idx = _triangulate_clipped_face(
+                pts_b[bf],
+                p2,
+                np.array([-1, -1, -1], dtype=np.int64),
+                np.array([-1, -1, -1], dtype=np.int64),
+                uvs_f,
+                target_n,
+                int(ref_mesh.face_material[bf]),
+                rem_geom,
+                next_v_idx,
+                next_vt_idx,
+            )
+            if nfv:
+                new_pos_list.extend(npos)
+                new_uv_list.extend(nuv)
+                new_fv_list.extend(nfv)
+                new_fvt_list.extend(nfvt)
+                new_fmat_list.extend(nfmat)
+                a_u = a_u.union(rem_geom) if not a_u.is_empty else rem_geom
+                n_restored += 1
+
+    if not new_fv_list:
+        return repaired_mesh, 0
+    out = copy.deepcopy(repaired_mesh)
+    if new_pos_list:
+        out.positions = np.vstack([out.positions, np.asarray(new_pos_list, dtype=np.float64)])
+    if has_uvs and new_uv_list:
+        out.uvs = np.vstack([out.uvs, np.asarray(new_uv_list, dtype=np.float64)])
+    out.face_v = np.vstack([out.face_v, np.asarray(new_fv_list, dtype=np.int64)])
+    if out.face_vt is not None:
+        out.face_vt = np.vstack([out.face_vt, np.asarray(new_fvt_list, dtype=np.int64)])
+    if out.face_vn is not None:
+        out.face_vn = np.vstack([out.face_vn, np.full((len(new_fv_list), 3), -1, dtype=np.int64)])
+    out.face_material = np.concatenate([out.face_material, np.asarray(new_fmat_list, dtype=np.int64)])
+    out.face_line = np.concatenate([out.face_line, np.zeros(len(new_fv_list), dtype=np.int64)])
+    return out, n_restored
 
 
 def compact_mesh(mesh: MeshData, rings: dict | None = None) -> tuple[MeshData, dict]:
@@ -679,7 +940,9 @@ def repair_building_floor_mesh(
         res_rings = m_res_post.rings
 
     repaired, n_dropped_fin = remove_coplanar_overlaps(repaired, overlap_ratio=0.10)
-    if n_dropped_fin > 0:
+    vis_wall_mask = is_vert_wall & (max_t_either > 35.0)
+    repaired, n_restored_walls = restore_missing_visible_wall_faces(in_mesh_filled, repaired, vis_wall_mask)
+    if n_dropped_fin > 0 or n_restored_walls > 0:
         flat_mats = flat_material_indices(repaired, flatness)
         topo_fin = analyse_topology(repaired, flat_mats)
         m_res_fin = merge_regions(repaired, topo_fin, flat_mats)
