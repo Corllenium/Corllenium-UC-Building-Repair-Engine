@@ -356,6 +356,515 @@ def heal_walkable_floor_slab_cracks(mesh: MeshData) -> tuple[MeshData, int]:
     return out, healed_holes
 
 
+def _tri_quality_ok(tri_m: np.ndarray, min_area_m2: float = 1e-4, min_angle_deg: float = 1.0) -> bool:
+    """Reject zero-area or razor-thin (<1 deg) earcut slivers."""
+    e0 = tri_m[1] - tri_m[0]
+    e1 = tri_m[2] - tri_m[1]
+    e2 = tri_m[0] - tri_m[2]
+    l0 = float(np.linalg.norm(e0))
+    l1 = float(np.linalg.norm(e1))
+    l2 = float(np.linalg.norm(e2))
+    if min(l0, l1, l2) < 1e-4:
+        return False
+    area = 0.5 * float(np.linalg.norm(np.cross(e0, -e2)))
+    if area < min_area_m2:
+        return False
+    c0 = float(np.clip(np.dot(e0, -e2) / (l0 * l2), -1.0, 1.0))
+    c1 = float(np.clip(np.dot(-e0, e1) / (l0 * l1), -1.0, 1.0))
+    c2 = float(np.clip(np.dot(-e1, e2) / (l1 * l2), -1.0, 1.0))
+    min_rad = min(float(np.arccos(c0)), float(np.arccos(c1)), float(np.arccos(c2)))
+    return min_rad >= float(np.deg2rad(min_angle_deg))
+
+
+def _resolve_existing_material_id(
+    raw_ckpt: MeshData,
+    raw_fid: int,
+    out_mesh: MeshData,
+    mat_index: dict[str, int],
+    mp: Polygon,
+    touching_fids: list[tuple[int, Polygon]],
+) -> int:
+    """Reuse an existing `out_mesh` material ID without creating duplicate non-TwoSided slots."""
+    raw_mat_id = int(raw_ckpt.face_material[raw_fid]) if raw_ckpt.face_material is not None else -1
+    if 0 <= raw_mat_id < len(raw_ckpt.materials):
+        mname = raw_ckpt.materials[raw_mat_id]
+        if mname in mat_index:
+            return mat_index[mname]
+    # Prefer the touching surviving repaired face's material on the same plane
+    if touching_fids:
+        mp_buf = mp.buffer(0.03, join_style=2)
+        best_fid = touching_fids[0][0]
+        best_ov = -1.0
+        for cand_fid, cand_q in touching_fids:
+            if not cand_q.intersects(mp_buf):
+                continue
+            ov = float(cand_q.boundary.intersection(mp_buf).length)
+            if ov > best_ov:
+                best_ov = ov
+                best_fid = cand_fid
+        return int(out_mesh.face_material[best_fid])
+    if 0 <= raw_mat_id < len(raw_ckpt.materials):
+        mname = raw_ckpt.materials[raw_mat_id]
+        mat_index[mname] = len(out_mesh.materials)
+        out_mesh.materials.append(mname)
+        return mat_index[mname]
+    return -1
+
+
+def restore_missing_horizontal_slab_fragments(
+    raw_ckpt: MeshData,
+    repaired: MeshData,
+    exclude_mask: np.ndarray | None = None,
+) -> tuple[MeshData, int]:
+    """Restore missing diagonal slivers & culled half-quads on surviving TRUE horizontal treads/landings from RAW."""
+    if raw_ckpt.n_faces == 0 or repaired.n_faces == 0:
+        return repaired, 0
+
+    fn_r = face_normals(raw_ckpt.positions, raw_ckpt.face_v, np.ones(raw_ckpt.n_faces, dtype=bool))
+    fn_v = face_normals(repaired.positions, repaired.face_v, np.ones(repaired.n_faces, dtype=bool))
+    pts_r = raw_ckpt.positions * INCH_TO_METRE
+    pts_v = repaired.positions * INCH_TO_METRE
+
+    z_span_v = pts_v[repaired.face_v, 2].max(axis=1) - pts_v[repaired.face_v, 2].min(axis=1)
+    z_span_r = pts_r[raw_ckpt.face_v, 2].max(axis=1) - pts_r[raw_ckpt.face_v, 2].min(axis=1)
+    # Strict horizontal only (|nz| > 0.995 & z_span < 5mm) so sloped stair handrails are NEVER flattened!
+    v_horiz = (~np.isnan(fn_v).any(axis=1)) & (np.abs(fn_v[:, 2]) > 0.995) & (z_span_v < 0.005)
+    r_horiz = (~np.isnan(fn_r).any(axis=1)) & (np.abs(fn_r[:, 2]) > 0.995) & (z_span_r < 0.005)
+    if exclude_mask is not None and len(exclude_mask) == raw_ckpt.n_faces:
+        r_horiz = r_horiz & (~exclude_mask)
+    if not np.any(v_horiz) or not np.any(r_horiz):
+        return repaired, 0
+
+    # Group surviving repaired horizontal faces by (2cm elevation bin, normal sign)
+    v_levels: dict[tuple[int, int], list[tuple[int, Polygon]]] = {}
+    for fid in np.flatnonzero(v_horiz):
+        fv = repaired.face_v[fid]
+        tri = pts_v[fv]
+        zm = float(tri[:, 2].mean())
+        zbin = int(round(zm / 0.02))
+        sgn = 1 if fn_v[fid, 2] > 0 else -1
+        poly = Polygon([(float(tri[0, 0]), float(tri[0, 1])), (float(tri[1, 0]), float(tri[1, 1])), (float(tri[2, 0]), float(tri[2, 1]))]).buffer(0)
+        if isinstance(poly, Polygon) and poly.area > 1e-5:
+            v_levels.setdefault((zbin, sgn), []).append((int(fid), poly))
+
+    if not v_levels:
+        return repaired, 0
+
+    v_unions: dict[tuple[int, int], Any] = {}
+    for key, fpolys in v_levels.items():
+        u = unary_union([p for _, p in fpolys])
+        if not u.is_valid:
+            u = u.buffer(0)
+        if not u.is_empty:
+            v_unions[key] = u
+
+    def _poly_parts(geom: Any) -> list[Polygon]:
+        if geom.is_empty:
+            return []
+        if isinstance(geom, Polygon):
+            return [geom]
+        out_p: list[Polygon] = []
+        for sub in getattr(geom, "geoms", ()):
+            out_p.extend(_poly_parts(sub))
+        return out_p
+
+    def _shares_diagonal_hypotenuse(mp: Polygon, v2_u: Any) -> bool:
+        try:
+            shared = mp.boundary.intersection(v2_u.boundary.buffer(0.015))
+        except Exception:
+            return False
+        if shared.is_empty:
+            return False
+        coords_runs: list[list[tuple[float, float]]] = []
+        if hasattr(shared, "geoms"):
+            for g in shared.geoms:
+                if hasattr(g, "coords"):
+                    coords_runs.append(list(g.coords))
+        elif hasattr(shared, "coords"):
+            coords_runs.append(list(shared.coords))
+        for run in coords_runs:
+            for (x0, y0), (x1, y1) in zip(run, run[1:]):
+                dx, dy = abs(x1 - x0), abs(y1 - y0)
+                if dx > 0.25 and dy > 0.25 and (dx * dx + dy * dy) ** 0.5 > 0.45:
+                    return True
+        return False
+
+    out = copy.deepcopy(repaired)
+    has_uvs = out.uvs is not None and len(out.uvs) > 0 and out.face_vt is not None
+    raw_has_uvs = raw_ckpt.uvs is not None and len(raw_ckpt.uvs) > 0 and raw_ckpt.face_vt is not None
+    mat_index = {name: i for i, name in enumerate(out.materials)}
+
+    new_pos_list: list[np.ndarray] = []
+    new_uv_list: list[np.ndarray] = []
+    new_fv_list: list[list[int]] = []
+    new_fvt_list: list[list[int]] = []
+    new_fmat_list: list[int] = []
+    next_v = len(out.positions)
+    next_vt = len(out.uvs) if has_uvs else 0
+    restored_parts = 0
+
+    for fid in np.flatnonzero(r_horiz):
+        fv = raw_ckpt.face_v[fid]
+        tri = pts_r[fv]
+        zm = float(tri[:, 2].mean())
+        zbin = int(round(zm / 0.02))
+        sgn = 1 if fn_r[fid, 2] > 0 else -1
+
+        matched_key = None
+        for zb in (zbin, zbin - 1, zbin + 1):
+            if (zb, sgn) in v_unions:
+                matched_key = (zb, sgn)
+                break
+        if matched_key is None:
+            continue
+        matched_u = v_unions[matched_key]
+        touching_fids = v_levels[matched_key]
+
+        rpoly = Polygon([(float(tri[0, 0]), float(tri[0, 1])), (float(tri[1, 0]), float(tri[1, 1])), (float(tri[2, 0]), float(tri[2, 1]))]).buffer(0)
+        if not isinstance(rpoly, Polygon) or rpoly.area < 0.005:
+            continue
+        if not rpoly.intersects(matched_u.buffer(0.015)):
+            continue
+
+        missing = rpoly.difference(matched_u)
+        if missing.is_empty:
+            continue
+        if not missing.is_valid:
+            missing = missing.buffer(0)
+
+        uv_affine: np.ndarray | None = None
+        if has_uvs and raw_has_uvs and (raw_ckpt.face_vt[fid] >= 0).all():
+            mat_xy = np.column_stack([tri[:, 0], tri[:, 1], np.ones(3, dtype=np.float64)])
+            if abs(float(np.linalg.det(mat_xy))) > 1e-8:
+                try:
+                    uv_affine = np.linalg.solve(mat_xy, raw_ckpt.uvs[raw_ckpt.face_vt[fid]])
+                except np.linalg.LinAlgError:
+                    uv_affine = None
+
+        z_in = float(np.median(raw_ckpt.positions[fv, 2]))
+        for mp in _poly_parts(missing):
+            if float(mp.area) < 0.001:
+                continue
+            is_narrow_sliver = float(mp.area) < 0.60 and mp.buffer(-0.22, join_style=2).is_empty
+            is_diag_half_quad = _shares_diagonal_hypotenuse(mp, matched_u)
+            if not (is_narrow_sliver or is_diag_half_quad):
+                continue
+            try:
+                v2d, f2d = trimesh.creation.triangulate_polygon(mp, engine="earcut")
+            except Exception:
+                continue
+            if len(f2d) == 0 or len(v2d) == 0:
+                continue
+            v3d_in = np.column_stack([
+                v2d[:, 0] / INCH_TO_METRE,
+                v2d[:, 1] / INCH_TO_METRE,
+                np.full(len(v2d), z_in, dtype=np.float64),
+            ])
+            v3d_m = v3d_in * INCH_TO_METRE
+            p0, p1, p2 = v3d_in[f2d[:, 0]], v3d_in[f2d[:, 1]], v3d_in[f2d[:, 2]]
+            cz = (p1[:, 0] - p0[:, 0]) * (p2[:, 1] - p0[:, 1]) - (p1[:, 1] - p0[:, 1]) * (p2[:, 0] - p0[:, 0])
+            f_fixed = f2d.copy()
+            want_flip = (cz < 0) if sgn > 0 else (cz > 0)
+            if np.any(want_flip):
+                f_fixed[want_flip] = f_fixed[want_flip][:, [0, 2, 1]]
+
+            good_tris = [t for t in f_fixed if _tri_quality_ok(v3d_m[t])]
+            if not good_tris:
+                continue
+
+            dst_mat_id = _resolve_existing_material_id(raw_ckpt, int(fid), out, mat_index, mp, touching_fids)
+            if uv_affine is not None:
+                v2_uv = np.column_stack([v2d[:, 0], v2d[:, 1], np.ones(len(v2d), dtype=np.float64)]) @ uv_affine
+            else:
+                v2_uv = np.column_stack([v2d[:, 0] * 0.25, v2d[:, 1] * 0.25])
+
+            new_pos_list.append(v3d_in)
+            if has_uvs:
+                new_uv_list.append(v2_uv)
+            for t in good_tris:
+                new_fv_list.append([next_v + int(t[0]), next_v + int(t[1]), next_v + int(t[2])])
+                if has_uvs:
+                    new_fvt_list.append([next_vt + int(t[0]), next_vt + int(t[1]), next_vt + int(t[2])])
+                else:
+                    new_fvt_list.append([-1, -1, -1])
+                new_fmat_list.append(dst_mat_id)
+            next_v += len(v3d_in)
+            if has_uvs:
+                next_vt += len(v2_uv)
+            v_unions[matched_key] = unary_union([matched_u, mp]).buffer(0)
+            matched_u = v_unions[matched_key]
+            restored_parts += 1
+
+    if restored_parts == 0:
+        return repaired, 0
+    out.positions = np.vstack([out.positions, *new_pos_list])
+    if has_uvs and new_uv_list:
+        out.uvs = np.vstack([out.uvs, *new_uv_list])
+    new_fv_arr = np.asarray(new_fv_list, dtype=np.int64)
+    out.face_v = np.vstack([out.face_v, new_fv_arr])
+    if out.face_vt is not None:
+        out.face_vt = np.vstack([out.face_vt, np.asarray(new_fvt_list, dtype=np.int64)])
+    if out.face_vn is not None:
+        out.face_vn = np.vstack([out.face_vn, np.full((len(new_fv_arr), 3), -1, dtype=np.int64)])
+    out.face_material = np.concatenate([out.face_material, np.asarray(new_fmat_list, dtype=np.int64)])
+    if out.face_line is not None:
+        out.face_line = np.concatenate([out.face_line, np.zeros(len(new_fv_arr), dtype=np.int64)])
+    out, _ = compact_mesh(out, {})
+    return out, restored_parts
+
+
+def restore_missing_vertical_wall_fragments(
+    raw_ckpt: MeshData,
+    repaired: MeshData,
+    exclude_mask: np.ndarray | None = None,
+) -> tuple[MeshData, int]:
+    """Heal RAW-backed interior holes, narrow cracks, and diagonal triangular wedges on surviving vertical walls.
+
+    Uses Embree front-side exposure on candidate restored triangles so buried interior wall layers
+    inside columns/intersections are never resurrected.
+    """
+    if raw_ckpt.n_faces == 0 or repaired.n_faces == 0:
+        return repaired, 0
+
+    fn_r = face_normals(raw_ckpt.positions, raw_ckpt.face_v, np.ones(raw_ckpt.n_faces, dtype=bool))
+    fn_v = face_normals(repaired.positions, repaired.face_v, np.ones(repaired.n_faces, dtype=bool))
+    pts_r = raw_ckpt.positions * INCH_TO_METRE
+    pts_v = repaired.positions * INCH_TO_METRE
+
+    v_vert = (~np.isnan(fn_v).any(axis=1)) & (np.abs(fn_v[:, 2]) < 0.05) & (np.linalg.norm(fn_v[:, :2], axis=1) > 0.95)
+    r_vert = (~np.isnan(fn_r).any(axis=1)) & (np.abs(fn_r[:, 2]) < 0.05) & (np.linalg.norm(fn_r[:, :2], axis=1) > 0.95)
+    if exclude_mask is not None and len(exclude_mask) == raw_ckpt.n_faces:
+        r_vert = r_vert & (~exclude_mask)
+    if not np.any(v_vert) or not np.any(r_vert):
+        return repaired, 0
+
+    # Bucket surviving repaired vertical faces by signed (nx, ny) + 2cm plane offset d
+    v_planes: dict[tuple[float, float, int], list[tuple[int, Polygon]]] = {}
+    v_plane_basis: dict[tuple[float, float, int], tuple[np.ndarray, np.ndarray, float]] = {}
+    for fid in np.flatnonzero(v_vert):
+        nv2 = fn_v[fid, :2].astype(np.float64)
+        nv2 /= float(np.linalg.norm(nv2))
+        nx, ny = float(nv2[0]), float(nv2[1])
+        tri = pts_v[repaired.face_v[fid]]
+        d_m = float(np.mean(tri[:, 0] * nx + tri[:, 1] * ny))
+        key = (round(nx, 2), round(ny, 2), int(round(d_m / 0.02)))
+        u_vec = np.array([-ny, nx], dtype=np.float64)
+        coords = [(float(tri[k, 0] * u_vec[0] + tri[k, 1] * u_vec[1]), float(tri[k, 2])) for k in range(3)]
+        poly = Polygon(coords).buffer(0)
+        if isinstance(poly, Polygon) and poly.area > 1e-5:
+            v_planes.setdefault(key, []).append((int(fid), poly))
+            if key not in v_plane_basis:
+                v_plane_basis[key] = (np.array([nx, ny], dtype=np.float64), u_vec, d_m)
+
+    if not v_planes:
+        return repaired, 0
+
+    def _poly_parts(geom: Any) -> list[Polygon]:
+        if geom.is_empty:
+            return []
+        if isinstance(geom, Polygon):
+            return [geom]
+        out_p: list[Polygon] = []
+        for sub in getattr(geom, "geoms", ()):
+            out_p.extend(_poly_parts(sub))
+        return out_p
+
+    v_unions: dict[tuple[float, float, int], Any] = {}
+    v_holes: dict[tuple[float, float, int], list[Polygon]] = {}
+    for key, fpolys in v_planes.items():
+        u = unary_union([p for _, p in fpolys])
+        if not u.is_valid:
+            u = u.buffer(0)
+        if u.is_empty:
+            continue
+        v_unions[key] = u
+        holes_k: list[Polygon] = []
+        for gp in _poly_parts(u):
+            for ring in gp.interiors:
+                hp = Polygon(ring).buffer(0)
+                if isinstance(hp, Polygon) and hp.area > 0.0005:
+                    holes_k.append(hp)
+        v_holes[key] = holes_k
+
+    def _shares_diag_edge(mp: Polygon, v2_u: Any) -> bool:
+        try:
+            shared = mp.boundary.intersection(v2_u.boundary.buffer(0.015))
+        except Exception:
+            return False
+        if shared.is_empty:
+            return False
+        runs: list[list[tuple[float, float]]] = []
+        if hasattr(shared, "geoms"):
+            for g in shared.geoms:
+                if hasattr(g, "coords"):
+                    runs.append(list(g.coords))
+        elif hasattr(shared, "coords"):
+            runs.append(list(shared.coords))
+        for run in runs:
+            for (u0, z0), (u1, z1) in zip(run, run[1:]):
+                du, dz = abs(u1 - u0), abs(z1 - z0)
+                if du > 0.15 and dz > 0.15 and (du * du + dz * dz) ** 0.5 > 0.35:
+                    return True
+        return False
+
+    out = copy.deepcopy(repaired)
+    has_uvs = out.uvs is not None and len(out.uvs) > 0 and out.face_vt is not None
+    raw_has_uvs = raw_ckpt.uvs is not None and len(raw_ckpt.uvs) > 0 and raw_ckpt.face_vt is not None
+    mat_index = {name: i for i, name in enumerate(out.materials)}
+
+    cand_pos_list: list[np.ndarray] = []
+    cand_uv_list: list[np.ndarray] = []
+    cand_fv_list: list[list[int]] = []
+    cand_fvt_list: list[list[int]] = []
+    cand_fmat_list: list[int] = []
+    next_v = len(out.positions)
+    next_vt = len(out.uvs) if has_uvs else 0
+
+    for fid in np.flatnonzero(r_vert):
+        nv_r = fn_r[fid, :2].astype(np.float64)
+        nv_r /= float(np.linalg.norm(nv_r))
+        tri = pts_r[raw_ckpt.face_v[fid]]
+        d_r = float(np.mean(tri[:, 0] * nv_r[0] + tri[:, 1] * nv_r[1]))
+
+        # Match surviving vertical plane (prefer same normal sign; also allow flipped RAW normal if plane exists)
+        matched_key = None
+        for sgn in (1.0, -1.0):
+            nx_t, ny_t = round(float(nv_r[0] * sgn), 2), round(float(nv_r[1] * sgn), 2)
+            db_base = int(round((d_r * sgn) / 0.02))
+            for db in (0, -1, 1):
+                k = (nx_t, ny_t, db_base + db)
+                if k in v_unions:
+                    matched_key = k
+                    break
+            if matched_key is not None:
+                break
+        if matched_key is None:
+            continue
+
+        matched_u = v_unions[matched_key]
+        holes_k = v_holes[matched_key]
+        touching_fids = v_planes[matched_key]
+        n_vec, u_vec, _ = v_plane_basis[matched_key]
+        d_face_m = float(np.median(tri[:, 0] * n_vec[0] + tri[:, 1] * n_vec[1]))
+
+        r_coords = [(float(tri[k, 0] * u_vec[0] + tri[k, 1] * u_vec[1]), float(tri[k, 2])) for k in range(3)]
+        rpoly = Polygon(r_coords).buffer(0)
+        if not isinstance(rpoly, Polygon) or rpoly.area < 0.002:
+            continue
+        if not rpoly.intersects(matched_u.buffer(0.015)):
+            continue
+
+        missing = rpoly.difference(matched_u)
+        if missing.is_empty:
+            continue
+        if not missing.is_valid:
+            missing = missing.buffer(0)
+
+        uv_affine: np.ndarray | None = None
+        if has_uvs and raw_has_uvs and (raw_ckpt.face_vt[fid] >= 0).all():
+            mat_uz = np.column_stack([
+                np.array([c[0] for c in r_coords], dtype=np.float64),
+                np.array([c[1] for c in r_coords], dtype=np.float64),
+                np.ones(3, dtype=np.float64),
+            ])
+            if abs(float(np.linalg.det(mat_uz))) > 1e-8:
+                try:
+                    uv_affine = np.linalg.solve(mat_uz, raw_ckpt.uvs[raw_ckpt.face_vt[fid]])
+                except np.linalg.LinAlgError:
+                    uv_affine = None
+
+        n3_target = np.array([n_vec[0], n_vec[1], 0.0], dtype=np.float64)
+        for mp in _poly_parts(missing):
+            area_m2 = float(mp.area)
+            if area_m2 < 0.001:
+                continue
+            is_interior_hole = any(mp.intersects(hp) and float(mp.intersection(hp).area) > 0.0005 for hp in holes_k)
+            is_narrow_crack = area_m2 < 1.50 and mp.buffer(-0.25, join_style=2).is_empty
+            is_diag_wedge = area_m2 < 6.0 and _shares_diag_edge(mp, matched_u)
+            if not (is_interior_hole or is_narrow_crack or is_diag_wedge):
+                continue
+            try:
+                v2d, f2d = trimesh.creation.triangulate_polygon(mp, engine="earcut")
+            except Exception:
+                continue
+            if len(f2d) == 0 or len(v2d) == 0:
+                continue
+
+            # Map 2D (u, z) back to 3D metres then ckpt17 inches: xy = d_face_m * n_vec + u * u_vec
+            xy_m = d_face_m * n_vec[None, :] + v2d[:, 0:1] * u_vec[None, :]
+            v3d_m = np.column_stack([xy_m[:, 0], xy_m[:, 1], v2d[:, 1]])
+            v3d_in = v3d_m / INCH_TO_METRE
+
+            # Orient every triangle to match surviving wall plane's outward normal n3_target
+            f_fixed = f2d.copy()
+            good_tris: list[np.ndarray] = []
+            for t in f_fixed:
+                tm = v3d_m[t]
+                if not _tri_quality_ok(tm):
+                    continue
+                cr = np.cross(tm[1] - tm[0], tm[2] - tm[0])
+                if float(np.dot(cr, n3_target)) < 0.0:
+                    t = t[[0, 2, 1]]
+                good_tris.append(t)
+            if not good_tris:
+                continue
+
+            dst_mat_id = _resolve_existing_material_id(raw_ckpt, int(fid), out, mat_index, mp, touching_fids)
+            if uv_affine is not None:
+                v2_uv = np.column_stack([v2d[:, 0], v2d[:, 1], np.ones(len(v2d), dtype=np.float64)]) @ uv_affine
+            else:
+                v2_uv = np.column_stack([v2d[:, 0] * 0.25, v2d[:, 1] * 0.25])
+
+            cand_pos_list.append(v3d_in)
+            if has_uvs:
+                cand_uv_list.append(v2_uv)
+            for t in good_tris:
+                cand_fv_list.append([next_v + int(t[0]), next_v + int(t[1]), next_v + int(t[2])])
+                if has_uvs:
+                    cand_fvt_list.append([next_vt + int(t[0]), next_vt + int(t[1]), next_vt + int(t[2])])
+                else:
+                    cand_fvt_list.append([-1, -1, -1])
+                cand_fmat_list.append(dst_mat_id)
+            next_v += len(v3d_in)
+            if has_uvs:
+                next_vt += len(v2_uv)
+            v_unions[matched_key] = unary_union([matched_u, mp]).buffer(0)
+            matched_u = v_unions[matched_key]
+
+    if not cand_fv_list:
+        return repaired, 0
+
+    # Embree visibility guard: keep ONLY candidate vertical triangles whose front face is visible (ef > 0)
+    # so buried hidden wall interiors inside solid columns/junctions are never resurrected.
+    orig_n = out.n_faces
+    trial_pos = np.vstack([out.positions, *cand_pos_list])
+    cand_fv_arr = np.asarray(cand_fv_list, dtype=np.int64)
+    trial_fv = np.vstack([out.face_v, cand_fv_arr])
+    center = 0.5 * (trial_pos.min(axis=0) + trial_pos.max(axis=0))
+    fn_tr = face_normals(trial_pos, trial_fv, np.ones(len(trial_fv), dtype=bool))
+    ok_tr = (~np.isnan(fn_tr).any(axis=1)) & (np.linalg.norm(fn_tr, axis=1) > 0.5)
+    ef_tr, _ = compute_side_exposure(trial_pos - center, trial_fv, ok_tr, n_dirs=128)
+    keep_cand = ok_tr[orig_n:] & (ef_tr[orig_n:] > 0.0)
+    n_kept = int(keep_cand.sum())
+    if n_kept == 0:
+        return repaired, 0
+
+    out.positions = trial_pos
+    if has_uvs and cand_uv_list:
+        out.uvs = np.vstack([out.uvs, *cand_uv_list])
+    kept_fv = cand_fv_arr[keep_cand]
+    out.face_v = np.vstack([out.face_v, kept_fv])
+    if out.face_vt is not None:
+        out.face_vt = np.vstack([out.face_vt, np.asarray(cand_fvt_list, dtype=np.int64)[keep_cand]])
+    if out.face_vn is not None:
+        out.face_vn = np.vstack([out.face_vn, np.full((n_kept, 3), -1, dtype=np.int64)])
+    out.face_material = np.concatenate([out.face_material, np.asarray(cand_fmat_list, dtype=np.int64)[keep_cand]])
+    if out.face_line is not None:
+        out.face_line = np.concatenate([out.face_line, np.zeros(n_kept, dtype=np.int64)])
+    out, _ = compact_mesh(out, {})
+    return out, n_kept
+
+
 def _drop_degenerate_faces(mesh: MeshData, min_area_sqin: float = 1e-6) -> tuple[MeshData, int]:
     """Drop raw zero-area and topology-welded degenerate (`~topo.ok`) faces."""
     if mesh.n_faces == 0:
@@ -1352,9 +1861,14 @@ def build_real_v2_floor(
                         if flip_sl.any():
                             repaired = flip_faces(repaired, flip_sl)
                             n_post_oriented += int(flip_sl.sum())
-    repaired, uv_faces_normalized, uv_max_abs_after = normalize_uv_tile_offsets(repaired)
-    phantom_tris_remaining = int(count_phantom_bridges(ckpt_raw, repaired).sum())
     repaired, n_floor_cracks_healed = heal_walkable_floor_slab_cracks(repaired)
+    repaired, n_horiz_frags_restored = restore_missing_horizontal_slab_fragments(
+        ckpt_raw, repaired, exclude_mask=raw_stack_mask
+    )
+    repaired, n_vert_frags_restored = restore_missing_vertical_wall_fragments(
+        ckpt_raw, repaired, exclude_mask=raw_stack_mask
+    )
+    n_floor_cracks_healed += n_horiz_frags_restored + n_vert_frags_restored
     if n_floor_cracks_healed > 0:
         for _ in range(3):
             outer_mask_fc, vis_mask_fc = _exposure_masks(repaired, n_dirs=128)
@@ -1362,9 +1876,13 @@ def build_real_v2_floor(
             n_post_coplanar += n_dl_fc
             if n_dl_fc == 0:
                 break
+        repaired, n_phantom_post = drop_phantom_bridges(ckpt_raw, repaired)
+        n_phantom_dropped += n_phantom_post
         repaired, n_degen_fc = _drop_degenerate_faces(repaired)
         n_degen_dropped += n_degen_fc
         repaired, _ = compact_mesh(repaired, {})
+    repaired, uv_faces_normalized, uv_max_abs_after = normalize_uv_tile_offsets(repaired)
+    phantom_tris_remaining = int(count_phantom_bridges(ckpt_raw, repaired).sum())
     gc.collect()
 
     # Compute Unity + Mesh Baker 3.40.2 optimization telemetry

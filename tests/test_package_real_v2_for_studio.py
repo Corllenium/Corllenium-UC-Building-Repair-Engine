@@ -552,3 +552,50 @@ def test_measure_v2_coverage_gate_detects_missing_balcony_vs_full_cover(tmp_path
     assert h_full >= 99.5
     assert v_full >= 99.5
 
+
+def test_strip_exterior_studio_clutter_removes_canopies_fins_and_trims_protrusions_watertight(tmp_path: Path) -> None:
+    from tools.package_real_v2_for_studio import _strip_exterior_studio_clutter, _verify_watertight_manifold3d
+
+    mat = PBRMaterial(name="mat_test", baseColorFactor=[0.8, 0.8, 0.8, 1.0], doubleSided=True)
+
+    def _box(extents: list[float], center: list[float]) -> trimesh.Trimesh:
+        m = trimesh.creation.box(extents=extents)
+        m.apply_translation(center)
+        m.visual = TextureVisuals(uv=np.zeros((len(m.vertices), 2)), material=mat)
+        return m
+
+    sc = trimesh.Scene()
+    # Keep: Floor_Slab + regular solid wall
+    sc.add_geometry(_box([10.0, 0.5, 10.0], [0.0, -0.25, 0.0]), node_name="Floor_Slab", geom_name="Floor_Slab")
+    sc.add_geometry(_box([6.0, 1.1, 0.5], [0.0, 0.55, 5.0]), node_name="Wall_Ext_N_01__Lower__tex_a", geom_name="Wall_Ext_N_01__Lower__tex_a")
+    sc.add_geometry(_box([6.0, 2.6, 0.5], [0.0, 2.4, 5.0]), node_name="Wall_Ext_N_01__Upper__tex_a", geom_name="Wall_Ext_N_01__Upper__tex_a")
+    # Strip: exterior canopy + exterior facade + glass
+    sc.add_geometry(_box([8.0, 0.5, 4.0], [0.0, 3.0, 7.5]), node_name="Facade_Canopy_N", geom_name="Facade_Canopy_N")
+    sc.add_geometry(_box([6.0, 2.0, 0.3], [0.0, 2.0, -5.5]), node_name="Facade_Ext_S", geom_name="Facade_Ext_S")
+    sc.add_geometry(_box([6.0, 1.0, 0.1], [0.0, 1.6, -5.0]), node_name="Glass_Openings", geom_name="Glass_Openings")
+    # Strip: detached narrow sawtooth fin with 1.0m vertical gap between Lower and Upper
+    sc.add_geometry(_box([0.25, 1.1, 1.12], [-2.0, 0.55, -5.5]), node_name="Wall_Ext_S_02__Lower__tex_a", geom_name="Wall_Ext_S_02__Lower__tex_a")
+    sc.add_geometry(_box([0.25, 1.6, 1.12], [-2.0, 2.9, -5.5]), node_name="Wall_Ext_S_02__Upper", geom_name="Wall_Ext_S_02__Upper")
+    # Trim: Wall_Ext_S_05 Lower protrudes 1.12m South past Upper (Z=[-5.0..-4.5])
+    sc.add_geometry(_box([4.0, 1.1, 1.62], [2.0, 0.55, -5.31]), node_name="Wall_Ext_S_05__Lower__tex_a", geom_name="Wall_Ext_S_05__Lower__tex_a")
+    sc.add_geometry(_box([4.0, 2.6, 0.50], [2.0, 2.40, -4.75]), node_name="Wall_Ext_S_05__Upper__tex_a", geom_name="Wall_Ext_S_05__Upper__tex_a")
+
+    res = _strip_exterior_studio_clutter(sc)
+    out_sc = res["scene"]
+    assert "Facade_Canopy_N" in res["stripped_groups"]
+    assert "Facade_Ext_S" in res["stripped_groups"]
+    assert "Glass_Openings" in res["stripped_groups"]
+    assert "Wall_Ext_S_02" in res["stripped_groups"]
+    assert "Wall_Ext_S_05" in res["trimmed_groups"]
+    assert "Floor_Slab" in out_sc.geometry
+    assert "Wall_Ext_N_01__Lower__tex_a" in out_sc.geometry
+    assert "Wall_Ext_S_05__Lower__tex_a" in out_sc.geometry
+    assert float(out_sc.geometry["Wall_Ext_S_05__Lower__tex_a"].bounds[0][2]) >= -5.01
+
+    out_glb = tmp_path / "stripped_watertight.glb"
+    out_sc.export(out_glb, file_type="glb")
+    wt = _verify_watertight_manifold3d(out_glb)
+    assert wt["manifold3d_verified"] is True
+    assert wt["total_open_edges"] == 0
+
+

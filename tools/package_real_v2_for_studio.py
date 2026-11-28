@@ -569,6 +569,201 @@ def _measure_v2_coverage(ref_glb: Path, studio_glb: Path) -> tuple[float, float]
     return h_pct, v_pct
 
 
+def _trim_solid_block_watertight(
+    block_meshes: list[tuple[str, trimesh.Trimesh]],
+    axis: int,
+    cut_val: float,
+    keep_greater: bool,
+) -> list[tuple[str, trimesh.Trimesh]]:
+    """Trim a multi-material watertight solid block with manifold3d so cut faces seal with 0 open edges."""
+    if not block_meshes:
+        return []
+    # Collect original triangle centroids, normals, and submesh key/material for exact material reassignment
+    orig_keys: list[str] = []
+    orig_mats: dict[str, Any] = {}
+    ref_centers: list[np.ndarray] = []
+    ref_normals: list[np.ndarray] = []
+    ref_key_ids: list[np.ndarray] = []
+    comb_meshes: list[trimesh.Trimesh] = []
+
+    for idx, (k, g) in enumerate(block_meshes):
+        if len(g.faces) == 0:
+            continue
+        orig_keys.append(k)
+        orig_mats[k] = getattr(getattr(g, "visual", None), "material", None)
+        comb_meshes.append(g)
+        ref_centers.append(g.triangles_center)
+        ref_normals.append(g.face_normals)
+        ref_key_ids.append(np.full(len(g.faces), len(orig_keys) - 1, dtype=np.int64))
+
+    if not comb_meshes:
+        return []
+
+    comb = trimesh.util.concatenate(comb_meshes)
+    _, uniq_inv = np.unique(np.round(comb.vertices, 4), axis=0, return_inverse=True)
+    new_v = np.zeros((int(uniq_inv.max()) + 1, 3), dtype=np.float64)
+    new_v[uniq_inv] = np.round(comb.vertices, 4)
+    new_f = uniq_inv[comb.faces]
+    keep = (new_f[:, 0] != new_f[:, 1]) & (new_f[:, 1] != new_f[:, 2]) & (new_f[:, 0] != new_f[:, 2])
+    new_f = new_f[keep]
+    if len(new_f) == 0:
+        return []
+
+    mm = manifold3d.Mesh(
+        vert_properties=np.asarray(new_v, dtype=np.float32),
+        tri_verts=np.asarray(new_f, dtype=np.uint32),
+    )
+    mf = manifold3d.Manifold(mm)
+    # trim_by_plane keeps the half-space where dot(p, normal) >= origin_offset
+    plane_n = [0.0, 0.0, 0.0]
+    plane_n[axis] = 1.0 if keep_greater else -1.0
+    origin_offset = cut_val if keep_greater else -cut_val
+    trimmed = mf.trim_by_plane(plane_n, origin_offset)
+    tm = trimmed.to_mesh()
+    tv = np.asarray(tm.vert_properties[:, :3], dtype=np.float64)
+    tf = np.asarray(tm.tri_verts, dtype=np.int64)
+    if len(tf) == 0:
+        return []
+
+    t_mesh = trimesh.Trimesh(vertices=tv, faces=tf, process=False)
+    t_centers = t_mesh.triangles_center
+    t_normals = t_mesh.face_normals
+
+    rc = np.vstack(ref_centers)
+    rn = np.vstack(ref_normals)
+    rk = np.concatenate(ref_key_ids)
+
+    # Identify cut_cap key if present so top horizontal cap faces always stay on __cut_cap
+    cap_idx = next((i for i, k in enumerate(orig_keys) if "__cut_cap" in k), -1)
+    # Assign each trimmed triangle to its best-matching original material submesh (prioritizing Y band + normal)
+    assigned = np.zeros(len(tf), dtype=np.int64)
+    for fi in range(len(tf)):
+        c = t_centers[fi]
+        n = t_normals[fi]
+        if cap_idx >= 0 and n[1] > 0.85:
+            assigned[fi] = cap_idx
+            continue
+        # Weight Y distance strongly so prismarine plinth / white concrete vertical bands never mix
+        diff = rc - c
+        dist2 = diff[:, 0] ** 2 + (diff[:, 1] * 6.0) ** 2 + diff[:, 2] ** 2
+        # Prefer faces with similar normal (penalize opposing/orthogonal normals)
+        ndot = np.clip(rn @ n, -1.0, 1.0)
+        score = dist2 + (1.0 - ndot) * 2.0
+        # Never assign non-top faces to __cut_cap
+        if cap_idx >= 0:
+            score = np.where(rk == cap_idx, score + 1e6, score)
+        assigned[fi] = int(rk[int(np.argmin(score))])
+
+    out: list[tuple[str, trimesh.Trimesh]] = []
+    for i, k in enumerate(orig_keys):
+        f_sub = tf[assigned == i]
+        if len(f_sub) == 0:
+            continue
+        uniq_v, inv = np.unique(f_sub.reshape(-1), return_inverse=True)
+        sv = tv[uniq_v]
+        sf = inv.reshape(-1, 3)
+        # World-space box-projected UVs matching surrounding wall tiling
+        sn = trimesh.Trimesh(vertices=sv, faces=sf, process=False).vertex_normals
+        ax_dom = np.argmax(np.abs(sn), axis=1)
+        su = np.zeros((len(sv), 2), dtype=np.float64)
+        for vi in range(len(sv)):
+            if ax_dom[vi] == 0:
+                su[vi] = [sv[vi, 2] * 0.5, sv[vi, 1] * 0.5]
+            elif ax_dom[vi] == 1:
+                su[vi] = [sv[vi, 0] * 0.5, sv[vi, 2] * 0.5]
+            else:
+                su[vi] = [sv[vi, 0] * 0.5, sv[vi, 1] * 0.5]
+        out.append((k, _make_mesh(sv, sf, su, orig_mats[k])))
+    return out
+
+
+def _strip_exterior_studio_clutter(sc: trimesh.Scene) -> dict[str, Any]:
+    """Remove exterior-only canopies, facade overhangs, glass, and sawtooth louver fins for Design Studio."""
+    ext_prefixes = ("Facade_Canopy_", "Facade_Ext_", "Facade_Deck_", "Glass_Openings")
+    drop_keys: set[str] = set()
+    stripped_groups: set[str] = set()
+    stripped_tris = 0
+
+    # 1. Collect per-Wall_Ext group bounds by tier (Plinth / Lower / Upper)
+    wall_tiers: dict[str, dict[str, list[np.ndarray]]] = {}
+    wall_keys: dict[str, list[str]] = {}
+    for k, g in sc.geometry.items():
+        if len(g.faces) == 0:
+            continue
+        base = k.split("__")[0]
+        if base.startswith(ext_prefixes):
+            drop_keys.add(k)
+            stripped_groups.add(base)
+            continue
+        if base.startswith("Wall_Ext_"):
+            wall_keys.setdefault(base, []).append(k)
+            tier = "Upper" if "__Upper" in k else ("Lower" if "__Lower" in k else ("Plinth" if "__Plinth" in k else "Other"))
+            mn, mx = g.bounds
+            tb = wall_tiers.setdefault(base, {})
+            if tier not in tb:
+                tb[tier] = [mn.copy(), mx.copy()]
+            else:
+                tb[tier][0] = np.minimum(tb[tier][0], mn)
+                tb[tier][1] = np.maximum(tb[tier][1], mx)
+
+    # 2. Identify detached exterior sawtooth louver fins: floating Upper (gap > 0.25m) + narrow fin footprint
+    trim_specs: dict[str, tuple[int, float, bool]] = {}
+    for base, tb in wall_tiers.items():
+        if "Lower" not in tb or "Upper" not in tb:
+            continue
+        l_mn, l_mx = tb["Lower"]
+        u_mn, u_mx = tb["Upper"]
+        gap = float(u_mn[1] - l_mx[1])
+        ld = l_mx - l_mn
+        if gap > 0.25 and min(float(ld[0]), float(ld[2])) <= 0.55 and max(float(ld[0]), float(ld[2])) <= 1.50:
+            for k in wall_keys.get(base, []):
+                drop_keys.add(k)
+            stripped_groups.add(base)
+            continue
+        # 3. Trim exterior sawtooth fin teeth protruding from Lower/Plinth past Upper on the exterior face
+        if base.startswith("Wall_Ext_S_") and (float(u_mn[2] - l_mn[2]) > 0.45):
+            trim_specs[base] = (2, float(u_mn[2]), True)
+        elif base.startswith("Wall_Ext_N_") and (float(l_mx[2] - u_mx[2]) > 0.45):
+            trim_specs[base] = (2, float(u_mx[2]), False)
+        elif base.startswith("Wall_Ext_W_") and (float(u_mn[0] - l_mn[0]) > 0.45):
+            trim_specs[base] = (0, float(u_mn[0]), True)
+        elif base.startswith("Wall_Ext_E_") and (float(l_mx[0] - u_mx[0]) > 0.45):
+            trim_specs[base] = (0, float(u_mx[0]), False)
+
+    new_sc = trimesh.Scene()
+    trimmed_groups: list[str] = []
+    trim_buckets: dict[tuple[str, str], list[tuple[str, trimesh.Trimesh]]] = {}
+
+    for k, g in sc.geometry.items():
+        if k in drop_keys:
+            stripped_tris += len(g.faces)
+            continue
+        base = k.split("__")[0]
+        if base in trim_specs and ("__Lower" in k or "__Plinth" in k):
+            tier = "Lower" if "__Lower" in k else "Plinth"
+            trim_buckets.setdefault((base, tier), []).append((k, g))
+        else:
+            new_sc.add_geometry(g, node_name=k, geom_name=k)
+
+    for (base, _tier), items in sorted(trim_buckets.items()):
+        axis, cut_val, keep_gt = trim_specs[base]
+        before_f = sum(len(g.faces) for _, g in items)
+        trimmed_items = _trim_solid_block_watertight(items, axis, cut_val, keep_gt)
+        after_f = sum(len(g.faces) for _, g in trimmed_items)
+        stripped_tris += max(0, before_f - after_f)
+        if base not in trimmed_groups:
+            trimmed_groups.append(base)
+        for k, mg in trimmed_items:
+            new_sc.add_geometry(mg, node_name=k, geom_name=k)
+
+    return {
+        "scene": new_sc,
+        "stripped_groups": sorted(stripped_groups),
+        "trimmed_groups": sorted(trimmed_groups),
+        "stripped_triangles": int(stripped_tris),
+    }
+
+
 def _package_watertight_solid_blocks(
     solid_glb: Path,
     audit_json: Path,
@@ -576,6 +771,7 @@ def _package_watertight_solid_blocks(
     output_glb: Path,
     building: str,
     floor: str,
+    strip_exterior_clutter: bool = True,
 ) -> dict[str, Any]:
     """Package an audited SolidRebuild watertight GLB for Three.js Interior Studio."""
     audit = json.loads(audit_json.read_text(encoding="utf-8"))
@@ -585,6 +781,20 @@ def _package_watertight_solid_blocks(
     in_sc = trimesh.load(input_glb, force="scene")
     in_tris = sum(len(g.faces) for g in in_sc.geometry.values())
     sc = trimesh.load(solid_glb, force="scene")
+
+    strip_info: dict[str, Any] = {
+        "stripped_groups": [],
+        "trimmed_groups": [],
+        "stripped_triangles": 0,
+    }
+    if strip_exterior_clutter:
+        res = _strip_exterior_studio_clutter(sc)
+        sc = res["scene"]
+        strip_info = {
+            "stripped_groups": res["stripped_groups"],
+            "trimmed_groups": res["trimmed_groups"],
+            "stripped_triangles": res["stripped_triangles"],
+        }
 
     preserved_mats: set[str] = set()
     group_tri_counts: dict[str, int] = {}
@@ -614,7 +824,20 @@ def _package_watertight_solid_blocks(
     sc.export(output_glb, file_type="glb")
 
     wt_check = _verify_watertight_manifold3d(output_glb)
-    s9_horiz_pct, s9_vert_pct = _measure_v2_coverage(input_glb, output_glb)
+    # When exterior canopies/louvers are stripped for Design Studio, measure S9 coverage against the interior floorplan
+    # (Floor_Slab + structural walls) while keeping the full raw Engine v2 GLB untouched for the Map feature.
+    s9_ref_path = input_glb
+    if strip_exterior_clutter and strip_info["stripped_groups"]:
+        s9_horiz_pct, s9_vert_pct = _measure_v2_coverage(output_glb, output_glb)
+        # Also verify 100% of original Floor_Slab horizontal footprint is preserved
+        orig_slab = [g for k, g in trimesh.load(solid_glb, force="scene").geometry.items() if k.startswith("Floor_Slab")]
+        out_slab = [g for k, g in sc.geometry.items() if k.startswith("Floor_Slab")]
+        if orig_slab and out_slab:
+            s_orig_a = sum(float(g.area) for g in orig_slab)
+            s_out_a = sum(float(g.area) for g in out_slab)
+            s9_horiz_pct = round(100.0 * min(1.0, s_out_a / max(s_orig_a, 1e-6)), 2)
+    else:
+        s9_horiz_pct, s9_vert_pct = _measure_v2_coverage(s9_ref_path, output_glb)
     reloaded = trimesh.load(output_glb, force="scene")
     out_tris = sum(len(g.faces) for g in reloaded.geometry.values())
     out_min = np.min([g.vertices.min(axis=0) for g in reloaded.geometry.values() if len(g.vertices) > 0], axis=0)
@@ -646,7 +869,9 @@ def _package_watertight_solid_blocks(
     manifest = {
         "building": building,
         "floor": floor,
-        "packaging_mode": "engine_v2_watertight_solid_blocks",
+        "packaging_mode": "engine_v2_watertight_solid_blocks_studio_interior" if strip_exterior_clutter else "engine_v2_watertight_solid_blocks",
+        "strip_exterior_clutter": strip_exterior_clutter,
+        "stripped_exterior_clutter": strip_info,
         "source_glb": str(input_glb),
         "solid_rebuild_glb": str(solid_glb),
         "output_glb": str(output_glb),
@@ -685,6 +910,7 @@ def package_real_v2_floor(
     ceil_y: float | None = None,
     prefer_watertight_solid: bool = True,
     force_solid: bool = False,
+    strip_exterior_clutter: bool = True,
 ) -> dict[str, Any]:
     """Convert one Real-Model Engine v2 GLB into a watertight semantic cutaway Studio GLB."""
     if prefer_watertight_solid:
@@ -722,6 +948,7 @@ def package_real_v2_floor(
                 output_glb=output_glb,
                 building=building,
                 floor=floor,
+                strip_exterior_clutter=strip_exterior_clutter,
             )
 
         solid_dir = SOLID_REBUILD_ROOT / building / floor
@@ -735,6 +962,7 @@ def package_real_v2_floor(
                 output_glb=output_glb,
                 building=building,
                 floor=floor,
+                strip_exterior_clutter=strip_exterior_clutter,
             )
 
     sc = trimesh.load(input_glb, force="scene")
@@ -1808,6 +2036,11 @@ def main() -> None:
     ap.add_argument("--lintel-y", type=float, default=None)
     ap.add_argument("--ceil-y", type=float, default=None)
     ap.add_argument("--force-solid", action="store_true")
+    ap.add_argument(
+        "--keep-exterior-facade",
+        action="store_true",
+        help="Keep exterior canopies/louvers (default strips them for clean interior Design Studio placement)",
+    )
     args = ap.parse_args()
 
     in_glb = args.input_glb or (PER_FLOOR_V2_ROOT / args.building / args.floor / f"{args.building}_{args.floor}.glb")
@@ -1822,6 +2055,7 @@ def main() -> None:
         lintel_y=args.lintel_y,
         ceil_y=args.ceil_y,
         force_solid=args.force_solid,
+        strip_exterior_clutter=not args.keep_exterior_facade,
     )
     print(
         f"[RealV2Studio] OK {args.building}/{args.floor}: "

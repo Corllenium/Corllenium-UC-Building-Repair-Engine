@@ -543,5 +543,68 @@ def test_heal_walkable_floor_slab_cracks_skips_hole_covered_by_nearby_threshold(
     assert healed.n_faces == mesh.n_faces
 
 
+def test_restore_missing_horizontal_ignores_sloped_handrails_and_dedups_materials() -> None:
+    from tools.build_real_v2_floor import INCH_TO_METRE, restore_missing_horizontal_slab_fragments
+
+    # RAW has: (1) a true horizontal stair tread [0..2] x [0..1] at z=1.0m with a duplicate RAW material name
+    #          (2) a sloped iron handrail (nz ~ 0.95, z_span = 0.25m) that MUST NOT be flattened!
+    pos_r_m = np.array([
+        [0.0, 0.0, 1.0], [2.0, 0.0, 1.0], [2.0, 1.0, 1.0], [0.0, 1.0, 1.0],  # horizontal tread
+        [3.0, 0.0, 1.0], [3.2, 0.0, 1.0], [3.2, 0.8, 1.25], [3.0, 0.8, 1.25],  # sloped handrail (nz=0.954)
+    ], dtype=np.float64)
+    fv_r = np.array([[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]], dtype=np.int64)
+    fmat_r = np.array([0, 1, 2, 2], dtype=np.int64)  # second half-quad has duplicate raw mat name
+    raw = _make_mesh(pos_r_m / INCH_TO_METRE, fv_r, ["tread-TwoSided", "tread_raw_dup", "iron-TwoSided"], fmat_r)
+
+    # Repaired keeps only half of the tread + half of the sloped handrail (and only 2 materials)
+    pos_v_m = np.array([
+        [0.0, 0.0, 1.0], [2.0, 0.0, 1.0], [2.0, 1.0, 1.0],
+        [3.0, 0.0, 1.0], [3.2, 0.0, 1.0], [3.2, 0.8, 1.25],
+    ], dtype=np.float64)
+    fv_v = np.array([[0, 1, 2], [3, 4, 5]], dtype=np.int64)
+    repaired = _make_mesh(pos_v_m / INCH_TO_METRE, fv_v, ["tread-TwoSided", "iron-TwoSided"], np.array([0, 1], dtype=np.int64))
+
+    out, n_restored = restore_missing_horizontal_slab_fragments(raw, repaired)
+    assert n_restored == 1  # ONLY the horizontal tread half-quad, NOT the sloped handrail!
+    assert len(out.materials) == 2  # No duplicate material slot appended
+    # Verify no horizontal iron faces were fabricated at sloped handrail X in [3.0..3.2]
+    ctrs_m = out.positions[out.face_v].mean(axis=1) * INCH_TO_METRE
+    iron_faces = np.flatnonzero(ctrs_m[:, 0] > 2.5)
+    assert len(iron_faces) == 1  # Only the original sloped handrail triangle
+
+
+def test_restore_missing_vertical_wall_fragments_heals_diagonal_wedge() -> None:
+    from tools.build_real_v2_floor import INCH_TO_METRE, restore_missing_vertical_wall_fragments
+
+    # RAW has a full 5m x 3m vertical concrete wall on Y=0 facing +Y (outward normal (0, +1, 0))
+    pos_r_m = np.array([
+        [0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [5.0, 0.0, 3.0], [0.0, 0.0, 3.0],
+    ], dtype=np.float64)
+    # Normal of (0,3,2) = (0,0,3) x (5,0,3) = (0, +15, 0) -> +Y outward
+    fv_r = np.array([[0, 3, 2], [0, 2, 1]], dtype=np.int64)
+    raw = _make_mesh(pos_r_m / INCH_TO_METRE, fv_r, ["concrete-TwoSided"], np.array([0, 0], dtype=np.int64))
+    raw.uvs = np.array([[0.0, 0.0], [2.5, 0.0], [2.5, 1.5], [0.0, 1.5]], dtype=np.float64)
+    raw.face_vt = fv_r.copy()
+
+    # Repaired lost a diagonal triangular wedge along the bottom half (keeps only top tri + partial bottom tri)
+    pos_v_m = np.array([
+        [0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [5.0, 0.0, 3.0], [0.0, 0.0, 3.0], [0.5, 0.0, 0.0],
+    ], dtype=np.float64)
+    fv_v = np.array([[0, 3, 2], [4, 2, 1]], dtype=np.int64)
+    repaired = _make_mesh(pos_v_m / INCH_TO_METRE, fv_v, ["concrete-TwoSided"], np.array([0, 0], dtype=np.int64))
+    repaired.uvs = np.array([[0.0, 0.0], [2.5, 0.0], [2.5, 1.5], [0.0, 1.5], [0.25, 0.0]], dtype=np.float64)
+    repaired.face_vt = fv_v.copy()
+
+    out, n_healed = restore_missing_vertical_wall_fragments(raw, repaired)
+    assert n_healed >= 1
+    # Total area of wall should now equal full 5m x 3m = 15.0 m^2 with all normals +Y
+    pts_m = out.positions * INCH_TO_METRE
+    cr = np.cross(pts_m[out.face_v[:, 1]] - pts_m[out.face_v[:, 0]], pts_m[out.face_v[:, 2]] - pts_m[out.face_v[:, 0]])
+    total_area = 0.5 * float(np.linalg.norm(cr, axis=1).sum())
+    assert abs(total_area - 15.0) < 1e-3
+    assert np.all(cr[:, 1] > 0)
+
+
+
 
 
