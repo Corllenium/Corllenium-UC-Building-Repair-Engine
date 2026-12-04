@@ -71,6 +71,7 @@ def load_floor_spec(
     for key in ("seal_floor_plinths", "strip_stray_untex_teal", "fix_brs_facade_tiles", "uniform_white_top_caps", "smooth_underside_slab"):
         fl_cfg[key] = bool(solid_rebuild.get(key, fl_cfg.get(key, False)))
     fl_cfg["underside_slab_depth_m"] = float(solid_rebuild.get("underside_slab_depth_m", fl_cfg.get("underside_slab_depth_m", 1.0)))
+    fl_cfg["cover_bays"] = list(solid_rebuild.get("cover_bays") or fl_cfg.get("cover_bays") or [])
 
     floating_purge = copy.deepcopy(_DEFAULT_FLOATING_PURGE)
     if isinstance(file_spec.get("floating_purge"), dict):
@@ -234,6 +235,7 @@ def build_solidifier_config_from_spec(spec: dict[str, Any]) -> Any:
         uniform_white_top_caps=bool(fl_cfg.get("uniform_white_top_caps", False)),
         smooth_underside_slab=bool(fl_cfg.get("smooth_underside_slab", False)),
         underside_slab_depth_m=float(fl_cfg.get("underside_slab_depth_m", 1.0)),
+        cover_bays=tuple(dict(cb) for cb in (fl_cfg.get("cover_bays") or ())),
         purge_floating_detached=bool(fp.get("enabled", True)),
         floating_keep_bboxes=tuple(tuple(float(x) for x in b[:6]) for b in keep_raw if len(b) >= 6),
     )

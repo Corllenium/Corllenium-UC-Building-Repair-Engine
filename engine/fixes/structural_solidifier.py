@@ -67,6 +67,7 @@ class SolidifierConfig:
     fix_coplanar: bool = True
     purge_floating_detached: bool = False
     floating_keep_bboxes: tuple[tuple[float, float, float, float, float, float], ...] = ()
+    cover_bays: tuple[dict[str, Any], ...] = ()
 
 
 def load_building_profile(
@@ -1187,6 +1188,9 @@ def seal_floor_level_column_and_wall_plinths(
     if not kept_plinths:
         return None, []
     plinth_poly = unary_union(kept_plinths).buffer(0)
+    plinth_opened = plinth_poly.buffer(-0.035, join_style=2).buffer(0.045, join_style=2).buffer(0)
+    if not plinth_opened.is_empty:
+        plinth_poly = plinth_poly.intersection(plinth_opened).buffer(0)
     tris = _triangulate_cap_poly(plinth_poly, floor_z + 0.004)
     return plinth_poly, tris
 
@@ -2331,12 +2335,66 @@ def polish_zup_obj(
                             if (sp.intersection(canopy_excl).area / max(sp.area, 1e-9)) >= 0.10:
                                 continue
                     slit_fills.append(sp)
-                if slit_fills:
-                    raw_cap = unary_union([raw_cap] + slit_fills).buffer(0)
+                    if slit_fills:
+                        raw_cap = unary_union([raw_cap] + slit_fills).buffer(0)
+                if cfg.uniform_white_top_caps and (raw_cap is not None) and (not raw_cap.is_empty) and (not mid_enclosed_u.is_empty):
+                    notch_closed = (
+                        raw_cap.buffer(0.45, join_style=2)
+                        .buffer(-0.45, join_style=2)
+                        .buffer(0)
+                    )
+                    notches = _safe_diff(notch_closed, raw_cap)
+                    cap_band_n = raw_cap.buffer(0.03)
+                    mid_band_n = unary_union([p for p in (mid_enclosed_u, absorbed_cap_u) if p is not None and not p.is_empty]).buffer(0.15)
+                    notch_fills: list[Polygon] = []
+                    for np_i in ([notches] if notches.geom_type == "Polygon" else [g for g in getattr(notches, "geoms", []) if g.geom_type == "Polygon"]):
+                        if not (0.01 <= np_i.area <= 0.65):
+                            continue
+                        per_n = max(float(np_i.exterior.length), 1e-6)
+                        perim_ratio = float(np_i.exterior.intersection(cap_band_n).length) / per_n
+                        if perim_ratio < 0.55:
+                            continue
+                        if (np_i.intersection(mid_band_n).area / max(np_i.area, 1e-9)) < 0.50:
+                            continue
+                        if canopy_excl is not None and not canopy_excl.is_empty:
+                            if (np_i.intersection(canopy_excl).area / max(np_i.area, 1e-9)) >= 0.15:
+                                continue
+                        if stair_tread_exact is not None and not stair_tread_exact.is_empty:
+                            if (np_i.intersection(stair_tread_exact).area / max(np_i.area, 1e-9)) >= 0.15:
+                                continue
+                        notch_fills.append(np_i)
+                    if notch_fills:
+                        raw_cap = unary_union([raw_cap] + notch_fills).buffer(0)
                 if not pres_u_final.is_empty:
                     raw_cap = _safe_diff(raw_cap, pres_u_final)
                 if stair_stringer_poly is not None and not stair_stringer_poly.is_empty:
                     raw_cap = _safe_diff(raw_cap, stair_stringer_poly)
+
+            if cfg.cover_bays:
+                bay_cap_polys: list[Polygon] = []
+                bay_specs: list[tuple[float, float, float, float, float, float]] = []
+                for cb in cfg.cover_bays:
+                    bx0, bx1 = float(cb["x_min"]), float(cb["x_max"])
+                    by0, by1 = float(cb["y_min"]), float(cb["y_max"])
+                    bz0 = float(cb.get("z_bottom", floor_z or 0.0))
+                    bz1 = float(cb.get("z_top", cap_z_val))
+                    if bx1 > bx0 and by1 > by0 and bz1 > bz0:
+                        bay_cap_polys.append(box(bx0, by0, bx1, by1))
+                        bay_specs.append((bx0, bx1, by0, by1, bz0, bz1))
+                if bay_specs:
+                    kept_tris = [
+                        (g_b, u_b, t_b)
+                        for (g_b, u_b, t_b) in kept_tris
+                        if not any(
+                            (bx0 + 0.05) <= ((verts[t_b[0][0]][0] + verts[t_b[1][0]][0] + verts[t_b[2][0]][0]) / 3.0) <= (bx1 - 0.05)
+                            and (by0 + 0.05) <= ((verts[t_b[0][0]][1] + verts[t_b[1][0]][1] + verts[t_b[2][0]][1]) / 3.0) <= (by1 - 0.05)
+                            and (bz0 + 0.05) <= ((verts[t_b[0][0]][2] + verts[t_b[1][0]][2] + verts[t_b[2][0]][2]) / 3.0) <= (bz1 - 0.05)
+                            for bx0, bx1, by0, by1, bz0, bz1 in bay_specs
+                        )
+                    ]
+                    raw_cap = unary_union(([raw_cap] if (raw_cap is not None and not raw_cap.is_empty) else []) + bay_cap_polys).buffer(0)
+            else:
+                bay_specs = []
 
             # Build dark-green vs white wall material zones at cap_z - 0.08 so synthesized wall caps inherit wall material
             preserved_green_u = unary_union([pg for pg, _ in preserved_green_items]).buffer(0) if preserved_green_items else Polygon()
@@ -2445,6 +2503,26 @@ def polish_zup_obj(
                     corners = [(add_v(pt), add_vt((pt[0] * cap_uv_scale, pt[1] * cap_uv_scale)), cap_vn_i) for pt in (p0, p1, p2)]
                     kept_tris.append(("g wall_top_caps", tri_mtl, corners))
                 stats["synthesized_wall_cap_tris"] = len(cap_tris)
+
+            if cfg.cover_bays and bay_specs:
+                bay_wall_cnt = 0
+                for bx0, bx1, by0, by1, bz0, bz1 in bay_specs:
+                    bay_walls = [
+                        ((0.0, -1.0, 0.0), (bx0, by0, bz0), (bx1, by0, bz0), (bx1, by0, bz1), (bx0, by0, bz1), bx1 - bx0, bz1 - bz0),
+                        ((1.0, 0.0, 0.0), (bx1, by0, bz0), (bx1, by1, bz0), (bx1, by1, bz1), (bx1, by0, bz1), by1 - by0, bz1 - bz0),
+                        ((0.0, 1.0, 0.0), (bx1, by1, bz0), (bx0, by1, bz0), (bx0, by1, bz1), (bx1, by1, bz1), bx1 - bx0, bz1 - bz0),
+                        ((-1.0, 0.0, 0.0), (bx0, by1, bz0), (bx0, by0, bz0), (bx0, by0, bz1), (bx0, by1, bz1), by1 - by0, bz1 - bz0),
+                    ]
+                    for b_nrm, q0, q1, q2, q3, u_len, v_len in bay_walls:
+                        b_vn = add_vn(b_nrm)
+                        c0 = (add_v(q0), add_vt((0.0, 0.0)), b_vn)
+                        c1 = (add_v(q1), add_vt((u_len * cap_uv_scale, 0.0)), b_vn)
+                        c2 = (add_v(q2), add_vt((u_len * cap_uv_scale, v_len * cap_uv_scale)), b_vn)
+                        c3 = (add_v(q3), add_vt((0.0, v_len * cap_uv_scale)), b_vn)
+                        kept_tris.append(("g wall_cover_bays", white_mtl, [c0, c1, c2]))
+                        kept_tris.append(("g wall_cover_bays", white_mtl, [c0, c2, c3]))
+                        bay_wall_cnt += 2
+                stats["cover_bay_wall_tris"] = bay_wall_cnt
 
             if stair_stringer_items:
                 st_vn_i = add_vn((0.0, 0.0, 1.0))
@@ -2578,7 +2656,7 @@ def polish_zup_obj(
                     if in_overhead_soffit:
                         overhead_soffit_polys.append(tp_xy)
                 tmesh_walls_fl = (
-                    trimesh.Trimesh(vertices=v_np_c, faces=np.array(fl_wall_faces, dtype=np.int64), process=False)
+                    trimesh.Trimesh(vertices=np.array(verts, dtype=np.float64), faces=np.array(fl_wall_faces, dtype=np.int64), process=False)
                     if fl_wall_faces
                     else None
                 )
@@ -2839,7 +2917,16 @@ def polish_zup_obj(
                         insets = [g for g in insets if not g.is_empty]
                         return fp_u.intersection(unary_union(insets).buffer(0)).buffer(0) if insets else Polygon()
 
+                    def _strip_thin_slivers(fp_u: Any, erode_m: float = 0.08) -> Any:
+                        if fp_u is None or fp_u.is_empty:
+                            return Polygon()
+                        opened = fp_u.buffer(-float(erode_m), join_style=2).buffer(float(erode_m) + 0.02, join_style=2).buffer(0)
+                        if opened.is_empty:
+                            return fp_u
+                        return fp_u.intersection(opened).buffer(0)
+
                     slab_foot_poly = _finalize_footprint_holes(slab_foot_poly, stair_keep_band)
+                    slab_foot_poly = _strip_thin_slivers(slab_foot_poly, 0.08)
                     if terrace_fl_polys and not slab_foot_poly.is_empty:
                         terrace_env = unary_union(terrace_fl_polys).buffer(1.60, cap_style=3, join_style=2).buffer(0)
                         ext_protrusion = _safe_diff(slab_foot_poly, terrace_env)
@@ -2851,6 +2938,40 @@ def polish_zup_obj(
                             ]
                             if drop_ext:
                                 slab_foot_poly = _safe_diff(slab_foot_poly, unary_union(drop_ext).buffer(0))
+                    sub_canopy_drop_poly = Polygon()
+                    if not slab_foot_poly.is_empty:
+                        sub_canopy_polys: list[Polygon] = []
+                        slab_core_chk = slab_foot_poly.buffer(-0.05)
+                        for _g_c, _u_c, t_c in kept_tris:
+                            q0, q1, q2 = verts[t_c[0][0]], verts[t_c[1][0]], verts[t_c[2][0]]
+                            qzmin = min(q0[2], q1[2], q2[2])
+                            qzmax = max(q0[2], q1[2], q2[2])
+                            if qzmax > (float(floor_z) - 0.15) or (qzmax - qzmin) < 0.08:
+                                continue
+                            m_nm_c = _mtl_name(_u_c)
+                            tp_c = tex_by_mtl.get(m_nm_c)
+                            tex_c = tp_c.name.lower() if tp_c is not None else ""
+                            is_green_c = any(tok in f"{m_nm_c.lower()} {tex_c}" for tok in ("-147", "-154", "-178", "green"))
+                            if not is_green_c:
+                                continue
+                            ux, uy, uz = q1[0] - q0[0], q1[1] - q0[1], q1[2] - q0[2]
+                            vx, vy, vz = q2[0] - q0[0], q2[1] - q0[1], q2[2] - q0[2]
+                            cnz = ux * vy - uy * vx
+                            ln_c = math.sqrt((uy * vz - uz * vy) ** 2 + (uz * vx - ux * vz) ** 2 + cnz * cnz)
+                            if ln_c <= 1e-12 or not (0.05 < abs(cnz / ln_c) < 0.995):
+                                continue
+                            cpt_c = Point((q0[0] + q1[0] + q2[0]) / 3.0, (q0[1] + q1[1] + q2[1]) / 3.0)
+                            if (not slab_core_chk.is_empty) and slab_core_chk.covers(cpt_c):
+                                continue
+                            pg_c = Polygon([(q0[0], q0[1]), (q1[0], q1[1]), (q2[0], q2[1])])
+                            if pg_c.is_valid and pg_c.area > 1e-5:
+                                sub_canopy_polys.append(pg_c)
+                        if sub_canopy_polys:
+                            raw_can_drop = unary_union(sub_canopy_polys).buffer(0.18, join_style=2).buffer(0)
+                            protect_fl = unary_union([p for p in (orig_walk_fl_u, *terrace_fl_polys) if p is not None and not p.is_empty]).buffer(0) if (orig_walk_fl_u is not None and not orig_walk_fl_u.is_empty) or terrace_fl_polys else Polygon()
+                            sub_canopy_drop_poly = _safe_diff(raw_can_drop, protect_fl) if not protect_fl.is_empty else raw_can_drop
+                            if not sub_canopy_drop_poly.is_empty:
+                                slab_foot_poly = _safe_diff(slab_foot_poly, sub_canopy_drop_poly)
                     if not slab_foot_poly.is_empty:
                         slab_interior = _exterior_inset(slab_foot_poly)
 
@@ -2931,6 +3052,7 @@ def polish_zup_obj(
                                     .buffer(0)
                                 )
                                 deck_foot_poly = _finalize_footprint_holes(raw_deck, stair_keep_band, extra_open_st=mid_stair_u)
+                                deck_foot_poly = _strip_thin_slivers(deck_foot_poly, 0.08)
                                 if not deck_foot_poly.is_empty:
                                     d_big = [
                                         g
@@ -2955,7 +3077,7 @@ def polish_zup_obj(
                                         if g.area >= 5.0
                                     ]
                                     if s_big:
-                                        slab_foot_poly = unary_union(s_big).buffer(0)
+                                        slab_foot_poly = _strip_thin_slivers(unary_union(s_big).buffer(0), 0.08)
                                         slab_interior = _exterior_inset(slab_foot_poly)
 
                         deck_exposed_vert_idx: set[int] = set()
@@ -3022,6 +3144,9 @@ def polish_zup_obj(
                             zmax = max(p0[2], p1[2], p2[2])
                             zm = (p0[2] + p1[2] + p2[2]) / 3.0
                             c_pt = Point((p0[0] + p1[0] + p2[0]) / 3.0, (p0[1] + p1[1] + p2[1]) / 3.0)
+                            if (not sub_canopy_drop_poly.is_empty) and zmax <= (float(floor_z) - 0.10) and sub_canopy_drop_poly.covers(c_pt):
+                                removed_cnt += 1
+                                continue
                             in_foot = slab_foot_poly.covers(c_pt)
                             if z_deck is not None and grp == "g column_floor_plinths" and not in_foot:
                                 removed_cnt += 1
@@ -3152,7 +3277,7 @@ def polish_zup_obj(
                                         ex0, ey0 = float(r_coords[idx_e][0]), float(r_coords[idx_e][1])
                                         ex1, ey1 = float(r_coords[idx_e + 1][0]), float(r_coords[idx_e + 1][1])
                                         elen_full = math.hypot(ex1 - ex0, ey1 - ey0)
-                                        if elen_full < 0.01:
+                                        if elen_full < 0.05:
                                             continue
                                         dx_e, dy_e = (ex1 - ex0) / elen_full, (ey1 - ey0) / elen_full
                                         n_sub = max(1, int(math.ceil(elen_full / 0.50)))
@@ -3164,7 +3289,7 @@ def polish_zup_obj(
                                             x1 = ex0 + (ex1 - ex0) * t1_s
                                             y1 = ey0 + (ey1 - ey0) * t1_s
                                             elen = math.hypot(x1 - x0, y1 - y0)
-                                            if elen < 0.01:
+                                            if elen < 0.05:
                                                 continue
                                             mid_pt = Point(0.5 * (x0 + x1), 0.5 * (y0 + y1))
                                             z_cov_min = z_top_v
@@ -3239,7 +3364,7 @@ def polish_zup_obj(
                                 extra_bot_seal = _safe_diff(extra_bot_seal, stair_keep_band)
                             if not extra_bot_seal.is_empty:
                                 above_mask = unary_union(above_srcs).buffer(0.15)
-                                extra_bot_seal = extra_bot_seal.intersection(above_mask).buffer(0)
+                                extra_bot_seal = _strip_thin_slivers(extra_bot_seal.intersection(above_mask).buffer(0), 0.06)
                             if not extra_bot_seal.is_empty and extra_bot_seal.area >= 0.04:
                                 extra_pl_tris = _triangulate_cap_poly(extra_bot_seal, float(floor_z) + 0.004)
                                 if extra_pl_tris:

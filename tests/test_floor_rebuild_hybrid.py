@@ -3115,11 +3115,130 @@ def test_smooth_underside_preserves_exterior_facade_and_avoids_overhang_boxes(tm
     assert overhang_slab == 0
 
 
+def test_cover_bays_vnotch_sliver_strip_and_sub_canopy_drop(tmp_path: Path) -> None:
+    """Cover_bays seals open troughs, V-notches close cleanly, thin slivers strip, and sub-floor green canopy tips drop."""
+    from PIL import Image
+    from shapely.geometry import Point, Polygon
+    from shapely.ops import unary_union
+    from engine.fixes.structural_solidifier import SolidifierConfig, polish_zup_obj
 
+    mtl = tmp_path / "materials.mtl"
+    for name in ("concrete_white_-146", "concrete_white_-147", "quartz_block_top_-86"):
+        Image.new("RGB", (4, 4), (210, 210, 210) if "147" not in name else (20, 70, 35)).save(tmp_path / f"{name}.png")
+    mtl.write_text(
+        "\n".join(
+            f"newmtl {n}\nKa 1 1 1\nKd 1 1 1\nmap_Kd {n}.png\n"
+            for n in ("concrete_white_-146", "concrete_white_-147", "quartz_block_top_-86")
+        ),
+        encoding="utf-8",
+    )
+    lines = ["mtllib materials.mtl"]
+    v_i = 1
+    fz = 31.2
+    cap_z = 35.2
 
+    def emit_quad(mtl_name: str, p0, p1, p2, p3):
+        nonlocal v_i
+        lines.append(f"usemtl {mtl_name}")
+        for p in (p0, p1, p2, p3):
+            lines.append(f"v {p[0]} {p[1]} {p[2]}")
+        lines.append(f"f {v_i} {v_i + 1} {v_i + 2}")
+        lines.append(f"f {v_i} {v_i + 2} {v_i + 3}")
+        v_i += 4
 
+    def emit_box(mtl_name: str, x0, x1, y0, y1, z0, z1):
+        emit_quad(mtl_name, (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1))
+        emit_quad(mtl_name, (x0, y1, z0), (x1, y1, z0), (x1, y0, z0), (x0, y0, z0))
+        emit_quad(mtl_name, (x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1))
+        emit_quad(mtl_name, (x1, y1, z0), (x0, y1, z0), (x0, y1, z1), (x1, y1, z1))
+        emit_quad(mtl_name, (x0, y1, z0), (x0, y0, z0), (x0, y0, z1), (x0, y1, z1))
+        emit_quad(mtl_name, (x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1))
 
+    # Main floor [0..12, 0..10] with protruding 0.04m sliver finger [12.0..13.5, 4.00..4.04] at raw_bot
+    emit_box("quartz_block_top_-86", 0.0, 12.0, 0.0, 10.0, fz - 0.1, fz)
+    emit_quad("concrete_white_-146", (0.0, 10.0, fz - 1.0), (12.0, 10.0, fz - 1.0), (12.0, 0.0, fz - 1.0), (0.0, 0.0, fz - 1.0))
+    emit_quad("concrete_white_-146", (12.0, 4.04, fz - 1.0), (13.5, 4.04, fz - 1.0), (13.5, 4.00, fz - 1.0), (12.0, 4.00, fz - 1.0))
 
+    # Recessed trough at [1..4, 7..9] over tiled floor fz+0.5, bounded by solid walls around x=1..4, y=7..9
+    emit_box("quartz_block_top_-86", 1.0, 4.0, 7.0, 9.0, fz, fz + 0.5)
 
+    # Full-height wall [5..9, 2..3] with an acute concave V-notch cut out on y=2..3 at x=6.8..7.2
+    emit_box("concrete_white_-147", 5.0, 9.0, 2.0, 3.0, fz, cap_z - 0.2)
+    emit_quad("concrete_white_-146", (5.0, 2.0, cap_z), (6.8, 2.0, cap_z), (7.0, 2.7, cap_z), (5.0, 3.0, cap_z))
+    emit_quad("concrete_white_-146", (7.0, 2.7, cap_z), (7.2, 2.0, cap_z), (9.0, 2.0, cap_z), (9.0, 3.0, cap_z))
+    emit_quad("concrete_white_-146", (5.0, 3.0, cap_z), (7.0, 2.7, cap_z), (9.0, 3.0, cap_z), (9.0, 3.0, cap_z))
 
+    # Sub-floor clipped dark-green canopy tip at x=[-1.2..0.0, 2..4], z=[fz-1.0..fz-0.4] -> must be removed
+    emit_quad("concrete_white_-147", (-1.2, 2.0, fz - 1.0), (0.0, 2.0, fz - 0.4), (0.0, 4.0, fz - 0.4), (-1.2, 4.0, fz - 1.0))
+
+    src = tmp_path / "bay_notch_canopy_in.obj"
+    dst = tmp_path / "bay_notch_canopy_out.obj"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    polish_zup_obj(
+        src,
+        dst,
+        SolidifierConfig(
+            floor_z=fz,
+            cap_walls_z=cap_z,
+            uniform_white_top_caps=True,
+            smooth_underside_slab=True,
+            underside_slab_depth_m=1.0,
+            seal_floor_plinths=True,
+            cover_bays=({"x_min": 1.0, "x_max": 4.0, "y_min": 7.0, "y_max": 9.0, "z_bottom": fz + 0.5, "z_top": cap_z},),
+            strip_stray_untex_teal=False,
+            fix_streaked_uvs=False,
+            purge_degenerate=False,
+            fix_coplanar=False,
+        ),
+    )
+
+    verts: list[tuple[float, float, float]] = []
+    cur_grp = ""
+    cur_mtl = ""
+    cap_polys: list[Polygon] = []
+    bay_walls = 0
+    sliver_rim = 0
+    sub_canopy = 0
+    for ln in dst.read_text(encoding="utf-8").splitlines():
+        if ln.startswith("v "):
+            p = ln.split()
+            verts.append((float(p[1]), float(p[2]), float(p[3])))
+        elif ln.startswith("g "):
+            cur_grp = ln.strip()
+        elif ln.startswith("usemtl "):
+            cur_mtl = ln.split()[1]
+        elif ln.startswith("f "):
+            idx = [int(tok.split("/")[0]) - 1 for tok in ln.split()[1:4]]
+            pts = [verts[i] for i in idx]
+            xm = sum(p[0] for p in pts) / 3.0
+            ym = sum(p[1] for p in pts) / 3.0
+            zm = sum(p[2] for p in pts) / 3.0
+            if cur_grp == "g wall_top_caps":
+                pg = Polygon([(p[0], p[1]) for p in pts])
+                if pg.is_valid and pg.area > 1e-6:
+                    cap_polys.append(pg)
+            if cur_grp == "g wall_cover_bays":
+                bay_walls += 1
+            if cur_grp in ("g smooth_underside_rim", "g smooth_underside_slab") and xm > 12.1:
+                sliver_rim += 1
+            if "147" in cur_mtl and xm < -0.1 and 2.0 <= ym <= 4.0 and zm < fz - 0.15:
+                sub_canopy += 1
+
+    cap_u = unary_union(cap_polys).buffer(0)
+    assert bay_walls >= 8
+    assert cap_u.covers(Point(2.5, 8.0))
+    assert cap_u.covers(Point(7.0, 2.25))
+    assert sliver_rim == 0
+    assert sub_canopy == 0
+
+    from shapely.geometry import box as sbox
+    from engine.fixes.structural_solidifier import seal_floor_level_column_and_wall_plinths
+
+    floor_poly = sbox(0.0, 0.0, 10.0, 10.0).difference(sbox(3.0, 3.0, 4.0, 4.0)).buffer(0)
+    needle_cap = unary_union([sbox(3.0, 3.0, 4.0, 4.0), sbox(4.0, 3.50, 4.35, 3.52)]).buffer(0)
+    plinth_poly, plinth_tris = seal_floor_level_column_and_wall_plinths(needle_cap, floor_poly, None, fz)
+    assert plinth_poly is not None and not plinth_poly.is_empty
+    assert plinth_poly.covers(Point(3.5, 3.5))
+    assert not plinth_poly.intersects(sbox(4.02, 3.45, 4.35, 3.55))
+    assert len(plinth_tris) > 0
 

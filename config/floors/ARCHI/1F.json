@@ -31,7 +31,17 @@
     "preserve_non_walkable_podium_tops": true,
     "uniform_white_top_caps": true,
     "smooth_underside_slab": true,
-    "underside_slab_depth_m": 1.0
+    "underside_slab_depth_m": 1.0,
+    "cover_bays": [
+      {
+        "x_min": -115.22,
+        "x_max": -104.95,
+        "y_min": 89.4,
+        "y_max": 92.36,
+        "z_bottom": 32.7,
+        "z_top": 35.2
+      }
+    ]
   },
   "qa_views": [
     "overview",
