@@ -3242,3 +3242,75 @@ def test_cover_bays_vnotch_sliver_strip_and_sub_canopy_drop(tmp_path: Path) -> N
     assert not plinth_poly.intersects(sbox(4.02, 3.45, 4.35, 3.55))
     assert len(plinth_tris) > 0
 
+
+def test_sloped_walkable_ramp_excluded_from_floor_plinths(tmp_path: Path) -> None:
+    """Sloped walkable ramps descending from floor_z under an overhead cap must never be bridged by column_floor_plinths."""
+    from PIL import Image
+    from engine.fixes.structural_solidifier import SolidifierConfig, polish_zup_obj
+
+    mtl = tmp_path / "materials.mtl"
+    for name in ("concrete_white_-146", "quartz_block_top_-86"):
+        Image.new("RGB", (4, 4), (210, 210, 210)).save(tmp_path / f"{name}.png")
+    mtl.write_text(
+        "\n".join(f"newmtl {n}\nKa 1 1 1\nKd 1 1 1\nmap_Kd {n}.png\n" for n in ("concrete_white_-146", "quartz_block_top_-86")),
+        encoding="utf-8",
+    )
+    lines = ["mtllib materials.mtl"]
+    v_i = 1
+    fz = 49.2
+    cap_z = 54.2
+
+    def emit_quad(mtl_name: str, p0, p1, p2, p3):
+        nonlocal v_i
+        lines.append(f"usemtl {mtl_name}")
+        for p in (p0, p1, p2, p3):
+            lines.append(f"v {p[0]} {p[1]} {p[2]}")
+        lines.append(f"f {v_i} {v_i + 1} {v_i + 2}")
+        lines.append(f"f {v_i} {v_i + 2} {v_i + 3}")
+        v_i += 4
+
+    # Surrounding floor slab [0..10, 0..10] with ramp void at x[3..6], y[2..7]
+    emit_quad("quartz_block_top_-86", (0.0, 0.0, fz), (3.0, 0.0, fz), (3.0, 10.0, fz), (0.0, 10.0, fz))
+    emit_quad("quartz_block_top_-86", (6.0, 0.0, fz), (10.0, 0.0, fz), (10.0, 10.0, fz), (6.0, 10.0, fz))
+    emit_quad("quartz_block_top_-86", (3.0, 7.0, fz), (6.0, 7.0, fz), (6.0, 10.0, fz), (3.0, 10.0, fz))
+    # Sloped ramp descending from (y=7, z=fz) down to (y=2, z=fz-1.0)
+    emit_quad("quartz_block_top_-86", (3.0, 2.0, fz - 1.0), (6.0, 2.0, fz - 1.0), (6.0, 7.0, fz), (3.0, 7.0, fz))
+    # Overhead ceiling + subfloor slab spanning over the ramp footprint x[3..6], y[2..7]
+    emit_quad("concrete_white_-146", (2.5, 1.5, cap_z), (6.5, 1.5, cap_z), (6.5, 7.5, cap_z), (2.5, 7.5, cap_z))
+    emit_quad("concrete_white_-146", (2.5, 7.5, fz - 1.0), (6.5, 7.5, fz - 1.0), (6.5, 1.5, fz - 1.0), (2.5, 1.5, fz - 1.0))
+
+    src = tmp_path / "ramp_in.obj"
+    dst = tmp_path / "ramp_out.obj"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    polish_zup_obj(
+        src,
+        dst,
+        SolidifierConfig(
+            floor_z=fz,
+            cap_walls_z=cap_z,
+            seal_floor_plinths=True,
+            strip_stray_untex_teal=False,
+            fix_streaked_uvs=False,
+            purge_degenerate=False,
+            fix_coplanar=False,
+        ),
+    )
+    verts: list[tuple[float, float, float]] = []
+    cur_grp = ""
+    ramp_plinth_tris = 0
+    for ln in dst.read_text(encoding="utf-8").splitlines():
+        if ln.startswith("v "):
+            p = ln.split()
+            verts.append((float(p[1]), float(p[2]), float(p[3])))
+        elif ln.startswith("g "):
+            cur_grp = ln.strip()
+        elif ln.startswith("f ") and cur_grp == "g column_floor_plinths":
+            idx = [int(tok.split("/")[0]) - 1 for tok in ln.split()[1:4]]
+            pts = [verts[i] for i in idx]
+            xm = sum(p[0] for p in pts) / 3.0
+            ym = sum(p[1] for p in pts) / 3.0
+            if 3.05 <= xm <= 5.95 and 2.05 <= ym <= 6.95:
+                ramp_plinth_tris += 1
+    assert ramp_plinth_tris == 0
+
+

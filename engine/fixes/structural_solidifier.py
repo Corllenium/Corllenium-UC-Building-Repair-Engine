@@ -2287,7 +2287,7 @@ def polish_zup_obj(
                                     )
                                     z_bel_a = float(locs_a[:, 2].max()) if len(locs_a) > 0 else -999.0
                                     if z_bel_a < (cap_z_val - 1.08):
-                                        if h_segs_a and cp_a.buffer(-0.28).is_empty:
+                                        if h_segs_a and cp_a.buffer(-0.65).is_empty:
                                             rem_cap_a = _safe_diff(raw_cap, cp_a.buffer(0.005))
                                             comb_t = unary_union(([rem_cap_a] if rem_cap_a and not rem_cap_a.is_empty else []) + list(kept_top_cap_polys) + h_segs_a).buffer(0)
                                             creates_hole = False
@@ -2295,9 +2295,13 @@ def polish_zup_obj(
                                             for gm_t in ([comb_t] if comb_t.geom_type == "Polygon" else [g for g in getattr(comb_t, "geoms", []) if g.geom_type == "Polygon"]):
                                                 for rg_t in gm_t.interiors:
                                                     hp_t = Polygon(rg_t)
-                                                    if hp_t.is_valid and 0.015 <= hp_t.area <= 2.5 and hp_t.buffer(-0.28).is_empty and hp_t.intersects(cp_hit):
-                                                        creates_hole = True
-                                                        break
+                                                    if hp_t.is_valid and 0.015 <= hp_t.area <= 2.5 and hp_t.buffer(-0.65).is_empty and hp_t.intersects(cp_hit):
+                                                        if (
+                                                            hp_t.buffer(-0.28).is_empty
+                                                            or ((not mid_enclosed_u.is_empty) and (mid_enclosed_u.covers(hp_t.representative_point()) or (hp_t.intersection(mid_enclosed_u).area / max(hp_t.area, 1e-9)) >= 0.50))
+                                                        ):
+                                                            creates_hole = True
+                                                            break
                                                 if creates_hole:
                                                     break
                                             if creates_hole:
@@ -2542,6 +2546,7 @@ def polish_zup_obj(
                 top_solid_polys: list[Polygon] = []
                 bot_slab_polys: list[Polygon] = []
                 subfloor_tread_polys: list[Polygon] = []
+                sloped_ramp_polys: list[Polygon] = []
                 overhead_soffit_polys: list[Polygon] = []
                 fl_wall_faces: list[list[int]] = []
                 stair_excl_for_plinth = (
@@ -2631,8 +2636,17 @@ def polish_zup_obj(
                     in_top_mid = (not in_stair_zone) and (not is_non_struct_plinth) and nz_t > 0.95 and (floor_z + 0.35) <= mz_t < (cap_z_val - 0.10)
                     in_bot = (not is_non_struct_plinth) and nz_t < -0.70 and (floor_z - 1.30) <= mz_t <= (floor_z - 0.20)
                     in_subfloor_tread = nz_t > 0.70 and (floor_z - 1.15) <= mz_t < (floor_z - 0.15)
+                    tri_zmin_p = min(p0[2], p1[2], p2[2])
+                    tri_zmax_p = max(p0[2], p1[2], p2[2])
+                    is_sloped_ramp = (
+                        0.55 < nz_t < 0.996
+                        and (tri_zmax_p - tri_zmin_p) >= 0.08
+                        and (floor_z - 1.25) <= tri_zmin_p
+                        and tri_zmax_p <= (floor_z + 1.25)
+                        and (0.5 * ln) >= 0.20
+                    )
                     in_overhead_soffit = nz_t < -0.70 and (floor_z + 0.15) <= mz_t < (cap_z_val - 0.35)
-                    if not (in_fl or in_top_cap or in_top_mid or in_bot or in_subfloor_tread or in_overhead_soffit):
+                    if not (in_fl or in_top_cap or in_top_mid or in_bot or in_subfloor_tread or is_sloped_ramp or in_overhead_soffit):
                         continue
                     if in_top_mid and not in_top_cap:
                         c_pt = Point((p0[0] + p1[0] + p2[0]) / 3.0, (p0[1] + p1[1] + p2[1]) / 3.0)
@@ -2653,6 +2667,8 @@ def polish_zup_obj(
                         bot_slab_polys.append(tp_xy)
                     if in_subfloor_tread:
                         subfloor_tread_polys.append(tp_xy)
+                    if is_sloped_ramp:
+                        sloped_ramp_polys.append(tp_xy)
                     if in_overhead_soffit:
                         overhead_soffit_polys.append(tp_xy)
                 tmesh_walls_fl = (
@@ -2703,6 +2719,16 @@ def polish_zup_obj(
                             top_solid_u = top_solid_u.difference(sub_excl_u).buffer(0)
                         excl_sub = [p for p in (stair_excl_for_plinth, sub_excl_u) if p is not None and not p.is_empty]
                         stair_excl_for_plinth = unary_union(excl_sub).buffer(0) if excl_sub else stair_excl_for_plinth
+                if sloped_ramp_polys:
+                    ramp_u = unary_union(sloped_ramp_polys).buffer(0)
+                    ramp_parts = [ramp_u] if ramp_u.geom_type == "Polygon" else [g for g in getattr(ramp_u, "geoms", []) if g.geom_type == "Polygon"]
+                    ramp_big = [rp.buffer(0.05, cap_style=3, join_style=2) for rp in ramp_parts if rp.area >= 2.0]
+                    if ramp_big:
+                        ramp_excl_u = unary_union(ramp_big).buffer(0)
+                        if top_solid_u is not None and not top_solid_u.is_empty:
+                            top_solid_u = _safe_diff(top_solid_u, ramp_excl_u)
+                        excl_ramp = [p for p in (stair_excl_for_plinth, ramp_excl_u) if p is not None and not p.is_empty]
+                        stair_excl_for_plinth = unary_union(excl_ramp).buffer(0) if excl_ramp else stair_excl_for_plinth
                 overhead_soffit_u = unary_union(overhead_soffit_polys).buffer(0) if overhead_soffit_polys else None
                 _plinth_poly, plinth_tris = seal_floor_level_column_and_wall_plinths(
                     raw_cap,

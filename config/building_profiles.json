@@ -247,6 +247,7 @@
           "max_meta_delta_m": 1.5,
           "strip_stray_untex_teal": true,
           "fix_brs_facade_tiles": false,
+          "uniform_white_top_caps": true,
           "seal_floor_plinths": true
         },
         "2F": {
@@ -262,6 +263,7 @@
           "max_meta_delta_m": 1.5,
           "strip_stray_untex_teal": true,
           "fix_brs_facade_tiles": false,
+          "uniform_white_top_caps": true,
           "seal_floor_plinths": true
         },
         "3F": {
@@ -277,6 +279,7 @@
           "max_meta_delta_m": 14.0,
           "strip_stray_untex_teal": true,
           "fix_brs_facade_tiles": false,
+          "uniform_white_top_caps": true,
           "seal_floor_plinths": true
         },
         "4F": {
@@ -292,6 +295,7 @@
           "max_meta_delta_m": 6.0,
           "strip_stray_untex_teal": true,
           "fix_brs_facade_tiles": false,
+          "uniform_white_top_caps": true,
           "seal_floor_plinths": true
         },
         "5F": {
@@ -307,6 +311,7 @@
           "max_meta_delta_m": 1.5,
           "strip_stray_untex_teal": true,
           "fix_brs_facade_tiles": false,
+          "uniform_white_top_caps": true,
           "seal_floor_plinths": true
         },
         "6F": {
@@ -322,7 +327,8 @@
           "max_meta_delta_m": 1.5,
           "strip_stray_untex_teal": true,
           "fix_brs_facade_tiles": false,
-          "seal_floor_plinths": false
+          "uniform_white_top_caps": true,
+          "seal_floor_plinths": true
         }
       }
     },
