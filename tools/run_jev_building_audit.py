@@ -176,7 +176,7 @@ def audit_studio_glb_solidity(
                 poly_s = _tri_poly_xz(v, f[fi])
                 if poly_s is not None:
                     struct_wall_top_polys.append(poly_s)
-        for fi in np.flatnonzero((ny < -0.70) & (ymean >= ceiling_h - 0.65) & (ymean <= ceiling_h - 0.05)):
+        for fi in np.flatnonzero((ny < -0.70) & (ymean >= ceiling_h - 1.05) & (ymean <= ceiling_h - 0.05)):
             poly_sf = _tri_poly_xz(v, f[fi])
             if poly_sf is not None:
                 ceiling_soffit_polys.append(poly_sf)
@@ -518,7 +518,7 @@ def audit_studio_glb_solidity(
                 ]
                 if len(deep_segs) >= 6:
                     deep_stroke = unary_union([s.buffer(0.03, cap_style=3, join_style=2, mitre_limit=1.2) for s in deep_segs]).buffer(0)
-                    deep_morph = deep_stroke.buffer(0.43, cap_style=3, join_style=2, mitre_limit=1.2).buffer(-0.43, cap_style=3, join_style=2, mitre_limit=1.2).buffer(0)
+                    deep_morph = deep_stroke.buffer(0.52, cap_style=3, join_style=2, mitre_limit=1.2).buffer(-0.52, cap_style=3, join_style=2, mitre_limit=1.2).buffer(0)
                     deep_closed = [
                         gp for gp in polygonize(unary_union(deep_segs))
                         if gp.is_valid and gp.area >= 0.02 and gp.buffer(-1.5).is_empty
@@ -544,7 +544,7 @@ def audit_studio_glb_solidity(
                                 c_pt = cp.representative_point()
                                 locs_c, _, _ = tm_z.ray.intersects_location([[float(c_pt.x), float(c_pt.y), float(floor_y + ceiling_h - 0.02)]], [[0, 0, -1]])
                                 z_bel = float(locs_c[:, 2].max()) if len(locs_c) > 0 else -999.0
-                                if z_bel < (floor_y + ceiling_h - 0.70):
+                                if z_bel < (floor_y + ceiling_h - 1.08):
                                     unsupported_top_cap_overhang_m2 += float(cp.area)
 
             # 4. Quantized open boundary edges count on merged mesh

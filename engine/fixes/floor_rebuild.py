@@ -29,6 +29,9 @@ _DEFAULT_SOLID_REBUILD: dict[str, Any] = {
     "strip_stray_untex_teal": True,
     "fix_brs_facade_tiles": False,
     "preserve_non_walkable_podium_tops": True,
+    "uniform_white_top_caps": False,
+    "smooth_underside_slab": False,
+    "underside_slab_depth_m": 1.0,
 }
 
 
@@ -58,13 +61,16 @@ def load_floor_spec(
             fl_cfg[key] = file_spec[key]
 
     solid_rebuild = dict(_DEFAULT_SOLID_REBUILD)
-    for key in ("seal_floor_plinths", "strip_stray_untex_teal", "fix_brs_facade_tiles"):
+    for key in ("seal_floor_plinths", "strip_stray_untex_teal", "fix_brs_facade_tiles", "uniform_white_top_caps", "smooth_underside_slab"):
         if key in fl_cfg:
             solid_rebuild[key] = bool(fl_cfg[key])
+    if "underside_slab_depth_m" in fl_cfg and fl_cfg["underside_slab_depth_m"] is not None:
+        solid_rebuild["underside_slab_depth_m"] = float(fl_cfg["underside_slab_depth_m"])
     if isinstance(file_spec.get("solid_rebuild"), dict):
         solid_rebuild.update(file_spec["solid_rebuild"])
-    for key in ("seal_floor_plinths", "strip_stray_untex_teal", "fix_brs_facade_tiles"):
+    for key in ("seal_floor_plinths", "strip_stray_untex_teal", "fix_brs_facade_tiles", "uniform_white_top_caps", "smooth_underside_slab"):
         fl_cfg[key] = bool(solid_rebuild.get(key, fl_cfg.get(key, False)))
+    fl_cfg["underside_slab_depth_m"] = float(solid_rebuild.get("underside_slab_depth_m", fl_cfg.get("underside_slab_depth_m", 1.0)))
 
     floating_purge = copy.deepcopy(_DEFAULT_FLOATING_PURGE)
     if isinstance(file_spec.get("floating_purge"), dict):
@@ -154,7 +160,17 @@ def detect_floating_detached_faces(
         if any(x0 <= cen[0] <= x1 and y0 <= cen[1] <= y1 and z0 <= cen[2] <= z1 for x0, x1, y0, y1, z0, z1 in keep_boxes):
             continue
 
-        sample = pts[::max(1, len(pts) // 24)]
+        extrema = np.vstack(
+            [
+                pts[np.argmin(pts[:, 0])],
+                pts[np.argmax(pts[:, 0])],
+                pts[np.argmin(pts[:, 1])],
+                pts[np.argmax(pts[:, 1])],
+                pts[np.argmin(pts[:, 2])],
+                pts[np.argmax(pts[:, 2])],
+            ]
+        )
+        sample = np.vstack([pts[::max(1, len(pts) // 24)], extrema])
         dists: list[float] = []
         for pt in sample:
             d_pt = 99.0
@@ -215,6 +231,9 @@ def build_solidifier_config_from_spec(spec: dict[str, Any]) -> Any:
         strip_stray_untex_teal=bool(fl_cfg.get("strip_stray_untex_teal", True)),
         fix_brs_facade_tiles=bool(fl_cfg.get("fix_brs_facade_tiles", False)),
         seal_floor_plinths=bool(fl_cfg.get("seal_floor_plinths", True)),
+        uniform_white_top_caps=bool(fl_cfg.get("uniform_white_top_caps", False)),
+        smooth_underside_slab=bool(fl_cfg.get("smooth_underside_slab", False)),
+        underside_slab_depth_m=float(fl_cfg.get("underside_slab_depth_m", 1.0)),
         purge_floating_detached=bool(fp.get("enabled", True)),
         floating_keep_bboxes=tuple(tuple(float(x) for x in b[:6]) for b in keep_raw if len(b) >= 6),
     )

@@ -1392,6 +1392,7 @@ def test_dark_green_concrete_detected_by_texture_rgb(tmp_path: Path) -> None:
     """Dark-green concrete named minecraft_concrete_white_-147 beats coplanar white and stays out of bright cap."""
     from PIL import Image
     from engine.fixes.structural_solidifier import SolidifierConfig, polish_zup_obj
+    from engine.fixes.structural_solidifier import SolidifierConfig, polish_zup_obj
 
     tex_dir = tmp_path / "textures"
     tex_dir.mkdir()
@@ -1745,6 +1746,7 @@ def test_angled_coplanar_green_dado_separated_from_white_wall(tmp_path: Path) ->
     """Overlapping 141-deg angled dark-green dado and white concrete faces are separated with dado proud."""
     from PIL import Image
     from engine.fixes.structural_solidifier import SolidifierConfig, polish_zup_obj
+    from engine.fixes.structural_solidifier import SolidifierConfig, polish_zup_obj
 
     tex_dir = tmp_path / "textures"
     tex_dir.mkdir()
@@ -1918,6 +1920,7 @@ def test_overhanging_upper_beam_over_stairwell_does_not_create_floor_plinth_flap
 
 def test_sloped_dark_green_exterior_canopy_preserved_under_strip_roof_z_and_no_white_cap_bleed(tmp_path: Path) -> None:
     from PIL import Image
+    from engine.fixes.structural_solidifier import SolidifierConfig, polish_zup_obj
     from engine.fixes.structural_solidifier import SolidifierConfig
 
     tex_dir = tmp_path / "textures"
@@ -2437,6 +2440,452 @@ def test_unsupported_floating_top_cap_fin_pruned_over_corridor(tmp_path: Path) -
     res = audit_studio_glb_solidity(glb, floor_y=31.2, ceiling_h=4.0)
     assert res["unsupported_top_cap_overhang_m2"] <= 0.50
     assert res["passed"] is True
+
+
+def test_uniform_white_top_caps_solid_white_on_mixed_green_white_wall_preserves_sides_and_sloped_canopy(tmp_path: Path) -> None:
+    from engine.fixes.structural_solidifier import SolidifierConfig
+
+    mtl = tmp_path / "m.mtl"
+    mtl.write_text(
+        "newmtl concrete_white_-44\nKd 0.9 0.9 0.9\nmap_Kd textures/minecraft_concrete_white_-44.png\n"
+        "newmtl concrete_green_-119\nKd 0.05 0.25 0.1\nmap_Kd textures/minecraft_concrete_green_-119.png\n",
+        encoding="utf-8",
+    )
+    lines = ["mtllib m.mtl"]
+    v_off = 1
+    v_off = _append_box_tris(lines, v_off, (-2.0, -2.0, 30.2), (14.0, 14.0, 31.2), "concrete_white_-44")
+    # Enclosed outer walls: half white, half dark green at cap_z=35.2, plus an explicit flat green cap to override
+    v_off = _append_box_tris(lines, v_off, (0.0, 0.0, 31.2), (12.0, 0.4, 35.2), "concrete_green_-119", skip_top=False)
+    v_off = _append_box_tris(lines, v_off, (0.0, 11.6, 31.2), (12.0, 12.0, 35.2), "concrete_white_-44", skip_top=True)
+    v_off = _append_box_tris(lines, v_off, (0.0, 0.4, 31.2), (0.4, 11.6, 35.2), "concrete_green_-119", skip_top=True)
+    v_off = _append_box_tris(lines, v_off, (11.6, 0.4, 31.2), (12.0, 11.6, 35.2), "concrete_white_-44", skip_top=True)
+    # Mixed white/green interior column (x=4..5, y=4..5)
+    v_off = _append_box_tris(lines, v_off, (4.0, 4.0, 31.2), (4.5, 5.0, 35.2), "concrete_green_-119", skip_top=False)
+    v_off = _append_box_tris(lines, v_off, (4.5, 4.0, 31.2), (5.0, 5.0, 35.2), "concrete_white_-44", skip_top=False)
+    # Sloped exterior dark-green canopy attaching to wall top (y=-0.8 -> 0.0, z=34.80 -> 35.20, outward +Z normal)
+    lines.append("usemtl concrete_green_-119")
+    for vx, vy, vz in ((2.0, -0.8, 34.80), (8.0, -0.8, 34.80), (8.0, 0.0, 35.20), (2.0, 0.0, 35.20)):
+        lines.append(f"v {vx:.5f} {vy:.5f} {vz:.5f}")
+    lines.append(f"f {v_off} {v_off + 1} {v_off + 2}")
+    lines.append(f"f {v_off} {v_off + 2} {v_off + 3}")
+    v_off += 4
+
+    src = tmp_path / "uni_in.obj"
+    dst = tmp_path / "uni_out.obj"
+    glb = tmp_path / "uni_out.glb"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    polish_zup_obj(
+        src,
+        dst,
+        SolidifierConfig(
+            floor_z=31.2,
+            strip_roof_z=35.2,
+            cap_walls_z=35.2,
+            uniform_white_top_caps=True,
+            seal_floor_plinths=True,
+            strip_stray_untex_teal=False,
+            fix_streaked_uvs=False,
+            purge_degenerate=False,
+            fix_coplanar=False,
+        ),
+    )
+
+    verts: list[tuple[float, float, float]] = []
+    cur_mtl = ""
+    flat_cap_green = 0
+    flat_cap_white = 0
+    green_side_tris = 0
+    sloped_canopy_green = 0
+    for ln in dst.read_text(encoding="utf-8").splitlines():
+        if ln.startswith("v "):
+            p = ln.split()
+            verts.append((float(p[1]), float(p[2]), float(p[3])))
+        elif ln.startswith("usemtl "):
+            cur_mtl = ln.split()[1]
+        elif ln.startswith("f "):
+            idx = [int(tok.split("/")[0]) - 1 for tok in ln.split()[1:4]]
+            p0, p1, p2 = [np.array(verts[i]) for i in idx]
+            cr = np.cross(p1 - p0, p2 - p0)
+            ln_c = float(np.linalg.norm(cr))
+            if ln_c <= 1e-9:
+                continue
+            nz = float(cr[2] / ln_c)
+            zm = float((p0[2] + p1[2] + p2[2]) / 3.0)
+            my = float((p0[1] + p1[1] + p2[1]) / 3.0)
+            if nz > 0.90 and abs(zm - 35.2) <= 0.04:
+                if "green" in cur_mtl:
+                    flat_cap_green += 1
+                elif "white" in cur_mtl:
+                    flat_cap_white += 1
+            elif abs(nz) < 0.25 and "green" in cur_mtl:
+                green_side_tris += 1
+            elif 0.70 < nz < 0.95 and my < 0.0 and "green" in cur_mtl:
+                sloped_canopy_green += 1
+
+    assert flat_cap_green == 0
+    assert flat_cap_white > 0
+    assert green_side_tris > 0
+    assert sloped_canopy_green == 2
+
+    _zup_obj_to_yup_glb(dst, glb)
+    res = audit_studio_glb_solidity(glb, floor_y=31.2, ceiling_h=4.0)
+    assert res["passed"] is True
+
+
+def test_smooth_underside_slab_removes_hanging_stubs_and_fills_ceiling_holes(tmp_path: Path) -> None:
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    from engine.fixes.structural_solidifier import SolidifierConfig
+
+    mtl = tmp_path / "m.mtl"
+    mtl.write_text(
+        "newmtl concrete_white_-44\nKd 0.9 0.9 0.9\nmap_Kd textures/minecraft_concrete_white_-44.png\n"
+        "newmtl concrete_white_-146\nKd 0.85 0.85 0.85\nmap_Kd textures/minecraft_concrete_white_-146.png\n"
+        "newmtl ltcolored0_-54\nKd 0.95 0.95 0.95\nmap_Kd textures/littletiles_ltcolored0_-54.png\n",
+        encoding="utf-8",
+    )
+    lines = ["mtllib m.mtl"]
+    v_off = 1
+    # Walkable floor strips around a 0.8m x 0.8m (< 2.0 m^2) non-stairwell interior ceiling cutout at [4.0..4.8, 4.0..4.8]
+    v_off = _append_box_tris(lines, v_off, (0.0, 0.0, 30.2), (12.0, 4.0, 31.2), "concrete_white_-146")
+    v_off = _append_box_tris(lines, v_off, (0.0, 4.8, 30.2), (12.0, 12.0, 31.2), "concrete_white_-146")
+    v_off = _append_box_tris(lines, v_off, (0.0, 4.0, 30.2), (4.0, 4.8, 31.2), "concrete_white_-146")
+    v_off = _append_box_tris(lines, v_off, (4.8, 4.0, 30.2), (12.0, 4.8, 31.2), "concrete_white_-146")
+    # Hanging sub-floor column stub below z_bot=30.2 down to z=29.5
+    v_off = _append_box_tris(lines, v_off, (6.0, 6.0, 29.5), (6.5, 6.5, 31.2), "concrete_white_-146")
+    # Ceiling fluorescent light fixture box inside slab cavity (z=30.5..30.9)
+    v_off = _append_box_tris(lines, v_off, (8.0, 8.0, 30.5), (9.5, 9.0, 30.9), "ltcolored0_-54")
+    # Outer perimeter walls
+    v_off = _append_box_tris(lines, v_off, (0.0, 0.0, 31.2), (12.0, 0.4, 35.2), "concrete_white_-44", skip_top=True)
+    v_off = _append_box_tris(lines, v_off, (0.0, 11.6, 31.2), (12.0, 12.0, 35.2), "concrete_white_-44", skip_top=True)
+    v_off = _append_box_tris(lines, v_off, (0.0, 0.4, 31.2), (0.4, 11.6, 35.2), "concrete_white_-44", skip_top=True)
+    v_off = _append_box_tris(lines, v_off, (11.6, 0.4, 31.2), (12.0, 11.6, 35.2), "concrete_white_-44", skip_top=True)
+
+    src = tmp_path / "sub_in.obj"
+    dst = tmp_path / "sub_out.obj"
+    glb = tmp_path / "sub_out.glb"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    polish_zup_obj(
+        src,
+        dst,
+        SolidifierConfig(
+            floor_z=31.2,
+            strip_roof_z=35.2,
+            cap_walls_z=35.2,
+            smooth_underside_slab=True,
+            underside_slab_depth_m=1.0,
+            seal_floor_plinths=True,
+            strip_stray_untex_teal=False,
+            fix_streaked_uvs=False,
+            purge_degenerate=False,
+            fix_coplanar=False,
+        ),
+    )
+
+    verts: list[tuple[float, float, float]] = []
+    cur_mtl = ""
+    min_z_all = 999.0
+    lt_below_floor = 0
+    sub_int_verts = 0
+    bot_polys: list[Polygon] = []
+    for ln in dst.read_text(encoding="utf-8").splitlines():
+        if ln.startswith("v "):
+            p = ln.split()
+            z_v = float(p[3])
+            verts.append((float(p[1]), float(p[2]), z_v))
+            min_z_all = min(min_z_all, z_v)
+        elif ln.startswith("usemtl "):
+            cur_mtl = ln.split()[1]
+        elif ln.startswith("f "):
+            idx = [int(tok.split("/")[0]) - 1 for tok in ln.split()[1:4]]
+            p0, p1, p2 = [np.array(verts[i]) for i in idx]
+            cr = np.cross(p1 - p0, p2 - p0)
+            ln_c = float(np.linalg.norm(cr))
+            if ln_c <= 1e-9:
+                continue
+            nz = float(cr[2] / ln_c)
+            zm = float((p0[2] + p1[2] + p2[2]) / 3.0)
+            mx = float((p0[0] + p1[0] + p2[0]) / 3.0)
+            my = float((p0[1] + p1[1] + p2[1]) / 3.0)
+            if "ltcolored0" in cur_mtl and zm < 31.15:
+                lt_below_floor += 1
+            if abs(nz) < 0.35 and zm < 31.15 and 0.4 < mx < 11.6 and 0.4 < my < 11.6:
+                sub_int_verts += 1
+            if nz < -0.70 and abs(zm - 30.2) <= 0.05:
+                tp = Polygon([(p0[0], p0[1]), (p1[0], p1[1]), (p2[0], p2[1])])
+                if tp.is_valid and tp.area > 1e-5:
+                    bot_polys.append(tp)
+
+    assert min_z_all >= 30.19
+    assert lt_below_floor == 0
+    assert sub_int_verts == 0
+    bot_u = unary_union(bot_polys).buffer(0)
+    assert bot_u.geom_type == "Polygon"
+    assert len(list(bot_u.interiors)) == 0
+    assert bot_u.area >= 143.0
+
+    _zup_obj_to_yup_glb(dst, glb)
+    res = audit_studio_glb_solidity(glb, floor_y=31.2, ceiling_h=4.0)
+    assert res["passed"] is True
+
+
+def test_smooth_underside_slab_preserves_exterior_rim_and_open_stairwell(tmp_path: Path) -> None:
+    from shapely.geometry import Point, Polygon
+    from shapely.ops import unary_union
+    from engine.fixes.structural_solidifier import SolidifierConfig
+
+    mtl = tmp_path / "m.mtl"
+    mtl.write_text(
+        "newmtl concrete_white_-44\nKd 0.9 0.9 0.9\nmap_Kd textures/minecraft_concrete_white_-44.png\n"
+        "newmtl quartz_block_side_-86\nKd 0.85 0.80 0.70\nmap_Kd textures/minecraft_quartz_block_side_-86.png\n"
+        "newmtl quartz_block_top_-23\nKd 0.85 0.80 0.70\nmap_Kd textures/mumi_minecraft_quartz_block_top_-23.png\n",
+        encoding="utf-8",
+    )
+    lines = ["mtllib m.mtl"]
+    v_off = 1
+    # Ring floor around a genuine 3.0m x 3.0m (9.0 m^2) stairwell void at [4.0..7.0, 4.0..7.0], depth=0.5m (z=30.7..31.2)
+    v_off = _append_box_tris(lines, v_off, (0.0, 0.0, 30.7), (12.0, 4.0, 31.2), "quartz_block_side_-86")
+    v_off = _append_box_tris(lines, v_off, (0.0, 7.0, 30.7), (12.0, 12.0, 31.2), "quartz_block_side_-86")
+    v_off = _append_box_tris(lines, v_off, (0.0, 4.0, 30.7), (4.0, 7.0, 31.2), "quartz_block_side_-86")
+    v_off = _append_box_tris(lines, v_off, (7.0, 4.0, 30.7), (12.0, 7.0, 31.2), "quartz_block_side_-86")
+    # Walkable quartz floor top at z=31.2 around the stairwell
+    for x0, y0, x1, y1 in ((0.0, 0.0, 12.0, 4.0), (0.0, 7.0, 12.0, 12.0), (0.0, 4.0, 4.0, 7.0), (7.0, 4.0, 12.0, 7.0)):
+        lines.append("usemtl quartz_block_top_-23")
+        for vx, vy, vz in ((x0, y0, 31.2), (x1, y0, 31.2), (x1, y1, 31.2), (x0, y1, 31.2)):
+            lines.append(f"v {vx:.5f} {vy:.5f} {vz:.5f}")
+        lines.append(f"f {v_off} {v_off + 1} {v_off + 2}")
+        lines.append(f"f {v_off} {v_off + 2} {v_off + 3}")
+        v_off += 4
+    # Descending stair treads connected to stairwell rim inside open stairwell [4.0..7.0, 4.0..7.0] above z_bot=30.70
+    v_off = _append_box_tris(lines, v_off, (4.0, 4.0, 30.88), (5.5, 7.0, 31.02), "quartz_block_top_-23")
+    v_off = _append_box_tris(lines, v_off, (5.5, 4.0, 30.75), (7.0, 7.0, 30.88), "quartz_block_top_-23")
+    # Outer walls
+    v_off = _append_box_tris(lines, v_off, (0.0, 0.0, 31.2), (12.0, 0.4, 35.2), "concrete_white_-44", skip_top=True)
+    v_off = _append_box_tris(lines, v_off, (0.0, 11.6, 31.2), (12.0, 12.0, 35.2), "concrete_white_-44", skip_top=True)
+    v_off = _append_box_tris(lines, v_off, (0.0, 0.4, 31.2), (0.4, 11.6, 35.2), "concrete_white_-44", skip_top=True)
+    v_off = _append_box_tris(lines, v_off, (11.6, 0.4, 31.2), (12.0, 11.6, 35.2), "concrete_white_-44", skip_top=True)
+
+    src = tmp_path / "stair_sub_in.obj"
+    dst = tmp_path / "stair_sub_out.obj"
+    glb = tmp_path / "stair_sub_out.glb"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    polish_zup_obj(
+        src,
+        dst,
+        SolidifierConfig(
+            floor_z=31.2,
+            strip_roof_z=35.2,
+            cap_walls_z=35.2,
+            smooth_underside_slab=True,
+            underside_slab_depth_m=0.5,
+            seal_floor_plinths=True,
+            strip_stray_untex_teal=False,
+            fix_streaked_uvs=False,
+            purge_degenerate=False,
+            fix_coplanar=False,
+        ),
+    )
+
+    verts: list[tuple[float, float, float]] = []
+    cur_mtl = ""
+    cur_grp = ""
+    qside_rim_cnt = 0
+    sub_tread_cnt = 0
+    bot_polys: list[Polygon] = []
+    for ln in dst.read_text(encoding="utf-8").splitlines():
+        if ln.startswith("v "):
+            p = ln.split()
+            verts.append((float(p[1]), float(p[2]), float(p[3])))
+        elif ln.startswith("g "):
+            cur_grp = ln.strip()
+        elif ln.startswith("usemtl "):
+            cur_mtl = ln.split()[1]
+        elif ln.startswith("f "):
+            idx = [int(tok.split("/")[0]) - 1 for tok in ln.split()[1:4]]
+            p0, p1, p2 = [np.array(verts[i]) for i in idx]
+            cr = np.cross(p1 - p0, p2 - p0)
+            ln_c = float(np.linalg.norm(cr))
+            if ln_c <= 1e-9:
+                continue
+            nz = float(cr[2] / ln_c)
+            zm = float((p0[2] + p1[2] + p2[2]) / 3.0)
+            if abs(nz) < 0.25 and "quartz_block_side" in cur_mtl and 30.65 <= zm <= 31.25:
+                qside_rim_cnt += 1
+            if nz > 0.70 and "quartz_block_top" in cur_mtl and 30.65 <= zm <= 31.05:
+                sub_tread_cnt += 1
+            if cur_grp == "g smooth_underside_slab" and nz < -0.70:
+                tp = Polygon([(p0[0], p0[1]), (p1[0], p1[1]), (p2[0], p2[1])])
+                if tp.is_valid and tp.area > 1e-5:
+                    bot_polys.append(tp)
+
+    assert qside_rim_cnt >= 8
+    assert sub_tread_cnt >= 4
+    bot_u = unary_union(bot_polys).buffer(0)
+    assert not bot_u.covers(Point(5.5, 5.5))
+
+    _zup_obj_to_yup_glb(dst, glb)
+    res = audit_studio_glb_solidity(glb, floor_y=31.2, ceiling_h=4.0)
+    assert res["passed"] is True
+
+
+def test_detect_floating_detached_includes_z_extrema_for_grounded_railing() -> None:
+    """Grounded railings with few base-post faces and dense elevated bars must not be flagged."""
+    from engine.fixes.floor_rebuild import detect_floating_detached_faces
+
+    verts: list[tuple[float, float, float]] = []
+    faces: list[tuple[int, int, int]] = []
+
+    def add_quad(p0, p1, p2, p3):
+        b = len(verts)
+        verts.extend([p0, p1, p2, p3])
+        faces.extend([(b, b + 1, b + 2), (b, b + 2, b + 3)])
+
+    def make_railing(z_lift: float) -> tuple[np.ndarray, np.ndarray]:
+        verts.clear()
+        faces.clear()
+        add_quad((0.0, 0.0, 0.0), (10.0, 0.0, 0.0), (10.0, 10.0, 0.0), (0.0, 10.0, 0.0))
+        add_quad((2.0, 2.0, 0.13 + z_lift), (2.1, 2.0, 0.13 + z_lift), (2.1, 2.0, 0.88 + z_lift), (2.0, 2.0, 0.88 + z_lift))
+        add_quad((2.0, 2.0, z_lift), (2.1, 2.0, z_lift), (2.1, 2.0, 0.13 + z_lift), (2.0, 2.0, 0.13 + z_lift))
+        for i in range(1, 40):
+            x0 = 2.0 + i * 0.1
+            add_quad((x0, 2.0, 0.13 + z_lift), (x0 + 0.1, 2.0, 0.13 + z_lift), (x0 + 0.1, 2.0, 0.88 + z_lift), (x0, 2.0, 0.88 + z_lift))
+        return np.array(verts, dtype=np.float64), np.array(faces, dtype=np.int64)
+
+    pos_g, fv_g = make_railing(0.0)
+    mask_g, items_g = detect_floating_detached_faces(pos_g, fv_g)
+    assert items_g == [] and not bool(mask_g.any())
+
+    pos_f, fv_f = make_railing(0.12)
+    mask_f, items_f = detect_floating_detached_faces(pos_f, fv_f)
+    assert len(items_f) == 1 and bool(mask_f.any())
+
+
+def test_smooth_underside_slab_closes_raw_bot_notches_strips_perimeter_stubs_and_smooths_split_deck(tmp_path: Path) -> None:
+    """Smooth underside must close raw_bot wall overhangs, strip perimeter stubs, keep quartz fascia, and smooth split-level upper decks."""
+    from PIL import Image
+    from shapely.geometry import Point, Polygon
+    from shapely.ops import unary_union
+    from engine.fixes.structural_solidifier import SolidifierConfig, polish_zup_obj
+
+    mtl = tmp_path / "materials.mtl"
+    for name in ("concrete_white_-146", "concrete_white_-147", "quartz_block_side_-86", "quartz_block_top_-86"):
+        Image.new("RGB", (4, 4), (200, 200, 200) if "147" not in name else (20, 70, 35)).save(tmp_path / f"{name}.png")
+    mtl.write_text(
+        "\n".join(
+            [
+                f"newmtl {name}\nKa 1 1 1\nKd 1 1 1\nmap_Kd {name}.png\n"
+                for name in ("concrete_white_-146", "concrete_white_-147", "quartz_block_side_-86", "quartz_block_top_-86")
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    lines = ["mtllib materials.mtl"]
+    v_i = 1
+    fz = 36.2
+
+    def emit_quad(mtl_name: str, p0, p1, p2, p3):
+        nonlocal v_i
+        lines.append(f"usemtl {mtl_name}")
+        for p in (p0, p1, p2, p3):
+            lines.append(f"v {p[0]} {p[1]} {p[2]}")
+        lines.append(f"f {v_i} {v_i + 1} {v_i + 2}")
+        lines.append(f"f {v_i} {v_i + 2} {v_i + 3}")
+        v_i += 4
+
+    def emit_box(mtl_name: str, x0, x1, y0, y1, z0, z1):
+        emit_quad(mtl_name, (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1))
+        emit_quad(mtl_name, (x0, y1, z0), (x1, y1, z0), (x1, y0, z0), (x0, y0, z0))
+        emit_quad(mtl_name, (x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1))
+        emit_quad(mtl_name, (x1, y1, z0), (x0, y1, z0), (x0, y1, z1), (x1, y1, z1))
+        emit_quad(mtl_name, (x0, y1, z0), (x0, y0, z0), (x0, y0, z1), (x0, y1, z1))
+        emit_quad(mtl_name, (x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1))
+
+    # Main floor at fz=36.2 (10x10 m -> 100 m2), plus exterior wall overhang raw_bot +0.5m along x=-0.5..0.0 (nz=-1)
+    emit_box("concrete_white_-146", 0.0, 10.0, 0.0, 10.0, fz - 1.0, fz)
+    emit_quad("concrete_white_-146", (-0.5, 4.0, fz - 0.5), (0.0, 4.0, fz - 0.5), (0.0, 0.0, fz - 0.5), (-0.5, 0.0, fz - 0.5))
+    # Exterior wall above overhang
+    emit_box("concrete_white_-147", -0.5, 0.0, 0.0, 10.0, fz, fz + 4.0)
+    # Exterior perimeter hanging green stub at x=9.95 (inside 0.18m outer band -> not in_int; must be stripped) & outer stone fascia at x=-0.50 (must be kept)
+    emit_quad("concrete_white_-147", (9.95, 0.0, fz - 0.6), (9.95, 2.0, fz - 0.6), (9.95, 2.0, fz), (9.95, 0.0, fz))
+    emit_quad("quartz_block_side_-86", (-0.50, 5.0, fz - 0.5), (-0.50, 8.0, fz - 0.5), (-0.50, 8.0, fz), (-0.50, 5.0, fz))
+
+    # Split-level east deck at fz+1.25 (x=10.5..20.5, y=0..9 -> 90 m2) with hanging white ribs below fz+1.0
+    emit_box("quartz_block_top_-86", 10.5, 20.5, 0.0, 9.0, fz + 1.0, fz + 1.25)
+    emit_box("concrete_white_-146", 12.0, 18.0, 2.0, 2.4, fz, fz + 0.9)
+
+    src = tmp_path / "split_raw.obj"
+    dst = tmp_path / "split_pol.obj"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    polish_zup_obj(
+        src,
+        dst,
+        SolidifierConfig(
+            floor_z=fz,
+            cap_walls_z=fz + 4.0,
+            smooth_underside_slab=True,
+            underside_slab_depth_m=1.0,
+            seal_floor_plinths=True,
+            strip_stray_untex_teal=False,
+            fix_streaked_uvs=False,
+            purge_degenerate=False,
+            fix_coplanar=False,
+        ),
+    )
+
+    verts: list[tuple[float, float, float]] = []
+    cur_mtl = ""
+    cur_grp = ""
+    perim_green_sub = 0
+    qside_kept = 0
+    main_bot_polys: list[Polygon] = []
+    deck_bot_polys: list[Polygon] = []
+    rib_below_deck = 0
+    for ln in dst.read_text(encoding="utf-8").splitlines():
+        if ln.startswith("v "):
+            p = ln.split()
+            verts.append((float(p[1]), float(p[2]), float(p[3])))
+        elif ln.startswith("g "):
+            cur_grp = ln.strip()
+        elif ln.startswith("usemtl "):
+            cur_mtl = ln.split()[1]
+        elif ln.startswith("f "):
+            idx = [int(tok.split("/")[0]) - 1 for tok in ln.split()[1:4]]
+            pts = [np.array(verts[i]) for i in idx]
+            cr = np.cross(pts[1] - pts[0], pts[2] - pts[0])
+            lnc = float(np.linalg.norm(cr))
+            if lnc <= 1e-9:
+                continue
+            nz = float(cr[2] / lnc)
+            zm = float(sum(p[2] for p in pts) / 3.0)
+            xm = float(sum(p[0] for p in pts) / 3.0)
+            zmax_f = max(p[2] for p in pts)
+            if "147" in cur_mtl and zmax_f <= fz + 0.02 and min(p[2] for p in pts) < fz - 0.1:
+                perim_green_sub += 1
+            if "quartz_block_side" in cur_mtl and fz - 0.6 <= zm <= fz + 0.05:
+                qside_kept += 1
+            if cur_grp == "g smooth_underside_slab" and nz < -0.70:
+                tp = Polygon([(pts[0][0], pts[0][1]), (pts[1][0], pts[1][1]), (pts[2][0], pts[2][1])])
+                if tp.is_valid and tp.area > 1e-5:
+                    if abs(zm - (fz - 1.0)) <= 0.05:
+                        main_bot_polys.append(tp)
+                    elif abs(zm - (fz + 1.0)) <= 0.05:
+                        deck_bot_polys.append(tp)
+            if xm >= 11.5 and zmax_f <= fz + 0.95:
+                rib_below_deck += 1
+
+    assert perim_green_sub == 0
+    assert qside_kept >= 2
+    assert main_bot_polys and unary_union(main_bot_polys).buffer(0).covers(Point(-0.25, 2.0))
+    assert deck_bot_polys and unary_union(deck_bot_polys).buffer(0).covers(Point(15.0, 4.5))
+    assert rib_below_deck == 0
+
+
+
 
 
 
