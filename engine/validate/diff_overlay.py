@@ -17,6 +17,7 @@ multi-material `.obj` for direct import into Blender.
 """
 from __future__ import annotations
 
+import gc
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -101,12 +102,18 @@ def compute_before_after_diff_overlay(
             valid = hit_f[hit_f >= 0]
             if len(valid):
                 np.add.at(room_hits_b, valid, 1)
+        del cb_r
+        if len(probes_all):
+            del orig, d_rep
+        gc.collect()
     interior_vis_b_mask = ok_b & (room_hits_b > 0) & (~outer_b_mask) & (areas_b >= 0.05) & (~excl_b)
 
     # 2. Check 7-point Embree coverage of EVERY valid BEFORE face against AFTER
     after_caster = EmbreeCaster(after_mesh.positions - center, after_mesh.face_v)
     all_valid_b = np.flatnonzero(ok_b & (~excl_b))
     _, missing_all_b = _coverage_7pt(before_mesh, after_caster, center, fn_b, all_valid_b, tol=0.12)
+    del after_caster
+    gc.collect()
 
     missing_b_mask = np.zeros(before_mesh.n_faces, dtype=bool)
     missing_b_mask[missing_all_b] = True

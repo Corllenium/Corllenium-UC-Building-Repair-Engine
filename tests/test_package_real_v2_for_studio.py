@@ -599,3 +599,356 @@ def test_strip_exterior_studio_clutter_removes_canopies_fins_and_trims_protrusio
     assert wt["total_open_edges"] == 0
 
 
+def test_protected_platform_zone_preserves_auditorium_and_cuts_enclosing_walls(tmp_path: Path) -> None:
+    from tools.package_real_v2_for_studio import _get_protected_platform_zone, package_real_v2_floor
+
+    h_poly, v_poly, max_y = _get_protected_platform_zone("EDS", "Floor_9F", 80.2, 84.2)
+    assert h_poly is not None and not h_poly.is_empty
+    assert v_poly is not None and not v_poly.is_empty
+    assert max_y >= 84.2
+
+    # Build a synthetic EDS 9F slice: flat floor slab, enclosing concrete wall outside traced box,
+    # and a 2.5m-tall stepped auditorium platform strictly inside the traced box.
+    mat_floor = PBRMaterial(name="mat_floor", baseColorFactor=[0.9, 0.9, 0.85, 1.0], doubleSided=True)
+    mat_wall = PBRMaterial(name="mat_wall", baseColorFactor=[0.8, 0.8, 0.8, 1.0], doubleSided=True)
+    mat_encl = PBRMaterial(name="mat_encl", baseColorFactor=[0.6, 0.6, 0.6, 1.0], doubleSided=True)
+    mat_tier = PBRMaterial(name="mat_tier_red", baseColorFactor=[0.7, 0.2, 0.2, 1.0], doubleSided=True)
+
+    slab = trimesh.creation.box(extents=[30.0, 0.5, 40.0])
+    slab.apply_translation([-6.0, 79.95, 586.0])
+    slab.visual = TextureVisuals(uv=np.zeros((len(slab.vertices), 2)), material=mat_floor)
+
+    # Outer 9F wall strictly outside auditorium enclosure box (X in [6.0, 7.0])
+    wall = trimesh.creation.box(extents=[1.0, 4.0, 30.0])
+    wall.apply_translation([6.5, 82.2, 586.0])
+    wall.visual = TextureVisuals(uv=np.zeros((len(wall.vertices), 2)), material=mat_wall)
+
+    # Auditorium-enclosing boundary wall inside Full-only zone (X in [3.15, 4.15])
+    encl_wall = trimesh.creation.box(extents=[1.0, 4.0, 30.0])
+    encl_wall.apply_translation([3.65, 82.2, 586.0])
+    encl_wall.visual = TextureVisuals(uv=np.zeros((len(encl_wall.vertices), 2)), material=mat_encl)
+
+    # Stepped red platform strictly inside traced box (X in [-10, -2], Z in [582, 598], Y up to 83.2m)
+    tier = trimesh.creation.box(extents=[8.0, 3.0, 16.0])
+    tier.apply_translation([-6.0, 81.7, 590.0])
+    tier.visual = TextureVisuals(uv=np.zeros((len(tier.vertices), 2)), material=mat_tier)
+
+    in_glb = tmp_path / "EDS_Floor_9F.glb"
+    sc = trimesh.Scene()
+    sc.add_geometry(slab, node_name="slab", geom_name="slab")
+    sc.add_geometry(wall, node_name="wall", geom_name="wall")
+    sc.add_geometry(encl_wall, node_name="encl_wall", geom_name="encl_wall")
+    sc.add_geometry(tier, node_name="tier", geom_name="tier")
+    sc.export(in_glb, file_type="glb")
+
+    out_glb = tmp_path / "EDS_Floor_9F.real_v2.studio.glb"
+    mf = package_real_v2_floor(
+        input_glb=in_glb,
+        output_glb=out_glb,
+        building="EDS",
+        floor="Floor_9F",
+        floor_y=80.2,
+        lintel_y=82.2,
+        ceil_y=84.2,
+        prefer_watertight_solid=False,
+    )
+    assert mf["qa_passed"] is True
+    out_sc = trimesh.load(out_glb, force="scene")
+    # Every red tier triangle must live inside Floor_Slab (0 in Wall_*)
+    tier_in_slab = sum(len(g.faces) for k, g in out_sc.geometry.items() if k.startswith("Floor_Slab") and "mat_tier_red" in k)
+    tier_in_wall = sum(len(g.faces) for k, g in out_sc.geometry.items() if k.startswith("Wall_") and "mat_tier_red" in k)
+    assert tier_in_slab >= 12
+    assert tier_in_wall == 0
+    # Outer 9F wall must slice into Wall_* tiers with CutCap
+    wall_tiered = sum(len(g.faces) for k, g in out_sc.geometry.items() if k.startswith(("Wall_Ext_", "Wall_Interior_")) and "mat_wall" in k)
+    assert wall_tiered > 0
+    # Auditorium-enclosing boundary wall (Z >= 579.60) must route to Floor_Slab so it stays present in Floor mode
+    encl_slab = sum(len(g.faces) for k, g in out_sc.geometry.items() if k.startswith("Floor_Slab") and "mat_encl" in k)
+    encl_cut = sum(len(g.faces) for k, g in out_sc.geometry.items() if k.startswith(("Wall_Ext_", "Wall_Interior_")) and "mat_encl" in k)
+    assert encl_slab > 0
+    assert encl_cut == 0
+
+
+def test_outward_normal_solid_core_fills_thick_walls_over_continuous_floor_slab(tmp_path: Path) -> None:
+    from tools.package_real_v2_for_studio import package_real_v2_floor
+
+    mat_floor = PBRMaterial(name="mat_floor", baseColorFactor=[0.9, 0.9, 0.85, 1.0], doubleSided=True)
+    mat_wall = PBRMaterial(name="mat_wall", baseColorFactor=[0.8, 0.8, 0.8, 1.0], doubleSided=True)
+
+    # Continuous floor slab running underneath ALL walls (like MAIN & EDS)
+    slab = trimesh.creation.box(extents=[24.0, 0.5, 24.0])
+    slab.apply_translation([0.0, -0.25, 0.0])
+    slab.visual = TextureVisuals(uv=np.zeros((len(slab.vertices), 2)), material=mat_floor)
+
+    # Thick 1.8m x 16m (>28 m^2!) wall with OPEN top (no top cap in raw mesh)
+    thick_wall = trimesh.creation.box(extents=[16.0, 4.0, 1.8])
+    thick_wall.apply_translation([0.0, 2.0, -4.0])
+    # Delete upward top faces to simulate hollow open-top wall in raw SketchUp mesh
+    keep_f = thick_wall.face_normals[:, 1] < 0.7
+    thick_wall = trimesh.Trimesh(vertices=thick_wall.vertices, faces=thick_wall.faces[keep_f], process=False)
+    thick_wall.visual = TextureVisuals(uv=np.zeros((len(thick_wall.vertices), 2)), material=mat_wall)
+
+    # 1.6m x 1.6m column with real top cap (must NOT be deleted by wide_ceil_core!)
+    col = trimesh.creation.box(extents=[1.6, 4.0, 1.6])
+    col.apply_translation([0.0, 2.0, 4.0])
+    col.visual = TextureVisuals(uv=np.zeros((len(col.vertices), 2)), material=mat_wall)
+
+    in_glb = tmp_path / "TEST_Floor_GF.glb"
+    sc = trimesh.Scene()
+    sc.add_geometry(slab, node_name="slab", geom_name="slab")
+    sc.add_geometry(thick_wall, node_name="thick_wall", geom_name="thick_wall")
+    sc.add_geometry(col, node_name="col", geom_name="col")
+    sc.export(in_glb, file_type="glb")
+
+    out_glb = tmp_path / "TEST_Floor_GF.real_v2.studio.glb"
+    mf = package_real_v2_floor(
+        input_glb=in_glb,
+        output_glb=out_glb,
+        building="TEST",
+        floor="Floor_GF",
+        floor_y=0.0,
+        lintel_y=2.5,
+        ceil_y=4.0,
+        prefer_watertight_solid=False,
+    )
+    assert mf["qa_passed"] is True
+    assert mf["studio_qa_gates"]["S10_hollow_wall_core_pct"] <= 1.0
+    assert mf["group_triangles"].get("Upper_TopCap", 0) > 0
+    # Verify CutCap area covers both the 28.8 m^2 thick wall and 2.56 m^2 column (>= 30 m^2)
+    out_sc = trimesh.load(out_glb, force="scene")
+    cutcap_area = sum(float(g.area) for k, g in out_sc.geometry.items() if k.startswith("CutCap_"))
+    assert cutcap_area >= 30.0
+
+
+def test_slice_triangles_by_y_never_drops_triangle_when_vertex_within_eps_of_plane() -> None:
+    from tools.package_real_v2_for_studio import slice_triangles_by_y
+
+    y_plane = 1.25
+    # One vertex sits at +2e-6 (inside eps=1e-5), one below at 0.0, one above at 2.5
+    verts = np.array([
+        [0.0, 0.0, 0.0],
+        [2.0, y_plane + 2e-6, 0.0],
+        [0.0, 2.5, 0.0],
+    ], dtype=np.float64)
+    faces = np.array([[0, 1, 2]], dtype=np.int64)
+    uvs = np.array([[0.0, 0.0], [1.0, 0.5], [0.0, 1.0]], dtype=np.float64)
+    orig_area = float(trimesh.Trimesh(vertices=verts, faces=faces, process=False).area)
+
+    (bv, bf, _), (av, af, _) = slice_triangles_by_y(verts, faces, uvs, y_plane, eps=1e-5)
+    b_area = float(trimesh.Trimesh(vertices=bv, faces=bf, process=False).area) if len(bf) else 0.0
+    a_area = float(trimesh.Trimesh(vertices=av, faces=af, process=False).area) if len(af) else 0.0
+    assert abs((b_area + a_area) - orig_area) < 1e-6
+
+
+def test_cutcap_has_zero_outward_overhang_and_internal_solid_core_liner(tmp_path: Path) -> None:
+    from tools.package_real_v2_for_studio import package_real_v2_floor
+
+    mat_floor = PBRMaterial(name="mat_floor", baseColorFactor=[0.9, 0.9, 0.85, 1.0], doubleSided=True)
+    mat_wall = PBRMaterial(name="mat_wall", baseColorFactor=[0.8, 0.8, 0.8, 1.0], doubleSided=True)
+
+    slab = trimesh.creation.box(extents=[16.0, 0.5, 16.0])
+    slab.apply_translation([0.0, -0.25, 0.0])
+    slab.visual = TextureVisuals(uv=np.zeros((len(slab.vertices), 2)), material=mat_floor)
+
+    wall = trimesh.creation.box(extents=[6.0, 4.0, 1.0])
+    wall.apply_translation([0.0, 2.0, 0.0])
+    wall.visual = TextureVisuals(uv=np.zeros((len(wall.vertices), 2)), material=mat_wall)
+
+    in_glb = tmp_path / "OVERHANG_TEST.glb"
+    sc = trimesh.Scene()
+    sc.add_geometry(slab, node_name="slab", geom_name="slab")
+    sc.add_geometry(wall, node_name="wall", geom_name="wall")
+    sc.export(in_glb, file_type="glb")
+
+    out_glb = tmp_path / "OVERHANG_TEST.real_v2.studio.glb"
+    mf = package_real_v2_floor(
+        input_glb=in_glb,
+        output_glb=out_glb,
+        building="OVERHANG_TEST",
+        floor="Floor_GF",
+        floor_y=0.0,
+        lintel_y=2.5,
+        ceil_y=4.0,
+        prefer_watertight_solid=False,
+    )
+    assert mf["qa_passed"] is True
+    assert mf["studio_qa_gates"]["S12_max_cutcap_overhang_m"] <= 0.01
+    assert mf["group_triangles"].get("SolidCore_Liner", 0) > 0
+
+    out_sc = trimesh.load(out_glb, force="scene")
+    cap_nodes = [g for k, g in out_sc.geometry.items() if k.startswith("CutCap_")]
+    cap_v = np.vstack([g.vertices for g in cap_nodes])
+    assert float(cap_v[:, 0].min()) >= -3.005 and float(cap_v[:, 0].max()) <= 3.005
+    assert float(cap_v[:, 2].min()) >= -0.505 and float(cap_v[:, 2].max()) <= 0.505
+    liner_nodes = [g for k, g in out_sc.geometry.items() if "__solid_core" in k]
+    assert len(liner_nodes) > 0
+
+
+def test_detect_elevations_picks_dominant_slab_over_lower_apron() -> None:
+    from tools.package_real_v2_for_studio import _detect_elevations
+
+    mat = PBRMaterial(name="mat_test", baseColorFactor=[0.9, 0.9, 0.85, 1.0], doubleSided=True)
+    # 360 m^2 lower apron at 39.20m + 1625 m^2 main floor at 39.70m + 400 m^2 ceiling at 43.20m
+    apron = trimesh.creation.box(extents=[18.0, 0.2, 20.0])
+    apron.apply_translation([0.0, 39.10, 0.0])
+    apron.visual = TextureVisuals(uv=np.zeros((len(apron.vertices), 2)), material=mat)
+
+    main_fl = trimesh.creation.box(extents=[40.625, 0.2, 40.0])
+    main_fl.apply_translation([0.0, 39.60, 0.0])
+    main_fl.visual = TextureVisuals(uv=np.zeros((len(main_fl.vertices), 2)), material=mat)
+
+    ceil_sl = trimesh.creation.box(extents=[20.0, 0.2, 20.0])
+    ceil_sl.apply_translation([0.0, 43.10, 0.0])
+    ceil_sl.visual = TextureVisuals(uv=np.zeros((len(ceil_sl.vertices), 2)), material=mat)
+
+    sc = trimesh.Scene()
+    sc.add_geometry(apron, node_name="apron", geom_name="apron")
+    sc.add_geometry(main_fl, node_name="main_fl", geom_name="main_fl")
+    sc.add_geometry(ceil_sl, node_name="ceil_sl", geom_name="ceil_sl")
+
+    el = _detect_elevations(sc, "EDS", "Floor_1F", None, None, None, use_solid_manifest=False)
+    assert abs(el["floor_y"] - 39.70) <= 0.05
+    assert abs(el["ceil_y"] - 43.20) <= 0.05
+
+
+def test_measure_v2_coverage_y_min_excludes_subfloor_apron(tmp_path: Path) -> None:
+    from tools.package_real_v2_for_studio import _measure_v2_coverage
+
+    mat = PBRMaterial(name="mat_cov", baseColorFactor=[0.9, 0.9, 0.85, 1.0], doubleSided=True)
+    # Ref has main floor at y=0.0 plus a 20m x 20m subfloor apron at y=-3.0
+    ref_main = trimesh.creation.box(extents=[10.0, 0.2, 10.0])
+    ref_main.apply_translation([0.0, -0.1, 0.0])
+    ref_main.visual = TextureVisuals(uv=np.zeros((len(ref_main.vertices), 2)), material=mat)
+
+    ref_sub = trimesh.creation.box(extents=[20.0, 0.2, 20.0])
+    ref_sub.apply_translation([25.0, -3.1, 0.0])
+    ref_sub.visual = TextureVisuals(uv=np.zeros((len(ref_sub.vertices), 2)), material=mat)
+
+    ref_sc = trimesh.Scene([ref_main, ref_sub])
+    ref_p = tmp_path / "ref.glb"
+    out_p = tmp_path / "out.glb"
+    ref_sc.export(ref_p, file_type="glb")
+    trimesh.Scene([ref_main]).export(out_p, file_type="glb")
+
+    h_all, _ = _measure_v2_coverage(ref_p, out_p)
+    h_above, _ = _measure_v2_coverage(ref_p, out_p, y_min=-0.2)
+    assert h_all < 30.0
+    assert h_above >= 99.0
+
+
+def test_eds_9f_protects_seating_and_stage_deck_only_excluding_surrounding_walls() -> None:
+    import pytest
+    from tools.package_real_v2_for_studio import _get_protected_platform_zone, package_real_v2_floor
+
+    in_glb = Path(r"D:\PROJECTS\04-Corllenium-Building-Model-Repair\02_STAGING_DEVELOPMENT\PerFloor-EngineV2\EDS\Floor_9F\EDS_Floor_9F.glb")
+    if not in_glb.is_file():
+        pytest.skip("Real EDS_Floor_9F.glb not present")
+
+    hz, vz, max_y = _get_protected_platform_zone("EDS", "Floor_9F", 80.2, 84.2)
+    assert hz is not None and max_y > 84.0
+
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        out_glb = Path(td) / "EDS_9F_test.glb"
+        mf = package_real_v2_floor(
+            input_glb=in_glb,
+            output_glb=out_glb,
+            building="EDS",
+            floor="Floor_9F",
+            prefer_watertight_solid=False,
+        )
+        assert mf["qa_passed"] is True
+        sc = trimesh.load(out_glb, force="scene")
+        # Stray dark-green roof/truss (-24-) must NOT stay in Floor_Slab above 81.2m
+        high_24_in_slab = [
+            k for k, g in sc.geometry.items()
+            if k.startswith("Floor_Slab") and "-24-" in k and g.bounds[1][1] > 81.2
+        ]
+        assert not high_24_in_slab
+        # Curved brown stage backdrop wall (-02-) above stage deck (81.20m) must route ONLY to Wall_FullOnly_01 (Full-only);
+        # retaining base <= 81.20m stays in Floor_Slab so the raised stage floor sits level & enclosed in Floor mode.
+        above_02_non_full = [
+            k for k, g in sc.geometry.items()
+            if not k.startswith("Wall_FullOnly_") and "-02-" in k and g.bounds[1][1] > 81.25
+        ]
+        assert not above_02_non_full
+        assert any(k.startswith("Wall_FullOnly_") and "-02-" in k for k in sc.geometry)
+        # Curved stage front apron rim (-23-, y=81.20..81.325) must stay 100% in Floor_Slab (0 cracks in Floor/Invisible)
+        assert not any(k.startswith("Wall_FullOnly_") and "-23-" in k for k in sc.geometry)
+        assert any(k.startswith("Floor_Slab") and "-23-" in k for k in sc.geometry)
+        # Stray dark-green roof/truss (-24-) above 80.25m routes to Facade_Ext_N (hidden in Studio)
+        assert not any(not k.startswith("Facade_Ext_") and "-24-" in k and g.bounds[1][1] > 80.25 for k, g in sc.geometry.items())
+        # Auditorium/stage enclosing walls ([-16.98, 4.2] x [569.2, 603.9], excl. West service-corridor trim -14-/-16-/-26-)
+        # must NOT reside in cutaway Wall_* tiers, and auditorium concrete walls (-01-) stay present in Floor_Slab.
+        aud_wall_hits = []
+        for k, g in sc.geometry.items():
+            if any(t in k for t in ("-14-", "-16-", "-26-")):
+                continue
+            if k.startswith(("Wall_Ext_", "Wall_Interior_", "Wall_Int_")) and len(g.faces) > 0:
+                cen = g.vertices[g.faces].mean(axis=1)
+                if ((cen[:, 0] >= -16.9) & (cen[:, 0] <= 4.1) & (cen[:, 2] >= 569.3) & (cen[:, 2] <= 603.8) & (cen[:, 1] > 80.25)).any():
+                    aud_wall_hits.append(k)
+        assert not aud_wall_hits
+        assert any(k.startswith("Floor_Slab") and "-01-" in k and g.bounds[1][1] >= 83.5 for k in sc.geometry)
+        # 100% of auditorium seating (-07-/-08- incl. top-left corner X=[0.11..3.11], Z=[594.8..602.8]) stays in Floor_Slab
+        seating_in_slab = [
+            k for k, g in sc.geometry.items()
+            if k.startswith("Floor_Slab") and ("-07-" in k or "-08-" in k) and g.bounds[1][1] >= 83.5
+        ]
+        assert seating_in_slab
+        assert not any(k.startswith("Wall_FullOnly_") and ("-07-" in k or "-08-" in k) for k in sc.geometry)
+
+
+def test_eds_9f_path_a_solid_hybrid_watertight_with_auditorium_and_stage() -> None:
+    import pytest
+    from tools.package_real_v2_for_studio import package_real_v2_floor
+
+    in_glb = Path(r"D:\PROJECTS\04-Corllenium-Building-Model-Repair\02_STAGING_DEVELOPMENT\PerFloor-EngineV2\EDS\Floor_9F\EDS_Floor_9F.glb")
+    if not in_glb.is_file():
+        pytest.skip("Real EDS_Floor_9F.glb not present")
+
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        out_glb = Path(td) / "EDS_9F_solid_hybrid.glb"
+        mf = package_real_v2_floor(
+            input_glb=in_glb,
+            output_glb=out_glb,
+            building="EDS",
+            floor="Floor_9F",
+            prefer_watertight_solid=True,
+            force_solid=False,
+            strip_exterior_clutter=True,
+        )
+        assert mf["qa_passed"] is True
+        assert mf["studio_qa_gates"]["S7_open_edges"] == 0
+        assert mf["studio_qa_gates"]["S8_manifold3d_verified"] is True
+
+        sc = trimesh.load(out_glb, force="scene")
+        # Watertight auditorium enclosing walls (East/West/North) & Stage retaining base
+        for side in ("East", "West", "North"):
+            assert any(k.startswith(f"Floor_Deck_Supp_AudWall_{side}_") for k in sc.geometry)
+        assert any(k.startswith("Floor_Deck_Supp_StageBase_") for k in sc.geometry)
+        # Stepped auditorium seating (-07-/-08-) and crack-free curved stage lip (-23-)
+        assert any(k.startswith("Floor_Deck_Supp_Aud__") and ("-07-" in k or "-08-" in k) for k in sc.geometry)
+        assert any(k.startswith("Floor_Deck_Supp_Aud__") and "-23-" in k for k in sc.geometry)
+        assert not any(k.startswith("Wall_FullOnly_") and "-23-" in k for k in sc.geometry)
+        # Upper curved brown stage backdrop (-02- > 81.20m) stays strictly FullOnly
+        assert any(k.startswith("Wall_FullOnly_01__") and "-02-" in k for k in sc.geometry)
+        # Stray top-right 13cm floating fins (max_x < -24.5, min_z > 602.0) stripped
+        stray_fins = [
+            k for k, g in sc.geometry.items()
+            if k.startswith(("Wall_", "Column_")) and g.bounds[1][0] < -24.5 and g.bounds[0][2] > 602.0
+        ]
+        assert not stray_fins
+        # Zero concrete_green on Wall_ / Column_ / Stairs_Parapet_*
+        assert not [
+            k for k in sc.geometry
+            if k.startswith(("Wall_", "Column_", "Stairs_Parapet_")) and "concrete_green" in k.lower()
+        ]
+
+
+
+
+
+
+

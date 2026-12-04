@@ -170,10 +170,11 @@ def detect_piercing_needle_slivers(
             hi = bmax_all[f] + 0.10
             d_n = np.abs(np.einsum("ij,j->i", cent_all - cent_all[f], nf))
             dot = np.abs(fn @ nf)
+            same_mat_cand = (mesh.face_material == mf) & (dot >= 0.98)
+            cross_mat_wall_cand = (~raw_sliver) & (areas >= 1.0) & (dot >= 0.99)
             cands = np.flatnonzero(
                 topo.ok
-                & (mesh.face_material == mf)
-                & (dot >= 0.98)
+                & (same_mat_cand | cross_mat_wall_cand)
                 & (d_n <= 0.05)
                 & (bmax_all[:, 0] >= lo[0]) & (bmin_all[:, 0] <= hi[0])
                 & (bmax_all[:, 1] >= lo[1]) & (bmin_all[:, 1] <= hi[1])
@@ -188,9 +189,27 @@ def detect_piercing_needle_slivers(
             for c in cands:
                 pc_2d = np.stack([pts_all[c] @ u_ax, pts_all[c] @ v_ax], axis=-1)
                 poly_c = Polygon(pc_2d).buffer(0.05)
-                if float(poly_f.intersection(poly_c).area) > 0.05:
+                if float(poly_f.intersection(poly_c).area) >= 0.005:
                     has_coplanar_neighbor[f] = True
                     break
+
+    rem_fids = np.flatnonzero(raw_sliver & (~has_coplanar_neighbor))
+    if len(rem_fids) > 0:
+        # Preserve flush 3-vertex-anchored structural seam/cheek caps bridging >= 2 real structural faces
+        qpos = np.round(mesh.positions * 20.0).astype(np.int64)
+        struct_fids = np.flatnonzero(topo.ok & (~raw_sliver) & (areas >= 1.0))
+        vert_to_struct: dict[tuple[int, int, int], set[int]] = defaultdict(set)
+        for sf in struct_fids:
+            for k in range(3):
+                vk = tuple(qpos[mesh.face_v[int(sf), k]].tolist())
+                vert_to_struct[vk].add(int(sf))
+        for f in rem_fids:
+            if float(min_alt[f]) < 0.01:
+                continue
+            vks = [tuple(qpos[mesh.face_v[int(f), k]].tolist()) for k in range(3)]
+            sets = [vert_to_struct.get(vk, set()) for vk in vks]
+            if all(len(s) >= 1 for s in sets) and len(set().union(*sets)) >= 2:
+                has_coplanar_neighbor[f] = True
 
     sliver_mask = raw_sliver & (~has_coplanar_neighbor)
     fids = np.flatnonzero(sliver_mask)

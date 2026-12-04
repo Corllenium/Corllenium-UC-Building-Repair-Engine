@@ -38,11 +38,13 @@ from shapely.geometry import (
     GeometryCollection,
     LineString,
     MultiPolygon,
+    Point,
     Polygon,
     box as shapely_box,
 )
 from shapely.geometry.polygon import orient as shapely_orient
 from shapely.ops import nearest_points, polygonize, unary_union
+from shapely.prepared import prep
 import trimesh
 
 
@@ -256,7 +258,12 @@ def load_raw_floor_obj(
     for yv, a in zip(np.round(yc[dn_mask] / 0.005) * 0.005, areas[dn_mask]):
         dn_hist[round(float(yv), 3)] += float(a)
 
-    floor_cands = [(y, a) for y, a in up_hist.items() if y <= y_lo + 0.45 * y_span]
+    # Exclude ceiling/roof (>= y_hi - 2.60m, e.g. MAIN 7F roof deck at 73.20m) without letting a deep foundation/basement drop (y_lo) cut off the true main floor.
+    floor_cands = [(y, a) for y, a in up_hist.items() if y <= y_hi - 2.60]
+    if not floor_cands:
+        floor_cands = [(y, a) for y, a in up_hist.items() if y <= y_hi - 1.80]
+    if not floor_cands:
+        floor_cands = [(y, a) for y, a in up_hist.items() if y <= y_lo + 0.45 * y_span]
     floor_y = max(floor_cands, key=lambda kv: kv[1])[0] if floor_cands else y_lo + 0.5
 
     bot_cands = [(y, a) for y, a in dn_hist.items() if y <= floor_y - 0.15]
@@ -295,8 +302,12 @@ def load_raw_floor_obj(
                 if big_comps:
                     raised_levels.append((y_plat, unary_union(big_comps)))
 
-    # Baseboard height (prismarine_dark top, else 0.50m)
-    bb_mask = np.array([materials[m].category == "baseboard" for m in fmats]) & (np.abs(unit_n[:, 1]) < 0.3)
+    # Baseboard height (prismarine_dark top strictly above floor_y, else 0.50m)
+    bb_mask = (
+        np.array([materials[m].category == "baseboard" for m in fmats])
+        & (np.abs(unit_n[:, 1]) < 0.3)
+        & (pos_m[fa, 1].max(axis=1) > floor_y + 0.05)
+    )
     if bb_mask.any():
         bb_ymax = float(pos_m[fa[bb_mask], 1].max())
         baseboard_h = max(0.25, min(0.75, bb_ymax - floor_y))
@@ -1594,7 +1605,8 @@ def _extract_solid_slice(
     polys = [p for p in polygonize(noded) if p.area >= _MIN_POLY_AREA]
     solids: list[Polygon] = []
     for p in polys:
-        if p.area > max_room_area:
+        # Reject wide empty rooms (interior width > 2.7m), but keep long continuous narrow perimeter wall loops.
+        if p.area > max_room_area and p.buffer(-1.35, join_style=2).area >= 1.5:
             continue
         rov = p.intersection(any_cap).area / max(p.area, 1e-9)
         if rov > 0.45:
@@ -1625,7 +1637,7 @@ def _extract_solid_slice(
             fresh_buf = fresh_noded.buffer(0.08, join_style=2) if not fresh_noded.is_empty else Polygon()
             recovered: list[Polygon] = []
             for p in polygonize(noded_combo):
-                if p.area < 0.015 or p.area > max_room_area:
+                if p.area < 0.015 or (p.area > max_room_area and p.buffer(-1.35, join_style=2).area >= 1.5):
                     continue
                 if p.intersection(missing_caps).area / max(p.area, 1e-9) < 0.70:
                     continue
@@ -2767,7 +2779,16 @@ def _assign_clean_raw_materials(
     if len(need_vert) == 0:
         return out
 
-    exclude_cats = ("baseboard", "floor_tile", "glass", "littletiles_trim") if is_parapet else ("baseboard", "floor_tile", "stair_mat", "glass", "littletiles_trim")
+    is_ext_wall = kind.startswith("ext_")
+    exclude_cats = (
+        ("baseboard", "floor_tile", "glass", "littletiles_trim")
+        if is_parapet
+        else (
+            ("baseboard", "floor_tile", "stair_mat", "glass", "littletiles_trim")
+            if is_ext_wall
+            else ("baseboard", "floor_tile", "stair_mat", "glass", "littletiles_trim", "exterior_accent")
+        )
+    )
     body_raw_mask = (
         ~np.isin(raw_vert_cats, exclude_cats)
         & (raw_vert_pts[:, 1] > y_bb_cut + 0.05)
@@ -2807,6 +2828,14 @@ def _assign_clean_raw_materials(
                     hit = aligned & (np.abs(raw_d - d_mid) <= tol) & (raw_t >= t_min - 0.25) & (raw_t <= t_max + 0.25)
                     if hit.any():
                         body_key = _area_vote_key(raw_vert_keys, raw_vert_areas, hit, dom_wall_key)
+                        if (
+                            not is_parapet
+                            and is_ext_wall
+                            and key_to_cat.get(body_key) == "exterior_accent"
+                            and (t_max - t_min) < 0.35
+                        ):
+                            non_ext = hit & (raw_vert_cats != "exterior_accent")
+                            body_key = _area_vote_key(raw_vert_keys, raw_vert_areas, non_ext, dom_wall_key)
                         break
 
         keep_accent = key_to_cat.get(body_key) in (("exterior_accent", "stair_mat") if is_parapet else ("exterior_accent",))
@@ -2920,6 +2949,28 @@ def _extract_structural_slices(raw: RawFloorMesh) -> dict[str, Any]:
     keep_struct = np.array([mats[m].category not in ("littletiles_trim", "glass") for m in fmats])
     # Wall/column cross-sections ONLY slice real wall materials (never swallow stairs/floors into phantom walls!)
     keep_wall = np.array([mats[m].category in ("structural", "baseboard", "exterior_accent") for m in fmats])
+    # Exclude green stair parapets inside stairwells so slanted parapets never leak thin stubs into Wall_*
+    stair_hint_mask = (
+        np.array([mats[m].category == "stair_mat" for m in fmats])
+        & (yc > raw.floor_y + 0.15)
+        & (yc < raw.ceil_y - 0.15)
+    )
+    if stair_hint_mask.any():
+        stair_hint_polys = [
+            p
+            for p in (Polygon(pos[f][:, [0, 2]]).buffer(0) for f in fa[stair_hint_mask])
+            if p.area > 1e-4
+        ]
+        if stair_hint_polys:
+            stair_hint_roi = _clean_shapely(unary_union(stair_hint_polys), 0.01).buffer(0.65, join_style=2)
+            if not stair_hint_roi.is_empty:
+                prep_stair_roi = prep(stair_hint_roi)
+                ext_acc_idxs = np.where(keep_wall & np.array([mats[m].category == "exterior_accent" for m in fmats]))[0]
+                if len(ext_acc_idxs) > 0:
+                    fa_mid = pos[fa[ext_acc_idxs]].mean(axis=1)
+                    for fi, mid_pt in zip(ext_acc_idxs, fa_mid):
+                        if prep_stair_roi.contains(Point(float(mid_pt[0]), float(mid_pt[2]))):
+                            keep_wall[fi] = False
     wall_tm = trimesh.Trimesh(vertices=pos, faces=fa[keep_wall], process=False)
 
     def _caps_ge(ymin: float) -> Any:
@@ -2935,34 +2986,40 @@ def _extract_structural_slices(raw: RawFloorMesh) -> dict[str, Any]:
     # Cap footprint >= floor_y + 0.45m captures real 0.5-1.0m sill/parapet walls while excluding floor/stairs
     any_cap = _caps_ge(raw.floor_y + 0.45)
 
-    # 3 architectural elevation cross-sections using 2-of-3 majority consensus
-    # so both full-height columns (missing 1 low face) & low-sill stairwell walls stay solid
+    # 4 architectural elevation cross-sections (including +0.85m 1.0m-tall counter walls)
+    # so both full-height columns, low-sill stairwell walls, and kitchen/service counters stay solid
     S_30 = _extract_solid_slice(
         wall_tm, raw.floor_y + 0.30, any_cap, caps_above_y=_caps_ge(raw.floor_y + 0.28)
     )
     S_60 = _extract_solid_slice(
         wall_tm, raw.floor_y + 0.60, any_cap, caps_above_y=_caps_ge(raw.floor_y + 0.58)
     )
+    S_85 = _extract_solid_slice(
+        wall_tm, raw.floor_y + 0.85, any_cap, caps_above_y=_caps_ge(raw.floor_y + 0.83)
+    )
     h_mid = min(raw.ceil_y - raw.floor_y - 0.35, max(1.50, (raw.sill_y - raw.floor_y) + 0.25))
     S_mid_raw = _extract_solid_slice(
         wall_tm, raw.floor_y + h_mid, any_cap, caps_above_y=_caps_ge(raw.floor_y + h_mid - 0.02)
     )
-    # Subtract open doorway pockets at y = floor_y + 0.60 from (S_30 & S_mid_raw)
-    # so lintels + low doorway thresholds never brick open doorways while columns missing 1 low face stay solid
+    # Subtract open doorway pockets at y = floor_y + 0.60 from (S_30 & S_mid_raw) and (S_30 & S_85)
+    # so lintels + low doorway thresholds never brick open doorways while columns/counters stay solid
     caps_hi_60 = _caps_ge(raw.floor_y + 0.58)
     s30_smid = _clean_shapely(S_30.intersection(S_mid_raw), 0.004)
+    s30_s85 = _clean_shapely(S_30.intersection(S_85), 0.004)
     base_no_cap_60 = _extract_solid_slice(wall_tm, raw.floor_y + 0.60, any_cap, caps_above_y=None)
     open_door_60 = _detect_open_doorway_pockets_at_y(wall_tm, raw.floor_y + 0.60, caps_hi_60, base_no_cap_60)
     if not open_door_60.is_empty:
         door_cut_60 = _clean_shapely(open_door_60.buffer(0.02, join_style=2).difference(S_60), 0.004)
         if not door_cut_60.is_empty:
             s30_smid = _clean_shapely(s30_smid.difference(door_cut_60), 0.004)
+            s30_s85 = _clean_shapely(s30_s85.difference(door_cut_60), 0.004)
 
     S_base = _clean_shapely(
         unary_union([
             S_30.intersection(S_60),
             S_60.intersection(S_mid_raw),
             s30_smid,
+            s30_s85,
         ]),
         0.004,
     )
@@ -3453,6 +3510,54 @@ def run_solid_rebuild(
         for rp_poly in _iter_polygons(rp_clean):
             if (m_rt := geom_to_manifold(rp_poly, raw.floor_y, ry)) is not None:
                 slab_tms.append(manifold_to_trimesh(m_rt))
+
+    # Recover split-level decks bridging an open void (0 floor_y slab underneath, e.g. MAIN 2F South deck)
+    if not floor_fp_s.is_empty:
+        r_pos, r_fa, r_mats, r_fmats = raw.positions, raw.faces, raw.materials, raw.face_mats
+        rp0, rp1, rp2 = r_pos[r_fa[:, 0]], r_pos[r_fa[:, 1]], r_pos[r_fa[:, 2]]
+        r_cr = np.cross(rp1 - rp0, rp2 - rp0)
+        r_lens = np.linalg.norm(r_cr, axis=1)
+        r_un = r_cr / np.maximum(r_lens[:, None], 1e-12)
+        r_areas = 0.5 * r_lens
+        r_yc = r_pos[r_fa].mean(axis=1)[:, 1]
+        r_xc = r_pos[r_fa].mean(axis=1)[:, 0]
+        r_zc = r_pos[r_fa].mean(axis=1)[:, 2]
+        deck_keep = np.array([r_mats[m].category in ("floor_tile", "stair_mat", "structural") for m in r_fmats])
+        up_deck = deck_keep & (r_un[:, 1] > 0.85) & (r_yc >= raw.floor_y + 0.50) & (r_yc <= raw.ceil_y - 0.80)
+        dn_deck = deck_keep & (r_un[:, 1] < -0.85) & (r_yc >= raw.floor_y + 0.05) & (r_yc <= raw.ceil_y - 0.90)
+        if up_deck.any():
+            decks_by_y: dict[float, list[Any]] = defaultdict(list)
+            for f, yy in zip(r_fa[up_deck], r_yc[up_deck]):
+                yr = round(round(float(yy) / 0.05) * 0.05, 3)
+                dp = Polygon(r_pos[f][:, [0, 2]]).buffer(0)
+                if dp.area > 1e-4:
+                    decks_by_y[yr].append(dp)
+            slab_env = floor_fp_s.buffer(0.05, join_style=2)
+            conn_env = floor_fp_s.buffer(2.0, join_style=2)
+            dn_idxs = np.where(dn_deck)[0]
+            for yr, plist in sorted(decks_by_y.items()):
+                du = _clean_shapely(unary_union(plist).difference(slab_env), 0.01)
+                for dp in _iter_polygons(du):
+                    dp_c = _clean_shapely(_regularize_polygon(dp, 0.02).simplify(0.02, preserve_topology=True), 0.005)
+                    if dp_c.is_empty or dp_c.area < 4.0:
+                        continue
+                    bx0, bz0, bx1, bz1 = dp_c.bounds
+                    if min(bx1 - bx0, bz1 - bz0) < 1.5 or not conn_env.intersects(dp_c):
+                        continue
+                    y_bot = round(max(float(raw.slab_bottom_y), yr - 1.00), 3)
+                    if len(dn_idxs) > 0:
+                        dp_buf = dp_c.buffer(0.20, join_style=2)
+                        bot_votes: dict[float, float] = defaultdict(float)
+                        for di in dn_idxs:
+                            dy = float(r_yc[di])
+                            if (yr - 1.50) <= dy <= (yr - 0.15) and dp_buf.contains(Point(float(r_xc[di]), float(r_zc[di]))):
+                                bot_votes[round(round(dy / 0.05) * 0.05, 3)] += float(r_areas[di])
+                        if bot_votes:
+                            y_bot = max(bot_votes.items(), key=lambda kv: kv[1])[0]
+                    for dp_part in _iter_polygons(dp_c):
+                        if (m_dk := geom_to_manifold(dp_part, y_bot, yr)) is not None:
+                            slab_tms.append(manifold_to_trimesh(m_dk))
+
     if slab_tms:
         comb_slab = trimesh.util.concatenate(slab_tms) if len(slab_tms) > 1 else slab_tms[0]
         solid_nodes.append(("Floor_Slab", "floor", comb_slab))

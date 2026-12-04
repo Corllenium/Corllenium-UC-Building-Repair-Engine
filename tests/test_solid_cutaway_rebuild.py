@@ -1226,3 +1226,125 @@ def test_load_raw_floor_obj_detects_engine_v2_metres_zup_and_preserves_decks(tmp
     assert rep.audit["total_nonmanifold_edges"] == 0
     node_names = {n["node"] for n in rep.audit["nodes"]}
     assert any(n.startswith("Facade_Deck_") or n.startswith("Floor_Deck_Supp") for n in node_names)
+
+
+def test_load_raw_picks_dominant_main_floor_over_lower_apron_and_keeps_long_perimeter_walls(tmp_path: Path) -> None:
+    from engine.fixes.solid_cutaway_rebuild import load_raw_floor_obj
+
+    obj = tmp_path / "apron_and_ring.obj"
+    mtl = tmp_path / "apron_and_ring.mtl"
+    # Outer ring = 30m x 30m with 0.5m thick perimeter wall (~59 m^2 > 24 m^2!), plus 3.5m lower apron at Y=-3.5..0
+    boxes = [
+        ("minecraft_quartz_block_top_-1", -15.0, -3.5, -15.0, -5.0, -3.0, 15.0),  # 300 m2 deep apron
+        ("minecraft_quartz_block_top_-1", -15.0, 0.0, -15.0, 15.0, 0.5, 15.0),     # 900 m2 dominant main floor @ Y=0.5
+        ("minecraft_prismarine_dark_-1", -15.0, 0.5, -15.0, 15.0, 1.0, -14.5),     # South baseboard 0.5m
+        ("minecraft_concrete_white_-1", -15.0, 0.5, -15.0, 15.0, 4.0, -14.5),      # South wall (15 m2)
+        ("minecraft_concrete_white_-1", -15.0, 0.5, 14.5, 15.0, 4.0, 15.0),        # North wall
+        ("minecraft_concrete_white_-1", -15.0, 0.5, -14.5, -14.5, 4.0, 14.5),      # West wall
+        ("minecraft_concrete_white_-1", 14.5, 0.5, -14.5, 15.0, 4.0, 14.5),        # East wall
+    ]
+    _write_box_obj(boxes, obj, mtl)
+
+    raw = load_raw_floor_obj(obj, mtl_path=mtl)
+    assert abs(raw.floor_y - 0.5) < 0.05
+    assert abs(raw.baseboard_h - 0.5) < 0.05
+
+    rep = run_solid_rebuild(obj, tmp_path / "out_ring", mtl_path=mtl, low_cut_m=1.25, plinth_m=0.04)
+    assert rep.passed is True
+    assert rep.audit["total_open_edges"] == 0
+    wall_nodes = [n for n in rep.audit["nodes"] if n["node"].startswith("Wall_Ext_") and "__Lower" in n["node"]]
+    assert len(wall_nodes) >= 4
+    # Confirm full 30x30 perimeter X/Z coverage
+    assert rep.manifest["elevations_m"]["floor_y"] == 0.5
+
+
+def test_real_eds_gf_solid_rebuild_watertight_and_stairwell_separated(tmp_path: Path) -> None:
+    import pytest
+    import trimesh
+
+    eds_dir = Path(r"D:\PROJECTS\04-Corllenium-Building-Model-Repair\02_STAGING_DEVELOPMENT\PerFloor-EngineV2\EDS\Floor_1F")
+    v2_obj = eds_dir / "EDS_Floor_1F.v2.obj"
+    if not v2_obj.is_file():
+        pytest.skip("Real EDS_Floor_1F.v2.obj not present")
+
+    out_dir = tmp_path / "eds_gf_solid"
+    rep = run_solid_rebuild(
+        v2_obj,
+        out_dir,
+        mtl_path=eds_dir / "EDS_Floor_1F.v2.mtl",
+        textures_dir=eds_dir / "textures",
+        export_glb=True,
+    )
+    assert rep.passed is True
+    assert rep.audit["total_open_edges"] == 0
+    assert abs(rep.manifest["elevations_m"]["floor_y"] - 39.7) < 0.05
+
+    sc = trimesh.load(str(rep.glb_path), force="scene")
+    # Stairs_01 must stay compact inside stairwell (must NOT swallow GF-15/GF-12)
+    st1 = [g for k, g in sc.geometry.items() if k.startswith("Stairs_01__")]
+    assert len(st1) >= 1
+    st1_min = np.min([g.bounds[0] for g in st1], axis=0)
+    st1_max = np.max([g.bounds[1] for g in st1], axis=0)
+    assert float(st1_max[0] - st1_min[0]) <= 4.0
+
+    # Both GF-16 flanking walls (~X=-5.8 and ~X=-2.1) must have solid __Plinth, __Lower + __Lower__cut_cap, and __Upper
+    lower_caps = [g for k, g in sc.geometry.items() if "__Lower__cut_cap" in k]
+    assert len(lower_caps) >= 4
+    left_flank = [g for g in lower_caps if g.bounds[0][0] <= -5.2 and g.bounds[1][0] >= -6.4 and g.bounds[0][2] <= 582.0 and g.bounds[1][2] >= 574.0]
+    right_flank = [g for g in lower_caps if g.bounds[0][0] <= -1.4 and g.bounds[1][0] >= -2.9 and g.bounds[0][2] <= 582.0 and g.bounds[1][2] >= 574.0]
+    assert left_flank and right_flank
+
+    # Counter walls (~1.0m tall) in GF-15 Dish-Out and West aisle must be recovered in __Lower__cut_cap
+    gf15_counter = [g for g in lower_caps if g.bounds[0][0] <= 0.5 and g.bounds[1][0] >= -1.5 and g.bounds[0][2] <= 586.1 and g.bounds[1][2] >= 585.0]
+    west_counter = [g for g in lower_caps if g.bounds[0][0] <= -14.2 and g.bounds[1][0] >= -15.2 and g.bounds[0][2] <= 579.8 and g.bounds[1][2] >= 576.8]
+    assert gf15_counter and west_counter
+
+    # Zero stairwell concrete_green parapet bleed/slivers on interior walls
+    assert [k for k in sc.geometry if k.startswith("Wall_Int_") and "concrete_green" in k] == []
+
+
+def test_load_raw_excludes_top_floor_roof_deck_for_floor_y(tmp_path: Path) -> None:
+    from engine.fixes.solid_cutaway_rebuild import load_raw_floor_obj
+
+    obj = tmp_path / "top_floor.obj"
+    mtl = tmp_path / "top_floor.mtl"
+    # Main floor at Y=69.2, ceiling/roof deck at Y=73.2, parapet/trim up to Y=75.7
+    boxes = [
+        ("minecraft_quartz_block_top_-1", 0.0, 68.7, 0.0, 12.0, 69.2, 12.0),   # 144 m2 floor
+        ("minecraft_concrete_white_-1", 0.0, 69.2, 0.0, 12.0, 73.2, 0.5),
+        ("minecraft_concrete_white_-1", 0.0, 69.2, 11.5, 12.0, 73.2, 12.0),
+        ("minecraft_concrete_white_-1", 0.0, 69.2, 0.5, 0.5, 73.2, 11.5),
+        ("minecraft_concrete_white_-1", 11.5, 69.2, 0.5, 12.0, 73.2, 11.5),
+        ("minecraft_concrete_white_-1", 0.0, 72.9, 0.0, 12.0, 73.2, 12.0),     # 144 m2 roof slab (same area!)
+        ("minecraft_concrete_white_-1", 0.0, 73.2, 0.0, 12.0, 75.7, 0.3),      # 2.5m parapet above roof
+    ]
+    _write_box_obj(boxes, obj, mtl)
+    raw = load_raw_floor_obj(obj, mtl_path=mtl)
+    assert abs(raw.floor_y - 69.2) < 0.05
+
+
+def test_solid_rebuild_recovers_void_bridging_split_level_deck(tmp_path: Path) -> None:
+    from engine.fixes.solid_cutaway_rebuild import run_solid_rebuild
+    import trimesh
+
+    obj = tmp_path / "split_deck.obj"
+    mtl = tmp_path / "split_deck.mtl"
+    # Main floor slab in Z=[0, 10], plus void-bridging split-level structural deck in Z=[10, 15] at Y=[45.2, 46.2]
+    boxes = [
+        ("minecraft_quartz_block_top_-1", 0.0, 43.2, 0.0, 12.0, 44.2, 10.0),   # main floor
+        ("minecraft_concrete_white_-1", 0.0, 44.2, 0.0, 0.5, 48.2, 10.0),     # west wall
+        ("minecraft_concrete_white_-1", 11.5, 44.2, 0.0, 12.0, 48.2, 10.0),   # east wall
+        ("minecraft_concrete_white_-1", 0.5, 44.2, 0.0, 11.5, 48.2, 0.5),     # south wall
+        ("minecraft_concrete_white_-1", 2.0, 45.2, 10.0, 10.0, 46.2, 15.0),   # split-level deck bridging void
+    ]
+    _write_box_obj(boxes, obj, mtl)
+    rep = run_solid_rebuild(obj, tmp_path / "out", mtl_path=mtl, export_glb=True)
+    assert rep.passed is True
+    assert rep.audit["total_open_edges"] == 0
+    sc = trimesh.load(str(rep.glb_path), force="scene")
+    floor_meshes = [g for k, g in sc.geometry.items() if k.startswith("Floor_Slab")]
+    fm = trimesh.util.concatenate(floor_meshes)
+    hits = fm.ray.intersects_location(np.array([[6.0, 48.0, 12.5]]), np.array([[0.0, -1.0, 0.0]]))[0]
+    assert len(hits) > 0 and abs(float(hits[:, 1].max()) - 46.2) < 0.06
+
+

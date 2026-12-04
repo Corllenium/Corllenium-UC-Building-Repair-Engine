@@ -605,6 +605,73 @@ def test_restore_missing_vertical_wall_fragments_heals_diagonal_wedge() -> None:
     assert np.all(cr[:, 1] > 0)
 
 
+def test_purge_minecraft_lamp_blocks_drops_1m_glowstone_cube(tmp_path) -> None:
+    from tools.build_real_v2_floor import purge_minecraft_lamp_blocks
+
+    mtl = tmp_path / "floor.mtl"
+    mtl.write_text(
+        "newmtl wall_mat\nmap_Kd textures/wall.png\n"
+        "newmtl lamp_mat\nmap_Kd textures/texture_0086_mumi_minecraft_glowstone_-1.png\n",
+        encoding="utf-8",
+    )
+    wall_tris = _quad_tris(0.0, 10.0, 0.0, 10.0, 0.0)
+    lamp_tris = _box_tris(2.0, 3.0, 2.0, 3.0, 0.0, 1.0)
+    all_tris = wall_tris + lamp_tris
+    pos = np.asarray(all_tris, dtype=np.float64).reshape(-1, 3)
+    fv = np.arange(len(pos), dtype=np.int64).reshape(-1, 3)
+    fmat = np.asarray([0] * len(wall_tris) + [1] * len(lamp_tris), dtype=np.int64)
+    mesh = _make_mesh(pos, fv, ["wall_mat", "lamp_mat"], fmat)
+
+    cleaned, n_drop = purge_minecraft_lamp_blocks(mesh, mtl)
+    assert n_drop == len(lamp_tris)
+    assert cleaned.n_faces == len(wall_tris)
+
+
+def test_solidify_unroofed_foundation_apron_cuts_open_pit_and_caps_watertight() -> None:
+    from tools.build_real_v2_floor import _solidify_unroofed_foundation_apron
+
+    # Top walkable terrace is [0..10] x [0..10] at Z=39.2; broken bottom apron extends to X=13 at Z=36.3 (30m2 pit)
+    top = _quad_tris(0.0, 10.0, 0.0, 10.0, 39.2)
+    bot_ccw = _quad_tris(0.0, 13.0, 0.0, 10.0, 36.3)
+    bot = [[t[0], t[2], t[1]] for t in bot_ccw]  # downward -Z
+    all_tris = top + bot
+    pos = np.asarray(all_tris, dtype=np.float64).reshape(-1, 3)
+    fv = np.arange(len(pos), dtype=np.int64).reshape(-1, 3)
+    mesh = _make_mesh(pos, fv, ["terrace_mat"], np.zeros(len(all_tris), dtype=np.int64))
+
+    out, n_rebuilt = _solidify_unroofed_foundation_apron(mesh)
+    assert n_rebuilt > 0
+    assert float(out.positions[:, 0].max()) <= 10.001
+    assert float(out.positions[:, 2].min()) <= 36.301
+
+
+def test_bridge_riser_step_gaps_closes_isolated_missing_panel() -> None:
+    from tools.build_real_v2_floor import _bridge_riser_step_gaps
+
+    # Two +Y risers at Y=0, Z=[1.0, 1.5]: left X=[0, 3], right X=[4, 7] -> 1.0m gap at X=[3, 4]
+    def _riser(x0: float, x1: float) -> list[list[list[float]]]:
+        p0, p1, p2, p3 = [x0, 0.0, 1.0], [x1, 0.0, 1.0], [x1, 0.0, 1.5], [x0, 0.0, 1.5]
+        return [[p0, p3, p2], [p0, p2, p1]]  # +Y normal
+
+    top_tread = _quad_tris(0.0, 7.0, -1.0, 0.0, 1.5)
+    bot_tread = _quad_tris(0.0, 7.0, 0.0, 1.0, 1.0)
+    tris = _riser(0.0, 3.0) + _riser(4.0, 7.0) + top_tread + bot_tread
+    pos = np.asarray(tris, dtype=np.float64).reshape(-1, 3)
+    fv = np.arange(len(pos), dtype=np.int64).reshape(-1, 3)
+    fmat = np.asarray([0, 0, 0, 0, 1, 1, 1, 1], dtype=np.int64)
+    mesh = _make_mesh(pos, fv, ["red_riser", "carpet"], fmat)
+
+    out, n_bridged = _bridge_riser_step_gaps(mesh)
+    assert n_bridged == 1
+    assert out.n_faces == len(tris) + 2
+    # Check bridged center X=3.5 is covered by red_riser facing +Y
+    pts = out.positions[out.face_v]
+    ctrs = pts.mean(axis=1)
+    bridged_tris = np.flatnonzero((out.face_material == 0) & (ctrs[:, 0] > 3.1) & (ctrs[:, 0] < 3.9))
+    assert len(bridged_tris) == 2
+
+
+
 
 
 

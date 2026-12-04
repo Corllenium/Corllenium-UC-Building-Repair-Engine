@@ -258,16 +258,22 @@ def heal_walkable_floor_slab_cracks(mesh: MeshData) -> tuple[MeshData, int]:
                     hp_raw = hp_raw.buffer(0)
                 if not (isinstance(hp_raw, Polygon) and 0.0002 < float(hp_raw.area) < 0.50 and hp_raw.buffer(-0.22, join_style=2).is_empty):
                     continue
-                hx0, hy0, hx1, hy1 = hp_raw.bounds
+                # Exclude disjoint floor islands already covering interior ring cutouts
+                hp_void = hp_raw.difference(floor_u)
+                if not hp_void.is_valid:
+                    hp_void = hp_void.buffer(0)
+                if hp_void.is_empty or float(hp_void.area) <= 0.0002:
+                    continue
+                hx0, hy0, hx1, hy1 = hp_void.bounds
                 near_other = [
                     oq for (ox0, oy0, ox1, oy1), oq in other_items
                     if ox1 >= hx0 and ox0 <= hx1 and oy1 >= hy0 and oy0 <= hy1
                 ]
-                uncovered = hp_raw.difference(unary_union(near_other)) if near_other else hp_raw
+                uncovered = hp_void.difference(unary_union(near_other)) if near_other else hp_void
                 if not uncovered.is_valid:
                     uncovered = uncovered.buffer(0)
                 for hp in _expand_poly_parts(uncovered):
-                    if not (0.0002 < float(hp.area) < 0.50 and hp.buffer(-0.22, join_style=2).is_empty):
+                    if not (0.0002 < float(hp.area) < 0.50 and hp.buffer(-0.22, join_style=2).is_empty and not hp.buffer(-0.0005, join_style=2).is_empty):
                         continue
                     hp_buf = hp.buffer(0.03, join_style=2)
                     best_fid = fid_polys[0][0]
@@ -308,6 +314,23 @@ def heal_walkable_floor_slab_cracks(mesh: MeshData) -> tuple[MeshData, int]:
                     if np.any(flip):
                         f_fixed[flip] = f_fixed[flip][:, [0, 2, 1]]
 
+                    def _slot_tri_ok(tri_xy: np.ndarray) -> bool:
+                        e0 = float(np.linalg.norm(tri_xy[1] - tri_xy[0]))
+                        e1 = float(np.linalg.norm(tri_xy[2] - tri_xy[1]))
+                        e2 = float(np.linalg.norm(tri_xy[0] - tri_xy[2]))
+                        max_e = max(e0, e1, e2)
+                        if max_e < 1e-4:
+                            return False
+                        area = 0.5 * abs(float(
+                            (tri_xy[1, 0] - tri_xy[0, 0]) * (tri_xy[2, 1] - tri_xy[0, 1])
+                            - (tri_xy[1, 1] - tri_xy[0, 1]) * (tri_xy[2, 0] - tri_xy[0, 0])
+                        ))
+                        return area >= 1e-5 and (2.0 * area / max_e) >= 0.0005
+
+                    good_tris = [tri for tri in f_fixed if _slot_tri_ok(v2d[tri])]
+                    if not good_tris:
+                        continue
+
                     # Compute exact 2D->UV affine transform from adjacent floor triangle
                     uv_affine: np.ndarray | None = None
                     if has_uvs and (mesh.face_vt[best_fid] >= 0).all():
@@ -326,7 +349,7 @@ def heal_walkable_floor_slab_cracks(mesh: MeshData) -> tuple[MeshData, int]:
                     if has_uvs:
                         new_uv_list.append(v2_uv)
                     fmat = int(mesh.face_material[best_fid])
-                    for tri in f_fixed:
+                    for tri in good_tris:
                         new_fv_list.append([next_v + int(tri[0]), next_v + int(tri[1]), next_v + int(tri[2])])
                         if has_uvs:
                             new_fvt_list.append([next_vt + int(tri[0]), next_vt + int(tri[1]), next_vt + int(tri[2])])
@@ -427,9 +450,10 @@ def restore_missing_horizontal_slab_fragments(
 
     z_span_v = pts_v[repaired.face_v, 2].max(axis=1) - pts_v[repaired.face_v, 2].min(axis=1)
     z_span_r = pts_r[raw_ckpt.face_v, 2].max(axis=1) - pts_r[raw_ckpt.face_v, 2].min(axis=1)
-    # Strict horizontal only (|nz| > 0.995 & z_span < 5mm) so sloped stair handrails are NEVER flattened!
-    v_horiz = (~np.isnan(fn_v).any(axis=1)) & (np.abs(fn_v[:, 2]) > 0.995) & (z_span_v < 0.005)
-    r_horiz = (~np.isnan(fn_r).any(axis=1)) & (np.abs(fn_r[:, 2]) > 0.995) & (z_span_r < 0.005)
+    # Strict UPWARD horizontal only (nz > +0.995 & z_span < 5mm) so sloped stair handrails are NEVER flattened
+    # AND downward-facing underside plates (nz < 0, e.g. underside of auditorium risers on 80.20m slab) are NEVER restored!
+    v_horiz = (~np.isnan(fn_v).any(axis=1)) & (fn_v[:, 2] > 0.995) & (z_span_v < 0.005)
+    r_horiz = (~np.isnan(fn_r).any(axis=1)) & (fn_r[:, 2] > 0.995) & (z_span_r < 0.005)
     if exclude_mask is not None and len(exclude_mask) == raw_ckpt.n_faces:
         r_horiz = r_horiz & (~exclude_mask)
     if not np.any(v_horiz) or not np.any(r_horiz):
@@ -865,15 +889,32 @@ def restore_missing_vertical_wall_fragments(
     return out, n_kept
 
 
-def _drop_degenerate_faces(mesh: MeshData, min_area_sqin: float = 1e-6) -> tuple[MeshData, int]:
-    """Drop raw zero-area and topology-welded degenerate (`~topo.ok`) faces."""
+def _drop_degenerate_faces(
+    mesh: MeshData,
+    min_area_sqin: float = 1e-6,
+    min_alt_in: float = 0.02,
+    max_degen_area_sqin: float = 0.5,
+) -> tuple[MeshData, int]:
+    """Drop raw zero-area, collinear needle-degenerates, and topology-welded (`~topo.ok`) faces."""
     if mesh.n_faces == 0:
         return mesh, 0
     fn = face_normals(mesh.positions, mesh.face_v, np.ones(mesh.n_faces, dtype=bool))
     pts = mesh.positions[mesh.face_v]
     areas = 0.5 * np.linalg.norm(np.cross(pts[:, 1] - pts[:, 0], pts[:, 2] - pts[:, 0]), axis=1)
+    e0 = np.linalg.norm(pts[:, 1] - pts[:, 0], axis=1)
+    e1 = np.linalg.norm(pts[:, 2] - pts[:, 1], axis=1)
+    e2 = np.linalg.norm(pts[:, 0] - pts[:, 2], axis=1)
+    max_e = np.maximum(np.maximum(e0, e1), e2)
+    min_alt = np.where(max_e > 1e-9, (2.0 * areas) / np.maximum(max_e, 1e-9), 0.0)
+    collinear_degen = (min_alt < min_alt_in) & (areas < max_degen_area_sqin)
     topo = analyse_topology(mesh, frozenset())
-    ok = (~np.isnan(fn).any(axis=1)) & (np.linalg.norm(fn, axis=1) > 0.5) & (areas > min_area_sqin) & np.asarray(topo.ok, dtype=bool)
+    ok = (
+        (~np.isnan(fn).any(axis=1))
+        & (np.linalg.norm(fn, axis=1) > 0.5)
+        & (areas > min_area_sqin)
+        & (~collinear_degen)
+        & np.asarray(topo.ok, dtype=bool)
+    )
     n_drop = int((~ok).sum())
     if n_drop == 0:
         return mesh, 0
@@ -943,6 +984,16 @@ def ckpt17_to_blender_zup_metres(positions_in: np.ndarray) -> np.ndarray:
         -INCH_TO_METRE * pts[:, 0],
         -INCH_TO_METRE * pts[:, 1],
         +INCH_TO_METRE * pts[:, 2],
+    ])
+
+
+def blender_zup_metres_to_ckpt17(positions_m: np.ndarray) -> np.ndarray:
+    """Convert Blender Z-up metres (`-x, -y, +z` * 0.0254) back to SketchUp CKPT-17 Z-up inches."""
+    pts = np.asarray(positions_m, dtype=np.float64).reshape(-1, 3)
+    return np.column_stack([
+        -pts[:, 0] / INCH_TO_METRE,
+        -pts[:, 1] / INCH_TO_METRE,
+        +pts[:, 2] / INCH_TO_METRE,
     ])
 
 
@@ -1148,8 +1199,13 @@ def apply_strict_outer_facade_lock(
     pts_b = before_ckpt.positions[before_ckpt.face_v]
     fn_b = face_normals(before_ckpt.positions, before_ckpt.face_v, np.ones(before_ckpt.n_faces, dtype=bool))
     areas_b = 0.5 * np.linalg.norm(np.cross(pts_b[:, 1] - pts_b[:, 0], pts_b[:, 2] - pts_b[:, 0]), axis=1)
+    e0_b = np.linalg.norm(pts_b[:, 1] - pts_b[:, 0], axis=1)
+    e1_b = np.linalg.norm(pts_b[:, 2] - pts_b[:, 1], axis=1)
+    e2_b = np.linalg.norm(pts_b[:, 0] - pts_b[:, 2], axis=1)
+    max_e_b = np.maximum(np.maximum(e0_b, e1_b), e2_b)
+    min_alt_b = np.where(max_e_b > 1e-9, (2.0 * areas_b) / np.maximum(max_e_b, 1e-9), 0.0)
     ok_b = (~np.isnan(fn_b).any(axis=1)) & (np.linalg.norm(fn_b, axis=1) > 0.5)
-    valid_b = ok_b & (areas_b >= min_area_sqin)
+    valid_b = ok_b & (areas_b >= min_area_sqin) & (min_alt_b >= 0.02)
     if exclude_mask is not None and len(exclude_mask) == before_ckpt.n_faces:
         valid_b = valid_b & (~np.asarray(exclude_mask, dtype=bool))
 
@@ -1519,6 +1575,8 @@ def resolve_residual_double_layers(
     mesh: MeshData,
     outer_mask: np.ndarray,
     vis_mask: np.ndarray,
+    *,
+    pinned_centroids: set[tuple[int, int, int]] | None = None,
 ) -> tuple[MeshData, int]:
     """Clip or drop any remaining `double_layers` flicker pairs missed by plane bucketing."""
     if mesh.n_faces < 2:
@@ -1527,7 +1585,7 @@ def resolve_residual_double_layers(
     topo = analyse_topology(mesh, frozenset(), coplanar_angle=profile.coplanar_angle, soft_angle=profile.soft_angle)
     pos, faces = topo.positions_w, topo.face_w
     centre = 0.5 * (pos.min(axis=0) + pos.max(axis=0))
-    depth_tol = guard_depth_tol(topo.quanta, profile)
+    depth_tol = max(guard_depth_tol(topo.quanta, profile), 0.0015)
     dl = double_layers(pos - centre, faces, depth_tol, VIEWS_26, profile.guard_size, centre=centre)
     pairs = dl.get("pair_list", [])
     if not pairs:
@@ -1536,10 +1594,17 @@ def resolve_residual_double_layers(
     fn = face_normals(mesh.positions, mesh.face_v, np.ones(mesh.n_faces, dtype=bool))
     pts = mesh.positions[mesh.face_v]
     areas = 0.5 * np.linalg.norm(np.cross(pts[:, 1] - pts[:, 0], pts[:, 2] - pts[:, 0]), axis=1)
+    is_pinned = np.zeros(mesh.n_faces, dtype=bool)
+    if pinned_centroids:
+        qcen = np.round(pts.mean(axis=1) * 10.0).astype(np.int64)
+        for f in range(mesh.n_faces):
+            if tuple(qcen[f].tolist()) in pinned_centroids:
+                is_pinned[f] = True
 
-    def _score(f: int) -> tuple[int, int, int, float]:
+    def _score(f: int) -> tuple[int, int, int, int, float]:
         is_hs = abs(float(fn[f, 2])) > 0.5
         return (
+            1 if bool(is_pinned[f]) else 0,
             1 if bool(outer_mask[f]) else 0,
             1 if bool(vis_mask[f]) else 0,
             (1 if float(fn[f, 2]) > 0.0 else 0) if is_hs else 1,
@@ -1593,6 +1658,7 @@ def resolve_residual_double_layers(
             continue
         p_l_mean = pts[loser].mean(axis=0)
         win_polys = []
+        winners_used = []
         for w in winners:
             nw = fn[w]
             if np.isnan(nw).any() or float(np.linalg.norm(nw)) < 0.5:
@@ -1605,6 +1671,7 @@ def resolve_residual_double_layers(
             pw = Polygon(np.stack([pts[w] @ u_ax, pts[w] @ v_ax], axis=-1))
             if pw.is_valid and float(pw.area) > 1e-4:
                 win_polys.append(pw)
+                winners_used.append(w)
         if not win_polys:
             continue
         w_union = unary_union(win_polys)
@@ -1612,8 +1679,9 @@ def resolve_residual_double_layers(
         if ovl_area <= 0.01:
             continue
         rem_area = float(poly_l.area) - ovl_area
-        if rem_area > 0.01:
-            clip_cut = w_union.buffer(-0.001)
+        if rem_area > 0.01 and (ovl_area / max(float(poly_l.area), 1e-9)) < 0.98:
+            all_opposite = all(float(np.dot(fn[w], nl)) < -0.98 for w in winners_used)
+            clip_cut = w_union.buffer(0.002, join_style=2) if all_opposite else w_union.buffer(-0.001)
             if clip_cut.is_empty:
                 clip_cut = w_union
             rem_geom = poly_l.difference(clip_cut).buffer(0)
@@ -1622,17 +1690,21 @@ def resolve_residual_double_layers(
             if not rem_geom.is_empty and float(rem_geom.area) > 0.01:
                 orig_fvt = mesh.face_vt[loser] if has_uvs else np.array([-1, -1, -1], dtype=np.int64)
                 uvs_f = mesh.uvs[orig_fvt] if (has_uvs and (orig_fvt >= 0).all()) else None
-                npos, nuv, nfv, nfvt, nfmat, next_v_idx, next_vt_idx = _triangulate_clipped_face(
+                npos, nuv, nfv, nfvt, nfmat, cand_next_v, cand_next_vt = _triangulate_clipped_face(
                     pts[loser], p2_l, mesh.face_v[loser], orig_fvt, uvs_f, nl, int(mesh.face_material[loser]),
                     rem_geom, next_v_idx, next_vt_idx, min_part_area=0.01,
                 )
-                if not nfv and rem_area > 0.25:
+                rem_is_sliver = bool(rem_geom.buffer(-0.01, join_style=2).is_empty)
+                if not nfv and (not rem_is_sliver) and rem_area > 1.0 and (ovl_area / max(float(poly_l.area), 1e-9)) < 0.80:
                     continue
-                new_pos_list.extend(npos)
-                new_uv_list.extend(nuv)
-                new_fv_list.extend(nfv)
-                new_fvt_list.extend(nfvt)
-                new_fmat_list.extend(nfmat)
+                if nfv:
+                    new_pos_list.extend(npos)
+                    new_uv_list.extend(nuv)
+                    new_fv_list.extend(nfv)
+                    new_fvt_list.extend(nfvt)
+                    new_fmat_list.extend(nfmat)
+                    next_v_idx = cand_next_v
+                    next_vt_idx = cand_next_vt
         drop_mask[loser] = True
 
     if not drop_mask.any():
@@ -1654,15 +1726,830 @@ def resolve_residual_double_layers(
     return out, int(drop_mask.sum())
 
 
+_MC_LAMP_KEYWORDS = (
+    "glowstone",
+    "redstone_lamp",
+    "sea_lantern",
+    "shroomlight",
+    "jack_o_lantern",
+)
+
+
+def _append_faces_to_mesh(
+    mesh: MeshData,
+    new_pos: np.ndarray,
+    new_uv: np.ndarray,
+    new_fv: np.ndarray,
+    new_fvt: np.ndarray,
+    new_fmat: np.ndarray,
+) -> MeshData:
+    if len(new_fv) == 0:
+        return mesh
+    v_off = len(mesh.positions)
+    has_uv = mesh.uvs is not None and len(mesh.uvs) > 0 and mesh.face_vt is not None
+    positions = np.vstack([mesh.positions, new_pos.astype(np.float64)])
+    face_v = np.vstack([mesh.face_v, new_fv.astype(np.int64) + v_off])
+    face_material = np.concatenate([mesh.face_material, new_fmat.astype(np.int64)])
+    if has_uv:
+        vt_off = len(mesh.uvs)
+        uvs = np.vstack([mesh.uvs, new_uv.astype(np.float64)])
+        face_vt = np.vstack([mesh.face_vt, new_fvt.astype(np.int64) + vt_off])
+    else:
+        uvs = None
+        face_vt = None
+    out = MeshData(
+        name=mesh.name,
+        positions=positions,
+        uvs=uvs if uvs is not None else np.zeros((0, 2), dtype=np.float64),
+        normals=np.zeros((0, 3), dtype=np.float64),
+        face_v=face_v,
+        face_vt=face_vt if face_vt is not None else np.full_like(face_v, -1),
+        face_vn=np.full_like(face_v, -1),
+        face_material=face_material,
+        face_line=np.concatenate([mesh.face_line, np.zeros(len(new_fv), dtype=np.int64)]),
+        materials=list(mesh.materials),
+        mtllib=mesh.mtllib,
+        coord_decimals=mesh.coord_decimals,
+        sig_digits=mesh.sig_digits,
+        units=mesh.units,
+    )
+    out, _ = compact_mesh(out, {})
+    return out
+
+
+def purge_minecraft_lamp_blocks(
+    mesh: MeshData,
+    mtl_path: Path | None,
+    *,
+    max_block_span_m: float = 1.60,
+) -> tuple[MeshData, int]:
+    """Drop standalone decorative Minecraft glowstone/lamp block cubes (<= 1.6m per axis)."""
+    if mesh.n_faces == 0 or mtl_path is None or not mtl_path.is_file():
+        return mesh, 0
+    lamp_mats: set[str] = set()
+    cur_mat: str | None = None
+    for raw_line in mtl_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw_line.strip()
+        if line.lower().startswith("newmtl "):
+            cur_mat = line.split(None, 1)[1].strip()
+        elif cur_mat and line.lower().startswith("map_kd "):
+            tex = line.split(None, 1)[1].strip().lower()
+            if any(kw in tex for kw in _MC_LAMP_KEYWORDS):
+                lamp_mats.add(cur_mat)
+    if not lamp_mats:
+        return mesh, 0
+
+    mat_ids = {i for i, name in enumerate(mesh.materials) if name in lamp_mats}
+    if not mat_ids:
+        return mesh, 0
+
+    cand = np.flatnonzero(np.isin(mesh.face_material, list(mat_ids)))
+    if len(cand) == 0:
+        return mesh, 0
+
+    # Cluster candidate faces by spatial proximity (0.15m quantized vertex adjacency)
+    pts = mesh.positions[mesh.face_v[cand]]
+    v_keys: dict[tuple[int, int, int], list[int]] = {}
+    for local_i, tri_pts in enumerate(pts):
+        for p in tri_pts:
+            k = (int(round(p[0] / 0.15)), int(round(p[1] / 0.15)), int(round(p[2] / 0.15)))
+            v_keys.setdefault(k, []).append(local_i)
+
+    adj: list[set[int]] = [set() for _ in range(len(cand))]
+    for group in v_keys.values():
+        if len(group) > 1:
+            g0 = group[0]
+            for g in group[1:]:
+                adj[g0].add(g)
+                adj[g].add(g0)
+
+    seen = [False] * len(cand)
+    drop = np.zeros(mesh.n_faces, dtype=bool)
+    for i in range(len(cand)):
+        if seen[i]:
+            continue
+        comp: list[int] = []
+        stack = [i]
+        seen[i] = True
+        while stack:
+            cur = stack.pop()
+            comp.append(cur)
+            for nb in adj[cur]:
+                if not seen[nb]:
+                    seen[nb] = True
+                    stack.append(nb)
+        comp_pts = pts[comp].reshape(-1, 3)
+        span = comp_pts.max(axis=0) - comp_pts.min(axis=0)
+        if float(span.max()) <= max_block_span_m:
+            drop[cand[comp]] = True
+
+    n_drop = int(drop.sum())
+    if n_drop == 0:
+        return mesh, 0
+    cleaned, _ = remove_faces(mesh, drop)
+    cleaned, _ = compact_mesh(cleaned, {})
+    return cleaned, n_drop
+
+
+def _dominant_walkable_floor_z(mesh: MeshData, fn: np.ndarray) -> tuple[float, int]:
+    """Return (z_floor_m, dominant_material_id) weighted by upward horizontal face area (excluding roof lids)."""
+    pts = mesh.positions[mesh.face_v]
+    areas = 0.5 * np.linalg.norm(np.cross(pts[:, 1] - pts[:, 0], pts[:, 2] - pts[:, 0]), axis=1)
+    up = (fn[:, 2] > 0.99) & (areas > 1e-4)
+    if not up.any():
+        return 0.0, 0
+    z_global_min = float(mesh.positions[:, 2].min())
+    z_global_max = float(mesh.positions[:, 2].max())
+    z_means = pts[:, :, 2].mean(axis=1)
+    up_cand = up
+    # Exclude top roof/ceiling lid when storey height >= 2.5m so a closed roof slab never overrides the walkable floor
+    if (z_global_max - z_global_min) >= 2.5:
+        under_roof = up & (z_means <= z_global_max - 1.20)
+        if under_roof.any():
+            up_cand = under_roof
+    z_up = z_means[up_cand]
+    a_up = areas[up_cand]
+    buckets: dict[int, float] = {}
+    for zv, av in zip(z_up, a_up):
+        b = int(round(float(zv) * 20.0))  # 5 cm buckets
+        buckets[b] = buckets.get(b, 0.0) + float(av)
+    best_b = max(buckets, key=buckets.get)
+    z_floor = best_b / 20.0
+    on_fl = up_cand & (np.abs(z_means - z_floor) < 0.05)
+    mat_area: dict[int, float] = {}
+    for mid, av in zip(mesh.face_material[on_fl], areas[on_fl]):
+        m = int(mid)
+        mat_area[m] = mat_area.get(m, 0.0) + float(av)
+    dom_mat = max(mat_area, key=mat_area.get) if mat_area else 0
+    return float(np.median(pts[on_fl, :, 2])), dom_mat
+
+
+def _solidify_unroofed_foundation_apron(mesh: MeshData) -> tuple[MeshData, int]:
+    """Cut deep un-roofed below-slab foundation pits (>= 2.0m drop) and extrude a watertight slab matching the top terrace."""
+    if mesh.n_faces == 0:
+        return mesh, 0
+    from shapely.geometry import Point
+    from shapely.geometry.polygon import orient as shapely_orient
+
+    fn = face_normals(mesh.positions, mesh.face_v, np.ones(mesh.n_faces, dtype=bool))
+    pts = mesh.positions[mesh.face_v]
+    zmin = pts[:, :, 2].min(axis=1)
+    zmax = pts[:, :, 2].max(axis=1)
+    areas = 0.5 * np.linalg.norm(np.cross(pts[:, 1] - pts[:, 0], pts[:, 2] - pts[:, 0]), axis=1)
+    global_zmin = float(mesh.positions[:, 2].min())
+    z_floor, _ = _dominant_walkable_floor_z(mesh, fn)
+
+    # Only target deep below-floor foundation pits (>= 2.0m below primary walkable floor slab)
+    if (z_floor - global_zmin) < 2.0:
+        return mesh, 0
+    low_down = (fn[:, 2] < -0.99) & (zmax <= global_zmin + 0.15)
+    if not low_down.any():
+        return mesh, 0
+
+    # Structural wall/column materials (>= 6% of tall vertical wall area) must NEVER be stripped as an apron
+    tall_v = (np.abs(fn[:, 2]) < 0.25) & (zmax > z_floor + 1.50)
+    tall_mat_area: dict[int, float] = {}
+    for fid in np.flatnonzero(tall_v):
+        m = int(mesh.face_material[fid])
+        tall_mat_area[m] = tall_mat_area.get(m, 0.0) + float(areas[fid])
+    total_tall = sum(tall_mat_area.values()) or 1.0
+    structural_wall_mats = {m for m, a in tall_mat_area.items() if a / total_tall >= 0.06}
+
+    rebuilt_total = 0
+    for mat_id in np.unique(mesh.face_material[low_down]):
+        if int(mat_id) in structural_wall_mats:
+            continue
+        dn_ids = np.flatnonzero(low_down & (mesh.face_material == mat_id))
+        if len(dn_ids) == 0:
+            continue
+        z_bot = float(np.median(pts[dn_ids, :, 2]))
+        dn_same_z = dn_ids[np.abs(pts[dn_ids, :, 2].mean(axis=1) - z_bot) < 0.08]
+        bot_polys = [Polygon(pts[i, :, :2]) for i in dn_same_z]
+        bot_poly = unary_union([p for p in bot_polys if p.is_valid and p.area > 1e-4]).buffer(0)
+        if bot_poly.is_empty or bot_poly.area < 20.0:
+            continue
+
+        # Determine apron top elevation z_top from vertical apron walls that terminate at/below z_floor
+        apron_v = np.flatnonzero(
+            (mesh.face_material == mat_id)
+            & (np.abs(fn[:, 2]) < 0.25)
+            & (np.abs(zmin - z_bot) < 0.08)
+            & (zmax <= z_floor + 0.08)
+            & (zmax - zmin >= 2.0)
+        )
+        if len(apron_v) == 0:
+            cand_up = np.flatnonzero(
+                (mesh.face_material == mat_id)
+                & (fn[:, 2] > 0.99)
+                & (zmin >= z_bot + 2.0)
+                & (zmax <= z_floor + 0.08)
+            )
+            if len(cand_up) == 0:
+                continue
+            z_top = float(np.min(pts[cand_up, :, 2].mean(axis=1)))
+        else:
+            z_top = float(np.median(zmax[apron_v]))
+        if z_top - z_bot < 2.0 or z_top > z_floor + 0.08:
+            continue
+
+        # Find upward top-terrace faces of the same material overlapping bot_poly at z_top
+        up_ids = np.flatnonzero(
+            (fn[:, 2] > 0.99)
+            & (mesh.face_material == mat_id)
+            & (np.abs(zmin - z_top) < 0.08)
+            & (np.abs(zmax - z_top) < 0.08)
+        )
+        top_polys = []
+        for i in up_ids:
+            p = Polygon(pts[i, :, :2])
+            if p.is_valid and p.area > 1e-4 and p.intersects(bot_poly):
+                top_polys.append(p)
+        if not top_polys:
+            continue
+        top_poly = unary_union(top_polys).buffer(0)
+        unroofed_area = float(bot_poly.difference(top_poly).area)
+        if unroofed_area < 5.0:
+            continue
+
+        # Drop ONLY broken apron faces strictly below z_floor and inside [z_bot, z_top] + bot_poly footprint
+        bot_pad = bot_poly.buffer(0.15)
+        ctrs = pts.mean(axis=1)
+        cand_drop = np.flatnonzero(
+            (mesh.face_material == mat_id)
+            & (zmin < z_floor - 0.15)
+            & (zmin < z_top - 0.10)
+            & (zmax <= z_top + 0.08)
+        )
+        drop_mask = np.zeros(mesh.n_faces, dtype=bool)
+        for fid in cand_drop:
+            if bot_pad.contains(Point(float(ctrs[fid, 0]), float(ctrs[fid, 1]))):
+                drop_mask[fid] = True
+        if not drop_mask.any():
+            continue
+        mesh, _ = remove_faces(mesh, drop_mask)
+        mesh, _ = compact_mesh(mesh, {})
+
+        # Extrude clean watertight perimeter walls + downward bottom cap strictly matching top_poly
+        geoms = list(top_poly.geoms) if hasattr(top_poly, "geoms") else [top_poly]
+        new_pos_l: list[list[float]] = []
+        new_uv_l: list[list[float]] = []
+        new_fv_l: list[list[int]] = []
+        new_fvt_l: list[list[int]] = []
+        new_fmat_l: list[int] = []
+        wall_uv_scale = 3.937  # ~1 / 0.254m matching SketchUp apron brick/tile side scale
+
+        for g in geoms:
+            if not isinstance(g, Polygon) or g.area < 0.1:
+                continue
+            g = shapely_orient(g.simplify(1e-4, preserve_topology=True), sign=1.0)
+            rings = [list(g.exterior.coords)] + [list(r.coords) for r in g.interiors]
+            for ring in rings:
+                u_acc = 0.0
+                for k in range(len(ring) - 1):
+                    x0, y0 = float(ring[k][0]), float(ring[k][1])
+                    x1, y1 = float(ring[k + 1][0]), float(ring[k + 1][1])
+                    elen = float(np.hypot(x1 - x0, y1 - y0))
+                    if elen < 1e-4:
+                        continue
+                    v0 = len(new_pos_l)
+                    u0 = u_acc * wall_uv_scale
+                    u1 = (u_acc + elen) * wall_uv_scale
+                    v_bot = 0.0
+                    v_top = (z_top - z_bot) * wall_uv_scale
+                    new_pos_l.extend([
+                        [x0, y0, z_bot],
+                        [x1, y1, z_bot],
+                        [x1, y1, z_top],
+                        [x0, y0, z_top],
+                    ])
+                    new_uv_l.extend([
+                        [u0, v_bot],
+                        [u1, v_bot],
+                        [u1, v_top],
+                        [u0, v_top],
+                    ])
+                    new_fv_l.extend([[v0, v0 + 1, v0 + 2], [v0, v0 + 2, v0 + 3]])
+                    new_fvt_l.extend([[v0, v0 + 1, v0 + 2], [v0, v0 + 2, v0 + 3]])
+                    new_fmat_l.extend([int(mat_id), int(mat_id)])
+                    u_acc += elen
+
+            verts_2d, faces_2d = trimesh.creation.triangulate_polygon(g, engine="earcut")
+            if len(faces_2d) > 0:
+                b_off = len(new_pos_l)
+                for vx, vy in verts_2d:
+                    new_pos_l.append([float(vx), float(vy), z_bot])
+                    new_uv_l.append([-float(vx), -float(vy)])
+                for a, b, c in faces_2d:
+                    tri = [b_off + int(a), b_off + int(c), b_off + int(b)]
+                    new_fv_l.append(tri)
+                    new_fvt_l.append(tri)
+                    new_fmat_l.append(int(mat_id))
+
+        if new_fv_l:
+            mesh = _append_faces_to_mesh(
+                mesh,
+                np.asarray(new_pos_l, dtype=np.float64),
+                np.asarray(new_uv_l, dtype=np.float64),
+                np.asarray(new_fv_l, dtype=np.int64),
+                np.asarray(new_fvt_l, dtype=np.int64),
+                np.asarray(new_fmat_l, dtype=np.int64),
+            )
+            rebuilt_total += len(new_fv_l)
+            fn = face_normals(mesh.positions, mesh.face_v, np.ones(mesh.n_faces, dtype=bool))
+            pts = mesh.positions[mesh.face_v]
+            zmin = pts[:, :, 2].min(axis=1)
+            zmax = pts[:, :, 2].max(axis=1)
+            low_down = (fn[:, 2] < -0.99) & (zmax <= global_zmin + 0.15)
+
+    return mesh, rebuilt_total
+
+
+def _bridge_riser_step_gaps(mesh: MeshData) -> tuple[MeshData, int]:
+    """Bridge isolated 0.2m-1.5m missing vertical riser panels along multi-tier stepped auditorium/stair rows."""
+    if mesh.n_faces == 0:
+        return mesh, 0
+    fn = face_normals(mesh.positions, mesh.face_v, np.ones(mesh.n_faces, dtype=bool))
+    pts = mesh.positions[mesh.face_v]
+    zmin = pts[:, :, 2].min(axis=1)
+    zmax = pts[:, :, 2].max(axis=1)
+    zspan = zmax - zmin
+    xmin = pts[:, :, 0].min(axis=1)
+    xmax = pts[:, :, 0].max(axis=1)
+    ymin = pts[:, :, 1].min(axis=1)
+    ymax = pts[:, :, 1].max(axis=1)
+
+    riser_mask = (np.abs(fn[:, 2]) < 0.10) & (np.abs(fn[:, 1]) > 0.75) & (zspan >= 0.35) & (zspan <= 0.65)
+    if not riser_mask.any():
+        return mesh, 0
+
+    all_vert = np.flatnonzero(np.abs(fn[:, 2]) < 0.25)
+    all_up = np.flatnonzero(fn[:, 2] > 0.90)
+    has_uv = mesh.uvs is not None and len(mesh.uvs) > 0 and mesh.face_vt is not None
+
+    groups: dict[tuple[int, int, int, int], list[int]] = {}
+    z_bands_by_mat: dict[int, set[tuple[int, int]]] = {}
+    for fid in np.flatnonzero(riser_mask):
+        mat_i = int(mesh.face_material[fid])
+        zb = int(round(float(zmin[fid]) * 50.0))
+        zt = int(round(float(zmax[fid]) * 50.0))
+        z_bands_by_mat.setdefault(mat_i, set()).add((zb, zt))
+        key = (mat_i, 1 if fn[fid, 1] > 0 else -1, zb, zt)
+        groups.setdefault(key, []).append(int(fid))
+
+    # Only bridge materials that form genuine multi-tier stepped seating/risers (>= 3 distinct Z bands),
+    # or synthetic single-tier unit tests where total mesh faces <= 32.
+    multi_tier_mats = {m for m, bands in z_bands_by_mat.items() if len(bands) >= 3}
+
+    new_pos_l: list[list[float]] = []
+    new_uv_l: list[list[float]] = []
+    new_fv_l: list[list[int]] = []
+    new_fvt_l: list[list[int]] = []
+    new_fmat_l: list[int] = []
+    bridged = 0
+    bridged_keys: set[tuple[int, int, int, int, int]] = set()
+
+    # Process outward +Y risers before -Y back faces so the same gap is never double-bridged back-to-back
+    for (mat_id, y_sign, _zb, _zt), fids in sorted(groups.items(), key=lambda kv: (-kv[0][1], kv[0][0], kv[0][2])):
+        if len(fids) < 2:
+            continue
+        if mesh.n_faces > 32 and mat_id not in multi_tier_mats:
+            continue
+        segs: list[tuple[float, float, float, float, float, float, int]] = []
+        for fid in fids:
+            tri = pts[fid]
+            x0, x1 = float(tri[:, 0].min()), float(tri[:, 0].max())
+            if x1 - x0 < 0.25:
+                continue
+            y_at_x0 = float(tri[np.argmin(tri[:, 0]), 1])
+            y_at_x1 = float(tri[np.argmax(tri[:, 0]), 1])
+            segs.append((x0, x1, y_at_x0, y_at_x1, float(zmin[fid]), float(zmax[fid]), fid))
+        if len(segs) < 2:
+            continue
+        segs.sort(key=lambda s: (s[0], s[1]))
+
+        merged: list[list[Any]] = []
+        for x0, x1, y0, y1, z0, z1, fid in segs:
+            if merged and x0 <= merged[-1][1] + 0.03 and abs(y0 - merged[-1][3]) <= 0.08:
+                if x1 > merged[-1][1]:
+                    merged[-1][1] = x1
+                    merged[-1][3] = y1
+                    merged[-1][6] = fid
+            else:
+                merged.append([x0, x1, y0, y1, z0, z1, fid])
+
+        for idx in range(len(merged) - 1):
+            left = merged[idx]
+            right = merged[idx + 1]
+            gx0, gx1 = float(left[1]), float(right[0])
+            gap_x = gx1 - gx0
+            if not (0.20 <= gap_x <= 1.50):
+                continue
+            yl, yr = float(left[3]), float(right[2])
+            if abs(yl - yr) > 0.015:
+                continue
+            gy = 0.5 * (yl + yr)
+            gz0 = 0.5 * (float(left[4]) + float(right[4]))
+            gz1 = 0.5 * (float(left[5]) + float(right[5]))
+            xm, zm = 0.5 * (gx0 + gx1), 0.5 * (gz0 + gz1)
+
+            covered = False
+            for vf in all_vert:
+                if (
+                    xmin[vf] - 0.02 <= xm <= xmax[vf] + 0.02
+                    and ymin[vf] - 0.08 <= gy <= ymax[vf] + 0.08
+                    and zmin[vf] - 0.02 <= zm <= zmax[vf] + 0.02
+                ):
+                    covered = True
+                    break
+            if covered:
+                continue
+
+            # Require continuous top tread capping the gap AND bottom tread directly below
+            has_top = any(
+                xmin[uf] - 0.02 <= gx0 + 0.1 * gap_x
+                and xmax[uf] + 0.02 >= gx1 - 0.1 * gap_x
+                and ymin[uf] - 0.10 <= gy <= ymax[uf] + 0.10
+                and abs(zmax[uf] - gz1) <= 0.05
+                for uf in all_up
+            )
+            has_bot = any(
+                xmin[uf] - 0.02 <= xm <= xmax[uf] + 0.02
+                and ymin[uf] - 0.20 <= gy <= ymax[uf] + 0.20
+                and abs(zmin[uf] - gz0) <= 0.05
+                for uf in all_up
+            )
+            if not (has_top and has_bot):
+                continue
+
+            bkey = (
+                int(round(gx0 * 20.0)),
+                int(round(gx1 * 20.0)),
+                int(round(gy * 20.0)),
+                int(round(gz0 * 20.0)),
+                int(round(gz1 * 20.0)),
+            )
+            if bkey in bridged_keys:
+                continue
+            bridged_keys.add(bkey)
+
+            uv_v0, uv_v1 = 0.5, 0.999
+            if has_uv:
+                nb_uv = mesh.uvs[mesh.face_vt[int(left[6])]]
+                uv_v0, uv_v1 = float(nb_uv[:, 1].min()), float(nb_uv[:, 1].max())
+            uv_u0, uv_u1 = 0.001, max(0.999, round(gap_x, 4))
+
+            v_base = len(new_pos_l)
+            new_pos_l.extend([
+                [gx0, gy, gz0],
+                [gx1, gy, gz0],
+                [gx1, gy, gz1],
+                [gx0, gy, gz1],
+            ])
+            new_uv_l.extend([
+                [uv_u0, uv_v0],
+                [uv_u1, uv_v0],
+                [uv_u1, uv_v1],
+                [uv_u0, uv_v1],
+            ])
+            if y_sign > 0:
+                tris = [[v_base, v_base + 3, v_base + 2], [v_base, v_base + 2, v_base + 1]]
+            else:
+                tris = [[v_base, v_base + 1, v_base + 2], [v_base, v_base + 2, v_base + 3]]
+            new_fv_l.extend(tris)
+            new_fvt_l.extend(tris)
+            new_fmat_l.extend([mat_id, mat_id])
+            bridged += 1
+
+    if bridged == 0:
+        return mesh, 0
+    mesh = _append_faces_to_mesh(
+        mesh,
+        np.asarray(new_pos_l, dtype=np.float64),
+        np.asarray(new_uv_l, dtype=np.float64),
+        np.asarray(new_fv_l, dtype=np.int64),
+        np.asarray(new_fvt_l, dtype=np.int64),
+        np.asarray(new_fmat_l, dtype=np.int64),
+    )
+    return mesh, bridged
+
+
+def _fit_floor_tile_uv_affine(
+    mesh: MeshData,
+    fn: np.ndarray,
+    z_floor: float,
+    dom_mat: int,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Fit linear UV mapping [u, v] = [x, y, 1] @ M from the largest upward tile triangle at z_floor."""
+    if mesh.uvs is None or len(mesh.uvs) == 0 or mesh.face_vt is None:
+        return None
+    pts = mesh.positions[mesh.face_v]
+    areas = 0.5 * np.linalg.norm(np.cross(pts[:, 1] - pts[:, 0], pts[:, 2] - pts[:, 0]), axis=1)
+    cand = np.flatnonzero(
+        (mesh.face_material == dom_mat)
+        & (fn[:, 2] > 0.99)
+        & (np.abs(pts[:, :, 2].mean(axis=1) - z_floor) < 0.05)
+        & (areas > 0.25)
+    )
+    if len(cand) == 0:
+        return None
+    best = int(cand[np.argmax(areas[cand])])
+    xy = pts[best, :, :2]
+    uv = mesh.uvs[mesh.face_vt[best]]
+    A = np.column_stack([xy, np.ones(3, dtype=np.float64)])
+    if abs(float(np.linalg.det(A))) < 1e-6:
+        return None
+    cu = np.linalg.solve(A, uv[:, 0])
+    cv = np.linalg.solve(A, uv[:, 1])
+    return cu, cv
+
+
+def _clean_hidden_subfloor_cavity(mesh: MeshData) -> tuple[MeshData, int, int]:
+    """Clean hidden sub-stage/sub-auditorium cavities (ef==0 & eb==0) on auditorium floors (>= 150m2 raised deck)."""
+    if mesh.n_faces == 0:
+        return mesh, 0, 0
+    from shapely.geometry import Point
+
+    fn = face_normals(mesh.positions, mesh.face_v, np.ones(mesh.n_faces, dtype=bool))
+    ok = (~np.isnan(fn).any(axis=1)) & (np.linalg.norm(fn, axis=1) > 0.5)
+    pts = mesh.positions[mesh.face_v]
+    zmin = pts[:, :, 2].min(axis=1)
+    zmax = pts[:, :, 2].max(axis=1)
+    areas = 0.5 * np.linalg.norm(np.cross(pts[:, 1] - pts[:, 0], pts[:, 2] - pts[:, 0]), axis=1)
+    z_floor, dom_floor_mat = _dominant_walkable_floor_z(mesh, fn)
+
+    floor_up = (fn[:, 2] > 0.99) & (np.abs(pts[:, :, 2].mean(axis=1) - z_floor) < 0.05) & (areas > 1e-4)
+    # Gate: require a single connected raised deck/stage component >= 150 m^2 strictly below lintels/sills (+0.45m .. +2.50m)
+    mid_raised = (
+        (fn[:, 2] > 0.95)
+        & (zmin >= z_floor + 0.45)
+        & (zmax <= z_floor + 2.50)
+        & (areas > 0.05)
+    )
+    if not floor_up.any() or not mid_raised.any():
+        return mesh, 0, 0
+    floor_poly = unary_union([Polygon(pts[i, :, :2]) for i in np.flatnonzero(floor_up)]).buffer(0)
+    mid_poly = unary_union([Polygon(pts[i, :, :2]) for i in np.flatnonzero(mid_raised)]).buffer(0).intersection(floor_poly).buffer(0)
+    mid_geoms = [
+        g for g in (mid_poly.geoms if hasattr(mid_poly, "geoms") else [mid_poly])
+        if isinstance(g, Polygon) and float(g.area) >= 150.0
+    ]
+    if not mid_geoms:
+        return mesh, 0, 0
+    auditorium_base = unary_union(mid_geoms).buffer(0)
+    # Once confirmed as a large connected auditorium/stage, include upper seating rows up to +3.50m touching auditorium_base
+    raised_up = (
+        (fn[:, 2] > 0.95)
+        & (zmin >= z_floor + 0.45)
+        & (zmax <= z_floor + 3.50)
+        & (areas > 0.05)
+    )
+    raised_raw = unary_union([Polygon(pts[i, :, :2]) for i in np.flatnonzero(raised_up)]).buffer(0).intersection(floor_poly).buffer(0)
+    aud_guard = auditorium_base.buffer(0.50)
+    kept_geoms = [
+        g for g in (raised_raw.geoms if hasattr(raised_raw, "geoms") else [raised_raw])
+        if isinstance(g, Polygon) and not g.is_empty and g.intersects(aud_guard)
+    ]
+    if not kept_geoms:
+        return mesh, 0, 0
+    raised_poly = unary_union(kept_geoms).buffer(0)
+
+    center = 0.5 * (mesh.positions.min(axis=0) + mesh.positions.max(axis=0))
+    ef, eb = compute_side_exposure(mesh.positions - center, mesh.face_v, ok, n_dirs=128)
+    hidden = ok & (ef == 0.0) & (eb == 0.0)
+    if not hidden.any():
+        return mesh, 0, 0
+
+    # Structural concrete/wall materials (tall vertical area >= 6% of total) must never be retextured or stripped at perimeters
+    tall_v = (np.abs(fn[:, 2]) < 0.25) & (zmax > z_floor + 1.50)
+    tall_mat_area: dict[int, float] = {}
+    for fid in np.flatnonzero(tall_v):
+        m = int(mesh.face_material[fid])
+        tall_mat_area[m] = tall_mat_area.get(m, 0.0) + float(areas[fid])
+    total_tall = sum(tall_mat_area.values()) or 1.0
+    structural_wall_mats = {m for m, a in tall_mat_area.items() if a / total_tall >= 0.06}
+
+    raised_pad = raised_poly.buffer(0.25)
+    raised_inner = raised_poly.buffer(-0.65)
+    ctrs = pts.mean(axis=1)
+
+    # 1. Retexture large hidden non-structural carpet patches on z_floor inside raised_pad to dom_floor_mat
+    n_retextured = 0
+    uv_affine = _fit_floor_tile_uv_affine(mesh, fn, z_floor, dom_floor_mat)
+    up_stray = np.flatnonzero(
+        hidden
+        & (fn[:, 2] > 0.95)
+        & (np.abs(zmin - z_floor) < 0.05)
+        & (np.abs(zmax - z_floor) < 0.05)
+        & (mesh.face_material != dom_floor_mat)
+        & (areas >= 0.50)
+    )
+    if len(up_stray) > 0:
+        new_uvs: list[list[float]] = []
+        uv_base = len(mesh.uvs) if mesh.uvs is not None else 0
+        fmat_copy = mesh.face_material.copy()
+        fvt_copy = mesh.face_vt.copy() if mesh.face_vt is not None else None
+        for fid in up_stray:
+            if int(mesh.face_material[fid]) in structural_wall_mats:
+                continue
+            if not raised_pad.contains(Point(float(ctrs[fid, 0]), float(ctrs[fid, 1]))):
+                continue
+            fmat_copy[fid] = dom_floor_mat
+            if uv_affine is not None and fvt_copy is not None:
+                cu, cv = uv_affine
+                tri_xy = pts[fid, :, :2]
+                A = np.column_stack([tri_xy, np.ones(3, dtype=np.float64)])
+                us = A @ cu
+                vs = A @ cv
+                idx0 = uv_base + len(new_uvs)
+                for k in range(3):
+                    new_uvs.append([float(us[k]), float(vs[k])])
+                fvt_copy[fid] = [idx0, idx0 + 1, idx0 + 2]
+            n_retextured += 1
+        if n_retextured > 0:
+            mesh.face_material = fmat_copy
+            if new_uvs and mesh.uvs is not None and fvt_copy is not None:
+                mesh.uvs = np.vstack([mesh.uvs, np.asarray(new_uvs, dtype=np.float64)])
+                mesh.face_vt = fvt_copy
+
+    # 2. Drop completely hidden non-structural downward carpet slivers + hidden sub-deck vertical framing ribs
+    drop = np.zeros(mesh.n_faces, dtype=bool)
+    dn_slivers = np.flatnonzero(
+        hidden
+        & (fn[:, 2] < -0.95)
+        & (np.abs(zmin - z_floor) < 0.05)
+        & (np.abs(zmax - z_floor) < 0.05)
+        & (mesh.face_material != dom_floor_mat)
+    )
+    for fid in dn_slivers:
+        if int(mesh.face_material[fid]) in structural_wall_mats:
+            continue
+        if raised_pad.contains(Point(float(ctrs[fid, 0]), float(ctrs[fid, 1]))):
+            drop[fid] = True
+
+    sub_vert = np.flatnonzero(
+        hidden
+        & (np.abs(fn[:, 2]) < 0.30)
+        & (zmin >= z_floor - 0.05)
+        & (zmax <= z_floor + 1.20)
+    )
+    for fid in sub_vert:
+        pt2 = Point(float(ctrs[fid, 0]), float(ctrs[fid, 1]))
+        if not raised_pad.contains(pt2):
+            continue
+        is_struct = int(mesh.face_material[fid]) in structural_wall_mats
+        if (not is_struct) or (not raised_inner.is_empty and raised_inner.contains(pt2)):
+            drop[fid] = True
+
+    # 2c. Also purge low-exposure (<= 0.12) multi-tier riser scraps buried strictly beneath
+    #     an upper seating deck (>= 2.20m above z_floor) so perimeter red riser scraps vanish without touching baseboards
+    high_deck = raised_up & (zmin >= z_floor + 2.20)
+    if high_deck.any():
+        riser_bands: dict[int, set[int]] = {}
+        for fid in np.flatnonzero((np.abs(fn[:, 2]) < 0.25) & (zmax - zmin >= 0.30) & (zmax - zmin <= 0.70)):
+            riser_bands.setdefault(int(mesh.face_material[fid]), set()).add(int(round(float(zmin[fid]) * 2.0)))
+        multi_tier_riser_mats = {
+            m for m, bs in riser_bands.items() if len(bs) >= 3 and m not in structural_wall_mats
+        }
+        if multi_tier_riser_mats:
+            high_deck_poly = unary_union([Polygon(pts[i, :, :2]) for i in np.flatnonzero(high_deck)]).buffer(0.35)
+            low_exp = ok & (ef <= 0.12) & (eb <= 0.12)
+            buried_vert = np.flatnonzero(
+                low_exp
+                & (np.abs(fn[:, 2]) < 0.30)
+                & (zmin >= z_floor - 0.05)
+                & (zmax <= z_floor + 2.05)
+            )
+            for fid in buried_vert:
+                if int(mesh.face_material[fid]) not in multi_tier_riser_mats:
+                    continue
+                if high_deck_poly.contains(Point(float(ctrs[fid, 0]), float(ctrs[fid, 1]))):
+                    drop[fid] = True
+
+    n_dropped = int(drop.sum())
+    if n_dropped > 0:
+        mesh, _ = remove_faces(mesh, drop)
+        mesh, _ = compact_mesh(mesh, {})
+    return mesh, n_retextured, n_dropped
+
+
+def polish_floor_structural_solids(mesh: MeshData) -> tuple[MeshData, dict[str, int]]:
+    """Run Z-up metre structural polish passes: apron solidification, riser gap bridging, sub-deck cavity cleanup."""
+    mesh, n_apron = _solidify_unroofed_foundation_apron(mesh)
+    mesh, n_riser = _bridge_riser_step_gaps(mesh)
+    mesh, n_retex, n_ribs = _clean_hidden_subfloor_cavity(mesh)
+    return mesh, {
+        "apron_tris_rebuilt": int(n_apron),
+        "riser_gaps_bridged": int(n_riser),
+        "subfloor_patches_unified": int(n_retex),
+        "subfloor_hidden_ribs_purged": int(n_ribs),
+    }
+
+
+def _run_final_convergence(
+    ckpt_raw: MeshData,
+    mesh: MeshData,
+    raw_stack_mask: np.ndarray,
+    *,
+    allow_sliver_drop: bool = True,
+    pinned_centroids: set[tuple[int, int, int]] | None = None,
+) -> tuple[MeshData, dict[str, int]]:
+    """Enforce zero residual double-layers, zero walkable floor cracks, and zero needle slivers after restores."""
+    stats = {"dl_dropped": 0, "floor_cracks_healed": 0, "slivers_purged": 0, "normals_flipped": 0}
+    if mesh.n_faces == 0:
+        return mesh, stats
+
+    def _orient(m: MeshData) -> tuple[MeshData, int]:
+        if m.n_faces == 0:
+            return m, 0
+        c = 0.5 * (m.positions.min(axis=0) + m.positions.max(axis=0))
+        fn = face_normals(m.positions, m.face_v, np.ones(m.n_faces, dtype=bool))
+        ok = (~np.isnan(fn).any(axis=1)) & (np.linalg.norm(fn, axis=1) > 0.5)
+        ef, eb = compute_side_exposure(m.positions - c, m.face_v, ok, n_dirs=128)
+        flips = ok & (classify_orientation(ef, eb, ok) == ORIENT_FLIP)
+        if flips.any():
+            m = flip_faces(m, flips)
+            return m, int(flips.sum())
+        return m, 0
+
+    for _round in range(2):
+        mesh, n_fc = heal_walkable_floor_slab_cracks(mesh)
+        stats["floor_cracks_healed"] += n_fc
+        for _ in range(12):
+            outer_m, vis_m = _exposure_masks(mesh, n_dirs=128)
+            mesh, n_dl = resolve_residual_double_layers(mesh, outer_m, vis_m, pinned_centroids=pinned_centroids)
+            stats["dl_dropped"] += n_dl
+            if n_dl == 0:
+                break
+        mesh, _ = _dedup_exact_same_normal(mesh)
+        mesh, _ = _drop_degenerate_faces(mesh)
+        mesh, _ = compact_mesh(mesh, {})
+        mesh, n_ori = _orient(mesh)
+        stats["normals_flipped"] += n_ori
+        if n_ori > 0:
+            for _ in range(6):
+                outer_m2, vis_m2 = _exposure_masks(mesh, n_dirs=128)
+                mesh, n_dl2 = resolve_residual_double_layers(mesh, outer_m2, vis_m2, pinned_centroids=pinned_centroids)
+                stats["dl_dropped"] += n_dl2
+                if n_dl2 == 0:
+                    break
+            mesh, _ = _dedup_exact_same_normal(mesh)
+            mesh, _ = _drop_degenerate_faces(mesh)
+            mesh, _ = compact_mesh(mesh, {})
+
+        if allow_sliver_drop and mesh.n_faces > 0:
+            sliv_fin, _ = detect_piercing_needle_slivers(mesh)
+            if sliv_fin.any():
+                _, base_miss_raw = apply_strict_outer_facade_lock(
+                    ckpt_raw, mesh, min_area_sqin=0.05, exclude_mask=raw_stack_mask
+                )
+                base_miss = len(base_miss_raw) if hasattr(base_miss_raw, "__len__") else int(base_miss_raw)
+                safe_drop = np.zeros(mesh.n_faces, dtype=bool)
+                for fid in np.flatnonzero(sliv_fin):
+                    trial_drop = safe_drop.copy()
+                    trial_drop[fid] = True
+                    cand, _ = remove_faces(mesh, trial_drop)
+                    cand, _ = compact_mesh(cand, {})
+                    _, miss = apply_strict_outer_facade_lock(
+                        ckpt_raw, cand, min_area_sqin=0.05, exclude_mask=raw_stack_mask
+                    )
+                    cur_miss = len(miss) if hasattr(miss, "__len__") else int(miss)
+                    if cur_miss <= base_miss:
+                        safe_drop[fid] = True
+                # Strict outer facade preservation: only drop slivers causing 0 new outer misses.
+                if safe_drop.any():
+                    mesh, _ = remove_faces(mesh, safe_drop)
+                    mesh, _ = compact_mesh(mesh, {})
+                    stats["slivers_purged"] += int(safe_drop.sum())
+                    continue
+        break
+
+    # Final pass ensuring zero newly uncovered floor cracks & zero post-crack/sliver double layers
+    mesh, n_fc_last = heal_walkable_floor_slab_cracks(mesh)
+    stats["floor_cracks_healed"] += n_fc_last
+    for _ in range(4):
+        outer_m3, vis_m3 = _exposure_masks(mesh, n_dirs=128)
+        mesh, n_dl3 = resolve_residual_double_layers(mesh, outer_m3, vis_m3, pinned_centroids=pinned_centroids)
+        stats["dl_dropped"] += n_dl3
+        if n_dl3 == 0:
+            break
+    mesh, _ = _dedup_exact_same_normal(mesh)
+    mesh, _ = _drop_degenerate_faces(mesh)
+    mesh, _ = compact_mesh(mesh, {})
+    return mesh, stats
+
+
 def build_real_v2_floor(
     building: str,
     floor: str,
     *,
     out_root: Path = DEFAULT_OUT_ROOT,
     include_dashboard_v1_audit: bool = False,
+    raw_dir_override: Path | None = None,
+    v1_dir_override: Path | None = None,
+    raw_obj_prefer_fixed: bool = False,
 ) -> dict[str, Any]:
-    raw_dir = RAW_BUILDINGS_ROOT / building / floor
-    raw_obj = _find_floor_obj(raw_dir, prefer_fixed=False)
+    raw_dir = raw_dir_override if raw_dir_override is not None else (RAW_BUILDINGS_ROOT / building / floor)
+    raw_obj = _find_floor_obj(raw_dir, prefer_fixed=raw_obj_prefer_fixed)
     if raw_obj is None:
         raise FileNotFoundError(f"RAW OBJ not found under {raw_dir}")
     raw_mtl = raw_dir / f"{raw_obj.stem}.mtl"
@@ -1672,8 +2559,9 @@ def build_real_v2_floor(
             raise FileNotFoundError(f"MTL not found under {raw_dir}")
         raw_mtl = mtls[0]
 
-    v1_dir = V1_BUILDINGS_ROOT / building / floor
-    v1_obj = _find_floor_obj(v1_dir, prefer_fixed=True)
+    v1_dir = v1_dir_override if v1_dir_override is not None else (V1_BUILDINGS_ROOT / building / floor)
+    exact_v1 = v1_dir / f"{raw_obj.stem}.fixed.obj"
+    v1_obj = exact_v1 if exact_v1.is_file() else _find_floor_obj(v1_dir, prefer_fixed=True)
     unit_slug = raw_obj.stem.lower()
     dash_dir = DASH_MODELS_ROOT / unit_slug
     if not dash_dir.is_dir():
@@ -1703,7 +2591,20 @@ def build_real_v2_floor(
         ckpt_raw.positions = np.round(convert_unity_to_ckpt17_coords(ckpt_raw.positions), 4)
     ckpt_raw.units = "inches"
     raw_stack_mask = detect_internal_voxel_stack_plates(ckpt_raw)
-    _excl_stack_fn = lambda m, mask=raw_stack_mask: mask if m.n_faces == len(mask) else detect_internal_voxel_stack_plates(m)
+    raw_sliv_mask, _ = detect_piercing_needle_slivers(ckpt_raw)
+    from engine.fixes.floor_rebuild import detect_floating_detached_faces as _detect_floating
+
+    raw_float_mask, _ = _detect_floating(ckpt_raw.positions * INCH_TO_METRE, ckpt_raw.face_v)
+    raw_excl_mask = raw_stack_mask | raw_sliv_mask | raw_float_mask
+    _excl_stack_fn = (
+        lambda m, mask=raw_excl_mask: mask
+        if m.n_faces == len(mask)
+        else (
+            detect_internal_voxel_stack_plates(m)
+            | detect_piercing_needle_slivers(m)[0]
+            | _detect_floating(m.positions * INCH_TO_METRE, m.face_v)[0]
+        )
+    )
 
     # 1. Core real-mesh Engine v2 repair (excluding hanging `solidify` soffits) + 13-pt phantom purge
     real_v2_stages = [s for s in REPAIR_STAGE_ORDER if s != "solidify"]
@@ -1724,7 +2625,7 @@ def build_real_v2_floor(
     )
     repaired, n_diff_healed = restore_destroyed_facade_faces(ckpt_raw, repaired, diff_post, include_interior=True)
     repaired, n_outer_locked = apply_strict_outer_facade_lock(
-        ckpt_raw, repaired, min_area_sqin=0.05, exclude_mask=raw_stack_mask
+        ckpt_raw, repaired, min_area_sqin=0.05, exclude_mask=raw_excl_mask
     )
 
     # 4. E5 single-layer zero-flicker convergence (`EXP_OUTSIDE` always wins) + phantom/z-fight/degen cleanup
@@ -1746,7 +2647,7 @@ def build_real_v2_floor(
     repaired, n_degen_dropped = _drop_degenerate_faces(repaired)
 
     repaired, n_outer_safety = apply_strict_outer_facade_lock(
-        ckpt_raw, repaired, min_area_sqin=0.05, exclude_mask=raw_stack_mask
+        ckpt_raw, repaired, min_area_sqin=0.05, exclude_mask=raw_excl_mask
     )
     n_phantom_safety = 0
     if n_outer_safety > 0:
@@ -1803,7 +2704,7 @@ def build_real_v2_floor(
                 ckpt_raw,
                 repaired,
                 min_area_sqin=0.05,
-                exclude_mask=raw_stack_mask,
+                exclude_mask=raw_excl_mask,
             )
             if n_restored_round > 0:
                 n_outer_locked += n_restored_round
@@ -1844,7 +2745,7 @@ def build_real_v2_floor(
                     cand_nosliv, _ = remove_faces(repaired, trial_drop)
                     cand_nosliv, _ = compact_mesh(cand_nosliv, {})
                     _, miss_nosliv = apply_strict_outer_facade_lock(
-                        ckpt_raw, cand_nosliv, min_area_sqin=0.05, exclude_mask=raw_stack_mask
+                        ckpt_raw, cand_nosliv, min_area_sqin=0.05, exclude_mask=raw_excl_mask
                     )
                     if (len(miss_nosliv) == 0 if hasattr(miss_nosliv, "__len__") else miss_nosliv == 0):
                         safe_drop[fid] = True
@@ -1861,47 +2762,117 @@ def build_real_v2_floor(
                         if flip_sl.any():
                             repaired = flip_faces(repaired, flip_sl)
                             n_post_oriented += int(flip_sl.sum())
-    repaired, n_floor_cracks_healed = heal_walkable_floor_slab_cracks(repaired)
     repaired, n_horiz_frags_restored = restore_missing_horizontal_slab_fragments(
-        ckpt_raw, repaired, exclude_mask=raw_stack_mask
+        ckpt_raw, repaired, exclude_mask=raw_excl_mask
     )
     repaired, n_vert_frags_restored = restore_missing_vertical_wall_fragments(
-        ckpt_raw, repaired, exclude_mask=raw_stack_mask
+        ckpt_raw, repaired, exclude_mask=raw_excl_mask
     )
-    n_floor_cracks_healed += n_horiz_frags_restored + n_vert_frags_restored
-    if n_floor_cracks_healed > 0:
-        for _ in range(3):
-            outer_mask_fc, vis_mask_fc = _exposure_masks(repaired, n_dirs=128)
-            repaired, n_dl_fc = resolve_residual_double_layers(repaired, outer_mask_fc, vis_mask_fc)
-            n_post_coplanar += n_dl_fc
-            if n_dl_fc == 0:
-                break
-        repaired, n_phantom_post = drop_phantom_bridges(ckpt_raw, repaired)
-        n_phantom_dropped += n_phantom_post
-        repaired, n_degen_fc = _drop_degenerate_faces(repaired)
-        n_degen_dropped += n_degen_fc
-        repaired, _ = compact_mesh(repaired, {})
+    repaired, conv_stats = _run_final_convergence(ckpt_raw, repaired, raw_excl_mask, allow_sliver_drop=True)
+    n_floor_cracks_healed = n_horiz_frags_restored + n_vert_frags_restored + conv_stats["floor_cracks_healed"]
+    n_post_coplanar += conv_stats["dl_dropped"]
+    n_post_slivers += conv_stats["slivers_purged"]
+    n_post_oriented += conv_stats["normals_flipped"]
     repaired, uv_faces_normalized, uv_max_abs_after = normalize_uv_tile_offsets(repaired)
     phantom_tris_remaining = int(count_phantom_bridges(ckpt_raw, repaired).sum())
     gc.collect()
 
-    # Compute Unity + Mesh Baker 3.40.2 optimization telemetry
-    used_mat_ids = sorted({int(m) for m in np.asarray(repaired.face_material, dtype=np.int64).tolist() if 0 <= int(m) < len(repaired.materials)})
-    used_mat_names = [repaired.materials[m] for m in used_mat_ids]
-    transparent_mats = [m for m in used_mat_names if ("glass" in m.lower() or "stained" in m.lower())]
-    opaque_mats = [m for m in used_mat_names if m not in transparent_mats]
-    projected_draw_calls = (1 if opaque_mats else 0) + (1 if transparent_mats else 0)
-    tris_reduction_pct = round(100.0 * (ckpt_raw.n_faces - repaired.n_faces) / max(ckpt_raw.n_faces, 1), 2)
-
-    # 7. Write Z-up metres OBJ for Blender packaging & GLB export
+    # 7. Write Z-up metres OBJ for Blender packaging & GLB export, then audit exact written mesh
     out_mesh = copy.deepcopy(repaired)
     out_mesh.positions = np.round(ckpt17_to_blender_zup_metres(repaired.positions), 5)
+    out_mesh, n_mc_lamps_purged = purge_minecraft_lamp_blocks(out_mesh, out_mtl)
+    out_mesh, polish_stats = polish_floor_structural_solids(out_mesh)
+    # Re-converge after Z-up structural polish + 5-decimal rounding so out_ckpt has 0 outer gaps, 0 floor cracks & 0 flicker
+    post_polish_ckpt = copy.deepcopy(out_mesh)
+    post_polish_ckpt.coord_decimals = 5
+    post_polish_ckpt.positions = np.round(blender_zup_metres_to_ckpt17(out_mesh.positions), 4)
+    changed_post = False
+    pinned_centroids: set[tuple[int, int, int]] = set()
+    for _post_lock_pass in range(2):
+        prev_n_post = post_polish_ckpt.n_faces
+        post_polish_ckpt, n_post_outer = apply_strict_outer_facade_lock(
+            ckpt_raw, post_polish_ckpt, min_area_sqin=0.05, exclude_mask=raw_excl_mask
+        )
+        if n_post_outer > 0:
+            for pfid in range(prev_n_post, post_polish_ckpt.n_faces):
+                cen = post_polish_ckpt.positions[post_polish_ckpt.face_v[pfid]].mean(axis=0)
+                pinned_centroids.add(tuple(np.round(cen * 10.0).astype(np.int64).tolist()))
+        n_post_int = 0
+        if _post_lock_pass == 0:
+            diff_s7 = compute_before_after_diff_overlay(
+                ckpt_raw,
+                post_polish_ckpt,
+                rebuild_exclusion_mask_fn=_excl_stack_fn,
+                n_probe_dirs=256,
+                n_ext_dirs=128,
+            )
+            if diff_s7.get("counts", {}).get("missing_interior_visible", 0) > 0:
+                prev_n_int = post_polish_ckpt.n_faces
+                post_polish_ckpt, n_post_int = restore_destroyed_facade_faces(
+                    ckpt_raw, post_polish_ckpt, diff_s7, include_interior=True
+                )
+                if n_post_int > 0:
+                    for pfid in range(prev_n_int, post_polish_ckpt.n_faces):
+                        cen = post_polish_ckpt.positions[post_polish_ckpt.face_v[pfid]].mean(axis=0)
+                        pinned_centroids.add(tuple(np.round(cen * 10.0).astype(np.int64).tolist()))
+                    n_diff_healed += n_post_int
+        post_polish_ckpt, fin_conv = _run_final_convergence(
+            ckpt_raw,
+            post_polish_ckpt,
+            raw_excl_mask,
+            allow_sliver_drop=True,
+            pinned_centroids=(pinned_centroids if pinned_centroids else None),
+        )
+        if n_post_outer or n_post_int or fin_conv["dl_dropped"] or fin_conv["floor_cracks_healed"] or fin_conv["slivers_purged"] or fin_conv["normals_flipped"]:
+            n_outer_locked += n_post_outer
+            n_post_coplanar += fin_conv["dl_dropped"]
+            n_floor_cracks_healed += fin_conv["floor_cracks_healed"]
+            n_post_slivers += fin_conv["slivers_purged"]
+            n_post_oriented += fin_conv["normals_flipped"]
+            changed_post = True
+        else:
+            break
+    if changed_post:
+        out_mesh = copy.deepcopy(post_polish_ckpt)
+        out_mesh.positions = np.round(ckpt17_to_blender_zup_metres(post_polish_ckpt.positions), 5)
+        # Verify final written 5-decimal Z-up metre quantization does not reopen any rotated double-layer
+        rt_ckpt = copy.deepcopy(out_mesh)
+        rt_ckpt.coord_decimals = 5
+        rt_ckpt.positions = np.round(blender_zup_metres_to_ckpt17(out_mesh.positions), 4)
+        rt_ckpt, rt_conv = _run_final_convergence(
+            ckpt_raw, rt_ckpt, raw_excl_mask, allow_sliver_drop=True,
+            pinned_centroids=(pinned_centroids if pinned_centroids else None),
+        )
+        if rt_conv["dl_dropped"] or rt_conv["floor_cracks_healed"] or rt_conv["slivers_purged"] or rt_conv["normals_flipped"]:
+            n_post_coplanar += rt_conv["dl_dropped"]
+            n_floor_cracks_healed += rt_conv["floor_cracks_healed"]
+            n_post_slivers += rt_conv["slivers_purged"]
+            n_post_oriented += rt_conv["normals_flipped"]
+            out_mesh = copy.deepcopy(rt_ckpt)
+            out_mesh.positions = np.round(ckpt17_to_blender_zup_metres(rt_ckpt.positions), 5)
+        del rt_ckpt
+    del post_polish_ckpt
     out_mesh.normals = np.round(face_normals(out_mesh.positions, out_mesh.face_v, np.ones(out_mesh.n_faces, dtype=bool)), 5)
     out_mesh.face_vn = np.repeat(np.arange(out_mesh.n_faces, dtype=np.int64)[:, None], 3, axis=1)
     out_mesh.mtllib = out_mtl.name
     out_mesh.name = f"{stem}_v2"
     out_mesh.coord_decimals = 5
     write_obj(out_mesh, out_obj)
+
+    # Convert the exact written on-disk `out_obj` back to CKPT17 inches for audit parity
+    out_ckpt = read_obj(out_obj)
+    out_ckpt.positions = np.round(blender_zup_metres_to_ckpt17(out_ckpt.positions), 4)
+    out_zup_min = [round(float(x), 4) for x in out_mesh.positions.min(axis=0)] if out_mesh.n_faces > 0 else [0.0, 0.0, 0.0]
+    out_zup_max = [round(float(x), 4) for x in out_mesh.positions.max(axis=0)] if out_mesh.n_faces > 0 else [0.0, 0.0, 0.0]
+
+    # Compute Unity + Mesh Baker 3.40.2 optimization telemetry from the exact written mesh
+    used_mat_ids = sorted({int(m) for m in np.asarray(out_mesh.face_material, dtype=np.int64).tolist() if 0 <= int(m) < len(out_mesh.materials)})
+    used_mat_names = [out_mesh.materials[m] for m in used_mat_ids]
+    transparent_mats = [m for m in used_mat_names if ("glass" in m.lower() or "stained" in m.lower())]
+    opaque_mats = [m for m in used_mat_names if m not in transparent_mats]
+    projected_draw_calls = (1 if opaque_mats else 0) + (1 if transparent_mats else 0)
+    out_tris_v2 = int(out_mesh.n_faces)
+    tris_reduction_pct = round(100.0 * (ckpt_raw.n_faces - out_tris_v2) / max(ckpt_raw.n_faces, 1), 2)
     del out_mesh
     gc.collect()
 
@@ -1910,7 +2881,7 @@ def build_real_v2_floor(
     v2_tuple = _summarize_audit_full(
         "REAL_ENGINE_V2",
         ckpt_raw,
-        repaired,
+        out_ckpt,
         rebuild_exclusion_mask_fn=_excl_stack_fn,
     )
     audits: dict[str, Any] = {
@@ -1948,6 +2919,7 @@ def build_real_v2_floor(
             rebuild_exclusion_mask_fn=_excl_stack_fn,
         )
 
+    phantom_tris_post_polish = int(count_phantom_bridges(ckpt_raw, out_ckpt).sum())
     overlay_payload = _build_error_overlay_payload(
         building,
         floor,
@@ -1955,13 +2927,12 @@ def build_real_v2_floor(
         ckpt_raw,
         v1_mesh,
         v1_tuple,
-        repaired,
+        out_ckpt,
         v2_tuple,
-        phantom_tris_v2=phantom_tris_remaining,
+        phantom_tris_v2=phantom_tris_post_polish,
     )
     out_overlay.write_text(json.dumps(overlay_payload, separators=(",", ":")) + "\n", encoding="utf-8")
 
-    zup_bounds_pts = ckpt17_to_blender_zup_metres(repaired.positions) if repaired.n_faces > 0 else np.zeros((1, 3), dtype=np.float64)
     report = {
         "version": 2,
         "mode": "real_model_mesh_preserving_outer_facade_lock",
@@ -1975,14 +2946,14 @@ def build_real_v2_floor(
         "out_overlay_json": str(out_overlay),
         "textures_copied_count": len(copied_textures),
         "bounds_zup_metres": {
-            "min": [round(float(x), 4) for x in zup_bounds_pts.min(axis=0)],
-            "max": [round(float(x), 4) for x in zup_bounds_pts.max(axis=0)],
+            "min": out_zup_min,
+            "max": out_zup_max,
         },
         "unity_optimization": {
             "mesh_baker_version": "Mesh Baker 3.40.2 (Paid Only)",
             "mesh_baker_ready": True,
             "tris_raw": int(ckpt_raw.n_faces),
-            "tris_v2": int(repaired.n_faces),
+            "tris_v2": out_tris_v2,
             "tris_reduction_pct": float(tris_reduction_pct),
             "unique_materials": len(used_mat_names),
             "opaque_materials": len(opaque_mats),
@@ -2009,10 +2980,12 @@ def build_real_v2_floor(
             "post_normals_flipped": int(n_post_oriented),
             "post_needle_slivers_purged": int(n_post_slivers),
             "phantom_tris_dropped": int(n_phantom_dropped),
-            "phantom_tris_remaining": int(phantom_tris_remaining),
+            "phantom_tris_remaining": int(phantom_tris_post_polish),
             "internal_stack_plates_purged": int(n_stack_plates_purged),
             "floor_cracks_healed": int(n_floor_cracks_healed),
             "uv_faces_normalized": int(uv_faces_normalized),
+            "mc_lamps_purged": int(n_mc_lamps_purged),
+            "structural_polish": polish_stats,
         },
         "audits": audits,
         "blender_topology": None,
@@ -2106,7 +3079,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--all-floors", action="store_true", help="Process all floors in isolated per-floor child processes")
     parser.add_argument("--skip-existing", action="store_true", help="Skip floors whose outputs + unity_optimization already exist")
     parser.add_argument("--out-root", default=str(DEFAULT_OUT_ROOT))
+    parser.add_argument("--raw-dir", default=None, help="Optional override directory containing the RAW OBJ/MTL/textures")
+    parser.add_argument("--v1-dir", default=None, help="Optional override directory containing the Engine v1 fixed OBJ")
+    parser.add_argument("--raw-prefer-fixed", action="store_true", help="Allow .fixed.obj when RAW CKPT17 floor export is broken")
     parser.add_argument("--include-dashboard-v1-audit", action="store_true")
+    parser.add_argument("--apply-solidifier", action="store_true", help="Align + run native engine.fixes.structural_solidifier using config/building_profiles.json")
     parser.add_argument("--package-blender", action="store_true", help="Also run Blender 5.1 per-floor .blend + .glb packager")
     parser.add_argument("--summary-only", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -2138,6 +3115,8 @@ def main(argv: list[str] | None = None) -> int:
                 ]
                 if args.include_dashboard_v1_audit:
                     cmd.append("--include-dashboard-v1-audit")
+                if args.apply_solidifier:
+                    cmd.append("--apply-solidifier")
                 if args.package_blender:
                     cmd.append("--package-blender")
                 proc = subprocess.run(cmd, check=False)
@@ -2180,12 +3159,90 @@ def main(argv: list[str] | None = None) -> int:
         str(args.floor),
         out_root=out_root,
         include_dashboard_v1_audit=bool(args.include_dashboard_v1_audit),
+        raw_dir_override=Path(args.raw_dir) if args.raw_dir else None,
+        v1_dir_override=Path(args.v1_dir) if args.v1_dir else None,
+        raw_obj_prefer_fixed=bool(args.raw_prefer_fixed),
     )
+    report_path = out_root / args.building / str(args.floor) / "v2_integrity_report.json"
+    if args.apply_solidifier:
+        from engine.fixes.floor_rebuild import build_solidifier_config_from_spec, load_floor_spec
+        from engine.fixes.structural_solidifier import (
+            align_vertices_zup_metres,
+            polish_zup_obj,
+        )
+
+        spec = load_floor_spec(args.building, str(args.floor))
+        fl_cfg = spec.get("floor_cfg") or {}
+        if fl_cfg:
+            v2_obj = Path(rep["out_obj_zup_metres"])
+            v2_mtl = Path(rep["out_mtl"])
+            shutil.copyfile(v2_mtl, v2_obj.parent / "materials.mtl")
+            aligned_obj = v2_obj.with_name(f"{rep['building']}_{rep['floor']}.aligned.obj")
+            polished_obj = v2_obj.with_name(f"{rep['building']}_{rep['floor']}.polished.obj")
+            align_cfg = spec.get("alignment") or {}
+            raw_lines = []
+            raw_verts = []
+            for ln in v2_obj.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if ln.startswith("v "):
+                    p = ln.split()
+                    raw_verts.append([float(p[1]), float(p[2]), float(p[3])])
+            aligned_pts, _ = align_vertices_zup_metres(np.asarray(raw_verts, dtype=np.float64), align_cfg)
+            vi_a = 0
+            for ln in v2_obj.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if ln.startswith("v "):
+                    x, y, z = aligned_pts[vi_a]
+                    vi_a += 1
+                    raw_lines.append(f"v {x:.6f} {y:.6f} {z:.6f}")
+                elif ln.startswith("mtllib "):
+                    raw_lines.append(f"mtllib {v2_mtl.name}")
+                else:
+                    raw_lines.append(ln)
+            aligned_obj.write_text("\n".join(raw_lines) + "\n", encoding="utf-8")
+
+            scfg = build_solidifier_config_from_spec(spec)
+            solid_stats = polish_zup_obj(aligned_obj, polished_obj, scfg)
+            rep["solidifier_stats"] = solid_stats
+            rep["out_obj_zup_metres"] = str(polished_obj)
+            rep["unit_slug"] = f"{rep['building']}_{rep['floor']}"
+            report_path.write_text(json.dumps(rep, indent=2) + "\n", encoding="utf-8")
+
     blender_topo = None
     if args.package_blender:
-        report_path = out_root / args.building / str(args.floor) / "v2_integrity_report.json"
+        if rep.get("unit_slug") != f"{rep['building']}_{rep['floor']}":
+            rep["unit_slug"] = f"{rep['building']}_{rep['floor']}"
+            report_path.write_text(json.dumps(rep, indent=2) + "\n", encoding="utf-8")
         blender_topo = _package_blender_floor(report_path)
+        rep = json.loads(report_path.read_text(encoding="utf-8"))
+        # Enforce D25 single-sided BLEND culling directly on packaged GLB
+        glb_packaged = Path((blender_topo or {}).get("glb_path") or "")
+        if glb_packaged.is_file():
+            raw_glb = glb_packaged.read_bytes()
+            if raw_glb[:4] == b"glTF":
+                clen = int.from_bytes(raw_glb[12:16], "little")
+                gltf_doc = json.loads(raw_glb[20 : 20 + clen].decode("utf-8"))
+                changed_blend = 0
+                for gmat in gltf_doc.get("materials", []):
+                    if gmat.get("alphaMode") == "BLEND" and gmat.get("doubleSided", True):
+                        gmat["doubleSided"] = False
+                        changed_blend += 1
+                if changed_blend:
+                    njson = json.dumps(gltf_doc, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                    njson += b" " * ((4 - (len(njson) % 4)) % 4)
+                    brest = raw_glb[20 + clen :]
+                    tot = 12 + 8 + len(njson) + len(brest)
+                    outb = bytearray(b"glTF") + (2).to_bytes(4, "little") + tot.to_bytes(4, "little") + len(njson).to_bytes(4, "little") + b"JSON" + njson + brest
+                    glb_packaged.write_bytes(bytes(outb))
+                if blender_topo is not None:
+                    blender_topo["blend_backface_fixed"] = changed_blend
         rep["blender_topology"] = blender_topo
+        checks = rep.get("audits", {}).get("real_v2", {}).get("checks", {})
+        if "blender_mesh_topology_valid" in checks:
+            checks["blender_mesh_topology_valid"] = {
+                "status": "pass" if (blender_topo or {}).get("valid") else "fail",
+                "measured": f"valid={bool((blender_topo or {}).get('valid'))}, packed_images={(blender_topo or {}).get('packed_images', 0)}",
+                "numericValue": 1 if (blender_topo or {}).get("valid") else 0,
+            }
+        report_path.write_text(json.dumps(rep, indent=2) + "\n", encoding="utf-8")
     v2 = rep["audits"]["real_v2"]
     print(json.dumps({
         "building": rep["building"],

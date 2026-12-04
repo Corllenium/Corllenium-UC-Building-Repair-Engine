@@ -98,18 +98,37 @@ def detect_internal_voxel_stack_plates(
         return mask
     cb = EmbreeCaster(mesh.positions - center, mesh.face_v[ok])
     tri_c = pts[cand] - center
-    p4 = np.einsum("sb,fbk->fsk", BARY, tri_c).reshape(-1, 3)
-    up_dirs = np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float64), (len(p4), 1))
-    dn_dirs = np.tile(np.array([0.0, 0.0, -1.0], dtype=np.float64), (len(p4), 1))
-    _, tu = cb.first_hit(p4 + np.array([0.0, 0.0, 0.5]), up_dirs)
-    _, td = cb.first_hit(p4 + np.array([0.0, 0.0, -0.5]), dn_dirs)
-    tu_med = np.median(tu.reshape(len(cand), len(BARY)), axis=1)
-    td_med = np.median(td.reshape(len(cand), len(BARY)), axis=1)
+    # Probe both interior barycentric points AND near-vertex tips (0.90/0.05/0.05) so large stepped
+    # auditorium/stair floor triangles whose back lies under an upper tier while a corner sticks out
+    # into the open room are NEVER misclassified as trapped internal voxel-stack plates.
+    corner_bary = np.array(
+        [
+            [0.90, 0.05, 0.05],
+            [0.05, 0.90, 0.05],
+            [0.05, 0.05, 0.90],
+        ],
+        dtype=np.float64,
+    )
+    all_bary = np.vstack([BARY, corner_bary])
+    n_pts = len(all_bary)
+    p_all = np.einsum("sb,fbk->fsk", all_bary, tri_c).reshape(-1, 3)
+    up_dirs = np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float64), (len(p_all), 1))
+    dn_dirs = np.tile(np.array([0.0, 0.0, -1.0], dtype=np.float64), (len(p_all), 1))
+    ih_u, tu = cb.first_hit(p_all + np.array([0.0, 0.0, 0.5]), up_dirs)
+    ih_d, td = cb.first_hit(p_all + np.array([0.0, 0.0, -0.5]), dn_dirs)
+    tu_2d = np.where(ih_u.reshape(len(cand), n_pts) >= 0, tu.reshape(len(cand), n_pts), 1e9)
+    td_2d = np.where(ih_d.reshape(len(cand), n_pts) >= 0, td.reshape(len(cand), n_pts), 1e9)
+    n_core = len(BARY)
+    tu_med = np.median(tu_2d[:, :n_core], axis=1)
+    td_med = np.median(td_2d[:, :n_core], axis=1)
+    # Any corner sticking out with >max_gap_in overhead clearance (or open sky) means it is visibly exposed!
+    tu_corners_max = tu_2d[:, n_core:].max(axis=1)
     hit = (
         (tu_med >= min_gap_in)
         & (tu_med <= max_gap_in)
         & (td_med >= min_gap_in)
         & (td_med <= max_gap_in)
+        & (tu_corners_max <= max_gap_in)
     )
     mask[cand[hit]] = True
     return mask
@@ -508,6 +527,8 @@ def _triangulate_clipped_face(
     min_part_area: float = 2.0,
 ) -> tuple[list[np.ndarray], list[np.ndarray], list[list[int]], list[list[int]], list[int], int, int]:
     """Triangulate a 2D clipped polygon `rem_geom` inside triangle `pts_f` with exact barycentric 3D/UV interpolation."""
+    start_v_idx = next_v_idx
+    start_vt_idx = next_vt_idx
     new_pos: list[np.ndarray] = []
     new_uv: list[np.ndarray] = []
     new_fv: list[list[int]] = []
@@ -603,6 +624,8 @@ def _triangulate_clipped_face(
         new_fvt.append(tri_vt)
         new_fmat.append(f_mat)
 
+    if not new_fv:
+        return [], [], [], [], [], start_v_idx, start_vt_idx
     return new_pos, new_uv, new_fv, new_fvt, new_fmat, next_v_idx, next_vt_idx
 
 

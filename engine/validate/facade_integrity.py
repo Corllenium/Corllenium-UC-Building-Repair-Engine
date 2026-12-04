@@ -20,6 +20,7 @@ hardcoded building coordinates. Returns a JSON-serializable report with exact `[
 """
 from __future__ import annotations
 
+import gc
 from datetime import datetime, timezone
 from typing import Callable
 import numpy as np
@@ -209,16 +210,22 @@ def count_walkable_floor_cracks(mesh: MeshData) -> tuple[int, list[dict]]:
                     continue
                 if not hp.buffer(-0.22, join_style=2).is_empty:
                     continue
-                hx0, hy0, hx1, hy1 = hp.bounds
+                # Exclude disjoint floor islands already covering interior ring cutouts
+                hp_void = hp.difference(floor_u)
+                if not hp_void.is_valid:
+                    hp_void = hp_void.buffer(0)
+                if hp_void.is_empty or float(hp_void.area) <= 0.0002:
+                    continue
+                hx0, hy0, hx1, hy1 = hp_void.bounds
                 near_other = [
                     oq for (ox0, oy0, ox1, oy1), oq in other_items
                     if ox1 >= hx0 and ox0 <= hx1 and oy1 >= hy0 and oy0 <= hy1
                 ]
-                uncovered = hp.difference(unary_union(near_other)) if near_other else hp
+                uncovered = hp_void.difference(unary_union(near_other)) if near_other else hp_void
                 if not uncovered.is_valid:
                     uncovered = uncovered.buffer(0)
                 for part in _expand_poly_parts(uncovered):
-                    if 0.0002 < float(part.area) < 0.50 and part.buffer(-0.22, join_style=2).is_empty:
+                    if 0.0002 < float(part.area) < 0.50 and part.buffer(-0.22, join_style=2).is_empty and not part.buffer(-0.0005, join_style=2).is_empty:
                         cracks.append((cl_z_m, float(part.area), part))
 
     spots: list[dict] = []
@@ -260,12 +267,17 @@ def verify_facade_and_mesh_integrity(
     fn_b = face_normals(before_mesh.positions, before_mesh.face_v, np.ones(before_mesh.n_faces, dtype=bool))
     ok_b = (~np.isnan(fn_b).any(axis=1)) & (np.linalg.norm(fn_b, axis=1) > 0.5)
     areas_b = 0.5 * np.linalg.norm(np.cross(pts_b[:, 1] - pts_b[:, 0], pts_b[:, 2] - pts_b[:, 0]), axis=1)
+    e0_b = np.linalg.norm(pts_b[:, 1] - pts_b[:, 0], axis=1)
+    e1_b = np.linalg.norm(pts_b[:, 2] - pts_b[:, 1], axis=1)
+    e2_b = np.linalg.norm(pts_b[:, 0] - pts_b[:, 2], axis=1)
+    max_e_b = np.maximum(np.maximum(e0_b, e1_b), e2_b)
+    min_alt_b = np.where(max_e_b > 1e-9, (2.0 * areas_b) / np.maximum(max_e_b, 1e-9), 0.0)
 
     excl = np.zeros(before_mesh.n_faces, dtype=bool)
     if rebuild_exclusion_mask_fn is not None:
         excl = np.asarray(rebuild_exclusion_mask_fn(before_mesh), dtype=bool)
 
-    valid_b = ok_b & (areas_b >= 0.05) & (~excl)
+    valid_b = ok_b & (areas_b >= 0.05) & (min_alt_b >= 0.02) & (~excl)
 
     # Exterior exposure on BEFORE & AFTER (128 dirs)
     front_b, back_b = compute_side_exposure(before_mesh.positions - center, before_mesh.face_v, ok_b, n_dirs=n_ext_dirs)
@@ -300,6 +312,10 @@ def verify_facade_and_mesh_integrity(
             valid = hit_f[hit_f >= 0]
             if len(valid):
                 np.add.at(room_hits_b, valid, 1)
+        del cb_r, probes_all
+        orig = d_rep = None  # noqa: F841
+    del caster_v, m_r, probes_eye
+    gc.collect()
     interior_b_mask = valid_b & (room_hits_b > 0) & (~outer_b_mask)
 
     after_caster = EmbreeCaster(after_mesh.positions - center, after_mesh.face_v)
@@ -312,9 +328,13 @@ def verify_facade_and_mesh_integrity(
 
     # --- CHECK 2: Zero Newly Torn Outer Facade Cracklines (D03/D04/D14) ---
     topo_b = analyse_topology(before_mesh, frozenset())
-    topo_a = analyse_topology(after_mesh, frozenset())
     mids_b, lens_b, _ = _edge_midpoints_and_lengths(before_mesh, topo_b, outer_b_mask)
+    del topo_b
+    gc.collect()
+    topo_a = analyse_topology(after_mesh, frozenset())
     mids_a, lens_a, _ = _edge_midpoints_and_lengths(after_mesh, topo_a, outer_a_mask)
+    del topo_a
+    gc.collect()
 
     # Count newly torn exterior open edges (> 1.0 in long) whose midpoint is NOT backed by a BEFORE open edge
     # AND whose midpoint is NOT resting on a solid AFTER surface (i.e. real crack gap, not a benign T-seam on a solid wall!)
