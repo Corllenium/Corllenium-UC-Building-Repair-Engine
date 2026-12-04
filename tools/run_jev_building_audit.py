@@ -39,6 +39,8 @@ except ModuleNotFoundError:
 from engine.decide.jev import JevDecider  # noqa: E402
 from engine.fixes.floor_rebuild import detect_floating_detached_faces  # noqa: E402
 from engine.fixes.structural_solidifier import (  # noqa: E402
+    _extract_back_to_back_wall_cores,
+    _extract_outward_closed_polygons,
     _is_untex_teal_kd,
     is_stray_untextured_teal_face,
     load_building_profile,
@@ -547,6 +549,19 @@ def audit_studio_glb_solidity(
                             if hp.is_valid and 0.02 <= hp.area <= 4.0 and hp.buffer(-1.2).is_empty:
                                 deep_closed.append(hp.buffer(0.04, cap_style=3, join_style=2, mitre_limit=1.2))
                     sup_parts = [deep_stroke.buffer(0.32, cap_style=3, join_style=2, mitre_limit=1.2), deep_morph] + deep_closed
+                    z_deep_aud = floor_y + ceiling_h - 0.55
+                    tb_deep_aud = _extract_back_to_back_wall_cores(
+                        tm_sup,
+                        z_deep_aud,
+                        max_thick=2.20,
+                        min_thick=0.88,
+                        reject_intervening_above=0.88,
+                    )
+                    out_deep_aud = _extract_outward_closed_polygons(tm_z, z_deep_aud)
+                    if tb_deep_aud is not None and not tb_deep_aud.is_empty and out_deep_aud is not None and not out_deep_aud.is_empty:
+                        strict_thick_sup = tb_deep_aud.intersection(out_deep_aud).buffer(0)
+                        if not strict_thick_sup.is_empty:
+                            sup_parts.append(strict_thick_sup)
                     sup_u = unary_union(sup_parts).buffer(0)
                     if sloped_stair_u is not None and not sloped_stair_u.is_empty:
                         sup_u = unary_union([sup_u, sloped_stair_u.buffer(0.35)]).buffer(0)

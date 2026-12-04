@@ -583,6 +583,8 @@ def _extract_back_to_back_wall_cores(
     z_slice: float,
     *,
     max_thick: float = 0.88,
+    min_thick: float = 0.06,
+    reject_intervening_above: float | None = None,
 ) -> Any:
     """Pair opposing vertical wall skins facing away from each other (back-to-back) into solid 2D cores."""
     if tmesh is None or len(tmesh.faces) == 0:
@@ -591,6 +593,7 @@ def _extract_back_to_back_wall_cores(
     if len(segs) == 0:
         return Polygon()
     items: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, float]] = []
+    all_ls: list[LineString] = []
     fn_arr = tmesh.face_normals
     for s, fi in zip(segs, fidx):
         fn = fn_arr[int(fi)]
@@ -610,6 +613,9 @@ def _extract_back_to_back_wall_cores(
         t2 = diff / seg_len
         mid = 0.5 * (p0 + p1)
         items.append((p0, p1, mid, n2, t2, seg_len))
+        if reject_intervening_above is not None:
+            all_ls.append(LineString([(float(p0[0]), float(p0[1])), (float(p1[0]), float(p1[1]))]))
+    wall_lines = unary_union(all_ls) if (reject_intervening_above is not None and all_ls) else None
 
     quads: list[Polygon] = []
     n_it = len(items)
@@ -652,13 +658,20 @@ def _extract_back_to_back_wall_cores(
             if not hits:
                 continue
             gmin = min(hits)
+            if gmin < min_thick:
+                continue
             c0 = a * t1 + d1 * n1
             c1 = b * t1 + d1 * n1
             c2 = b * t1 + (d1 - gmin) * n1
             c3 = a * t1 + (d1 - gmin) * n1
             poly = Polygon([(float(c0[0]), float(c0[1])), (float(c1[0]), float(c1[1])), (float(c2[0]), float(c2[1])), (float(c3[0]), float(c3[1]))])
-            if poly.is_valid and poly.area > 1e-4:
-                quads.append(poly)
+            if not (poly.is_valid and poly.area > 1e-4):
+                continue
+            if reject_intervening_above is not None and wall_lines is not None and gmin > reject_intervening_above:
+                inner = poly.buffer(-0.08)
+                if not inner.is_empty and inner.intersects(wall_lines):
+                    continue
+            quads.append(poly)
     return unary_union(quads).buffer(0) if quads else Polygon()
 
 
@@ -1522,6 +1535,7 @@ def polish_zup_obj(
 
         raw_cap = None
         tmesh = None
+        thick_b2b_cores: Any = Polygon()
         if wall_faces:
             tmesh = trimesh.Trimesh(vertices=v_np_c, faces=np.array(wall_faces, dtype=np.int64), process=False)
             all_lines: list[Any] = []
@@ -1550,12 +1564,56 @@ def polish_zup_obj(
                     stair_buf = stair_void_poly.buffer(0.35, cap_style=3, join_style=2) if not stair_void_poly.is_empty else None
                 if stair_tread_exact is not None and not stair_tread_exact.is_empty:
                     stair_tread_exact = _safe_diff(stair_tread_exact, b2b_cores)
+            if cfg.uniform_white_top_caps and (cap_z_val - floor_z) >= 1.5:
+                tb_top = _extract_back_to_back_wall_cores(
+                    tmesh,
+                    cap_z_val - 0.08,
+                    max_thick=2.20,
+                    min_thick=0.88,
+                    reject_intervening_above=0.88,
+                )
+                tb_deep = _extract_back_to_back_wall_cores(
+                    tmesh,
+                    cap_z_val - 0.55,
+                    max_thick=2.20,
+                    min_thick=0.88,
+                    reject_intervening_above=0.88,
+                )
+                tm_all_out = trimesh.Trimesh(
+                    vertices=v_np_c,
+                    faces=np.array([[t[0][0], t[1][0], t[2][0]] for _, _, t in kept_tris], dtype=np.int64),
+                    process=False,
+                )
+                out_top = _extract_outward_closed_polygons(tm_all_out, cap_z_val - 0.08)
+                out_deep = _extract_outward_closed_polygons(tm_all_out, cap_z_val - 0.55)
+                if (
+                    tb_top is not None and not tb_top.is_empty
+                    and tb_deep is not None and not tb_deep.is_empty
+                    and out_top is not None and not out_top.is_empty
+                    and out_deep is not None and not out_deep.is_empty
+                ):
+                    thick_b2b_cores = (
+                        tb_top.intersection(tb_deep)
+                        .intersection(out_top)
+                        .intersection(out_deep)
+                        .buffer(0)
+                    )
+                    if not thick_b2b_cores.is_empty:
+                        if stair_void_poly is not None and not stair_void_poly.is_empty:
+                            thick_b2b_cores = _safe_diff(thick_b2b_cores, stair_void_poly)
+                        if stair_tread_exact is not None and not stair_tread_exact.is_empty:
+                            thick_b2b_cores = _safe_diff(thick_b2b_cores, stair_tread_exact)
+            combined_b2b = (
+                unary_union([g for g in (b2b_cores, thick_b2b_cores) if g is not None and not g.is_empty]).buffer(0)
+                if (thick_b2b_cores is not None and not thick_b2b_cores.is_empty)
+                else b2b_cores
+            )
             raw_cap = _morph_cap_poly(
                 all_lines,
                 mid_slices=mid_slices if mid_slices else None,
                 stair_void_poly=stair_void_poly,
                 walkable_floor_poly=walkable_floor_poly,
-                b2b_cores=b2b_cores,
+                b2b_cores=combined_b2b,
             )
             top_segs = [
                 LineString([(float(seg[0][0]), float(seg[0][1])), (float(seg[1][0]), float(seg[1][1]))])
@@ -2081,6 +2139,7 @@ def polish_zup_obj(
                                     for g in (
                                         absorbed_cap_u,
                                         deep_b2b,
+                                        thick_b2b_cores,
                                         deep_stroke.buffer(0.32, cap_style=3, join_style=2, mitre_limit=1.2),
                                         deep_morph,
                                     )
@@ -2103,7 +2162,7 @@ def polish_zup_obj(
                         if mid_terrace_u is not None and not mid_terrace_u.is_empty:
                             # Protect enclosed wall/column cores + raw top caps even when raised terrace floors run underneath them
                             wall_core_protect: list[Any] = [
-                                g for g in (absorbed_cap_u, deep_b2b, b2b_cores) if g is not None and not g.is_empty
+                                g for g in (absorbed_cap_u, deep_b2b, thick_b2b_cores, b2b_cores) if g is not None and not g.is_empty
                             ] + list(deep_closed)
                             if stroke_u is not None and not stroke_u.is_empty:
                                 st_enc = stroke_u.buffer(0.03, cap_style=3, join_style=2)
@@ -2243,6 +2302,8 @@ def polish_zup_obj(
                             deep_stroke_a.buffer(0.32, cap_style=3, join_style=2, mitre_limit=1.2),
                             deep_morph_a,
                         ] + deep_closed_a + list(lintel_soffit_polys)
+                        if thick_b2b_cores is not None and not thick_b2b_cores.is_empty:
+                            aud_parts.append(thick_b2b_cores)
                         if not absorbed_cap_u.is_empty:
                             aud_parts.append(absorbed_cap_u)
                         if sloped_st_aud:
