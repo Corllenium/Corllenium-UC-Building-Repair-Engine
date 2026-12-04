@@ -2313,8 +2313,6 @@ def polish_zup_obj(
                         ] + deep_closed_a + list(lintel_soffit_polys)
                         if thick_b2b_cores is not None and not thick_b2b_cores.is_empty:
                             aud_parts.append(thick_b2b_cores)
-                        if not absorbed_cap_u.is_empty:
-                            aud_parts.append(absorbed_cap_u)
                         if sloped_st_aud:
                             aud_parts.append(unary_union(sloped_st_aud).buffer(0.35))
                         audit_sup_u = unary_union([p for p in aud_parts if p is not None and not p.is_empty]).buffer(0)
@@ -2357,6 +2355,25 @@ def polish_zup_obj(
                                     )
                                     z_bel_a = float(locs_a[:, 2].max()) if len(locs_a) > 0 else -999.0
                                     if z_bel_a < (cap_z_val - 1.08):
+                                        from_absorbed = (
+                                            not absorbed_cap_u.is_empty
+                                            and (cp_a.intersection(absorbed_cap_u).area / max(cp_a.area, 1e-9)) >= 0.50
+                                        )
+                                        if from_absorbed:
+                                            over_air = z_bel_a < (floor_z - 1.5)
+                                            over_floor = (
+                                                abs(z_bel_a - floor_z) <= 0.35
+                                                or (
+                                                    walkable_floor_poly is not None
+                                                    and not walkable_floor_poly.is_empty
+                                                    and (
+                                                        walkable_floor_poly.covers(cpt_a)
+                                                        or (cp_a.intersection(walkable_floor_poly).area / max(cp_a.area, 1e-9)) >= 0.25
+                                                    )
+                                                )
+                                            )
+                                            if not (over_air or over_floor):
+                                                continue
                                         if h_segs_a and cp_a.buffer(-0.65).is_empty:
                                             rem_cap_a = _safe_diff(raw_cap, cp_a.buffer(0.005))
                                             comb_t = unary_union(([rem_cap_a] if rem_cap_a and not rem_cap_a.is_empty else []) + list(kept_top_cap_polys) + h_segs_a).buffer(0)

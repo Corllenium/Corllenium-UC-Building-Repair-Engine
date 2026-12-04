@@ -3466,5 +3466,92 @@ def test_strip_roof_z_removes_upward_quartz_block_bottom_ceiling_slivers(tmp_pat
     assert kept_top_treads == 2
 
 
+def test_absorbed_floating_cap_over_balcony_and_air_pruned_without_plinth_shadow(tmp_path: Path) -> None:
+    """Pre-existing white overhangs over balconies/air must be pruned by cant_drop without leaving plinth shadows."""
+    from PIL import Image
+    from shapely.geometry import Point, Polygon
+    from shapely.ops import unary_union
+    from engine.fixes.structural_solidifier import SolidifierConfig, polish_zup_obj
+
+    mtl = tmp_path / "materials.mtl"
+    for name in ("concrete_white_-146", "quartz_block_top_-86"):
+        Image.new("RGB", (4, 4), (210, 210, 210)).save(tmp_path / f"{name}.png")
+    mtl.write_text(
+        "\n".join(f"newmtl {n}\nKa 1 1 1\nKd 1 1 1\nmap_Kd {n}.png\n" for n in ("concrete_white_-146", "quartz_block_top_-86")),
+        encoding="utf-8",
+    )
+    lines = ["mtllib materials.mtl"]
+    v_i = 1
+    fz = 49.2
+    cap_z = 53.2
+
+    def emit_quad(mtl_name: str, p0, p1, p2, p3):
+        nonlocal v_i
+        lines.append(f"usemtl {mtl_name}")
+        for p in (p0, p1, p2, p3):
+            lines.append(f"v {p[0]} {p[1]} {p[2]}")
+        lines.append(f"f {v_i} {v_i + 1} {v_i + 2}")
+        lines.append(f"f {v_i} {v_i + 2} {v_i + 3}")
+        v_i += 4
+
+    # Solid perimeter wall [0..8] x [0..0.4]
+    for p0, p1, p2, p3 in [
+        ((0.0, 0.0, fz), (8.0, 0.0, fz), (8.0, 0.0, cap_z), (0.0, 0.0, cap_z)),
+        ((8.0, 0.0, fz), (8.0, 0.4, fz), (8.0, 0.4, cap_z), (8.0, 0.0, cap_z)),
+        ((8.0, 0.4, fz), (0.0, 0.4, fz), (0.0, 0.4, cap_z), (8.0, 0.4, cap_z)),
+        ((0.0, 0.4, fz), (0.0, 0.0, fz), (0.0, 0.0, cap_z), (0.0, 0.4, cap_z)),
+    ]:
+        emit_quad("concrete_white_-146", p0, p1, p2, p3)
+    # Balcony floor [0..8] x [0.4..3.5] at floor_z + subfloor slab underneath so seal_floor_plinths triggers if cap survives
+    emit_quad("quartz_block_top_-86", (0.0, 0.4, fz), (8.0, 0.4, fz), (8.0, 3.5, fz), (0.0, 3.5, fz))
+    emit_quad("concrete_white_-146", (0.0, 4.5, fz - 1.0), (8.0, 4.5, fz - 1.0), (8.0, 0.0, fz - 1.0), (0.0, 0.0, fz - 1.0))
+    # Pre-existing white floating overhangs: one over balcony [1..5]x[0.4..2.0], one over empty exterior air [1..5]x[4.8..6.2]
+    emit_quad("concrete_white_-146", (1.0, 0.4, cap_z), (5.0, 0.4, cap_z), (5.0, 2.0, cap_z), (1.0, 2.0, cap_z))
+    emit_quad("concrete_white_-146", (1.0, 4.8, cap_z), (5.0, 4.8, cap_z), (5.0, 6.2, cap_z), (1.0, 6.2, cap_z))
+
+    src = tmp_path / "abs_over_in.obj"
+    dst = tmp_path / "abs_over_out.obj"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    polish_zup_obj(
+        src,
+        dst,
+        SolidifierConfig(
+            floor_z=fz,
+            cap_walls_z=cap_z,
+            uniform_white_top_caps=True,
+            seal_floor_plinths=True,
+            strip_stray_untex_teal=False,
+            fix_streaked_uvs=False,
+            purge_degenerate=False,
+            fix_coplanar=False,
+        ),
+    )
+    verts: list[tuple[float, float, float]] = []
+    cap_polys: list[Polygon] = []
+    plinth_polys: list[Polygon] = []
+    cur_grp = ""
+    for ln in dst.read_text(encoding="utf-8").splitlines():
+        if ln.startswith("v "):
+            p = ln.split()
+            verts.append((float(p[1]), float(p[2]), float(p[3])))
+        elif ln.startswith("g "):
+            cur_grp = ln.strip()
+        elif ln.startswith("f "):
+            idx = [int(t.split("/")[0]) - 1 for t in ln.split()[1:4]]
+            pg = Polygon([(verts[i][0], verts[i][1]) for i in idx])
+            if pg.is_valid and pg.area > 1e-6:
+                if cur_grp == "g wall_top_caps":
+                    cap_polys.append(pg)
+                elif cur_grp == "g column_floor_plinths":
+                    plinth_polys.append(pg)
+    cap_u = unary_union(cap_polys).buffer(0)
+    plinth_u = unary_union(plinth_polys).buffer(0) if plinth_polys else Polygon()
+    assert cap_u.covers(Point(4.0, 0.2))
+    assert not cap_u.covers(Point(3.0, 1.3))
+    assert not cap_u.covers(Point(3.0, 5.5))
+    assert not plinth_u.covers(Point(3.0, 1.3))
+
+
+
 
 
