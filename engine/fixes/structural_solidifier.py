@@ -1372,6 +1372,14 @@ def polish_zup_obj(
                     or (nz <= -0.94 and tri_dz <= 0.025 and mz >= z_cut - 0.15)
                 )
             )
+            m_nm_r = _mtl_name(umtl)
+            tp_r = tex_by_mtl.get(m_nm_r)
+            hay_r = f"{m_nm_r.lower()} {tp_r.name.lower() if tp_r is not None else ''}"
+            is_ceiling_bottom_at_roof = (
+                "quartz_block_bottom" in hay_r
+                and nz > 0.7
+                and mz >= z_cut - 0.04
+            )
             is_wide_slab = area > 2.5 and min(span_x, span_y) > 0.95
             strip_wide = is_wide_slab
             if is_wide_slab and nz > 0.7 and (z_cut - 0.02) <= mz < (z_cut + 0.02) and pre_room_guard is not None:
@@ -1385,6 +1393,7 @@ def polish_zup_obj(
             if (not is_sloped_green_canopy) and (
                 min_z >= z_cut + 1e-4
                 or is_roof_soffit
+                or is_ceiling_bottom_at_roof
                 or (nz > 0.7 and mz >= z_cut - 0.02 and (mz >= z_cut + 0.02 or strip_wide))
             ):
                 stats["stripped_roof"] += 1

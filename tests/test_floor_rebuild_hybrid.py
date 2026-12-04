@@ -3392,4 +3392,79 @@ def test_thick_hollow_pier_capped_without_bridging_corridor(tmp_path: Path) -> N
     assert not cap_u.covers(Point(3.0, 3.0))
 
 
+def test_strip_roof_z_removes_upward_quartz_block_bottom_ceiling_slivers(tmp_path: Path) -> None:
+    """Stretched upward quartz_block_bottom ceiling slivers at strip_roof_z must be stripped while stair treads below are kept."""
+    from PIL import Image
+    from engine.fixes.structural_solidifier import SolidifierConfig, polish_zup_obj
+
+    mtl = tmp_path / "materials.mtl"
+    names = ("concrete_white_-146", "quartz_block_top_-86", "quartz_block_bottom_-37")
+    for name in names:
+        Image.new("RGB", (4, 4), (210, 210, 210)).save(tmp_path / f"{name}.png")
+    mtl.write_text(
+        "\n".join(f"newmtl {n}\nKa 1 1 1\nKd 1 1 1\nmap_Kd {n}.png\n" for n in names),
+        encoding="utf-8",
+    )
+    lines = ["mtllib materials.mtl"]
+    v_i = 1
+    fz = 49.2
+    cap_z = 53.2
+
+    def emit_tri(mtl_name: str, p0, p1, p2):
+        nonlocal v_i
+        lines.append(f"usemtl {mtl_name}")
+        for p in (p0, p1, p2):
+            lines.append(f"v {p[0]} {p[1]} {p[2]}")
+        lines.append(f"f {v_i} {v_i + 1} {v_i + 2}")
+        v_i += 3
+
+    # Floor + stair tread below strip_roof_z
+    emit_tri("quartz_block_top_-86", (0.0, 0.0, fz), (6.0, 0.0, fz), (6.0, 6.0, fz))
+    emit_tri("quartz_block_top_-86", (0.0, 0.0, fz), (6.0, 6.0, fz), (0.0, 6.0, fz))
+    emit_tri("quartz_block_top_-86", (1.0, 1.0, 51.2), (3.0, 1.0, 51.2), (3.0, 2.0, 51.2))
+    emit_tri("quartz_block_top_-86", (1.0, 1.0, 51.2), (3.0, 2.0, 51.2), (1.0, 2.0, 51.2))
+    # Stretched upward quartz_block_bottom ceiling slivers at cap_z (area <= 2.5 m2)
+    emit_tri("quartz_block_bottom_-37", (0.0, 0.0, cap_z), (10.0, 0.0, cap_z), (10.0, 0.4, cap_z))
+    emit_tri("quartz_block_bottom_-37", (0.0, 0.0, cap_z), (10.0, 0.4, cap_z), (0.0, 0.4, cap_z))
+
+    src = tmp_path / "roof_sliver_in.obj"
+    dst = tmp_path / "roof_sliver_out.obj"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    stats = polish_zup_obj(
+        src,
+        dst,
+        SolidifierConfig(
+            floor_z=fz,
+            strip_roof_z=cap_z,
+            cap_walls_z=cap_z,
+            strip_stray_untex_teal=False,
+            fix_streaked_uvs=False,
+            purge_degenerate=False,
+            fix_coplanar=False,
+        ),
+    )
+    assert stats["stripped_roof"] >= 2
+    out_txt = dst.read_text(encoding="utf-8")
+    cur_m = ""
+    kept_bottom_at_cap = 0
+    kept_top_treads = 0
+    verts: list[tuple[float, float, float]] = []
+    for ln in out_txt.splitlines():
+        if ln.startswith("v "):
+            p = ln.split()
+            verts.append((float(p[1]), float(p[2]), float(p[3])))
+        elif ln.startswith("usemtl "):
+            cur_m = ln.split()[1]
+        elif ln.startswith("f "):
+            idx = [int(t.split("/")[0]) - 1 for t in ln.split()[1:4]]
+            zm = sum(verts[i][2] for i in idx) / 3.0
+            if "quartz_block_bottom" in cur_m and abs(zm - cap_z) <= 0.1:
+                kept_bottom_at_cap += 1
+            if "quartz_block_top" in cur_m and abs(zm - 51.2) <= 0.1:
+                kept_top_treads += 1
+    assert kept_bottom_at_cap == 0
+    assert kept_top_treads == 2
+
+
+
 
