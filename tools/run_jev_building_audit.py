@@ -16,7 +16,7 @@ import sys
 from typing import Any
 
 import numpy as np
-from shapely.geometry import Polygon
+from shapely.geometry import Point as _AuditPoint, Polygon
 from shapely.ops import polygonize, unary_union
 import trimesh
 
@@ -176,7 +176,7 @@ def audit_studio_glb_solidity(
                 poly_s = _tri_poly_xz(v, f[fi])
                 if poly_s is not None:
                     struct_wall_top_polys.append(poly_s)
-        for fi in np.flatnonzero((ny < -0.70) & (ymean >= ceiling_h - 1.05) & (ymean <= ceiling_h - 0.05)):
+        for fi in np.flatnonzero((ny < -0.70) & (ymean >= ceiling_h - 1.35) & (ymean <= ceiling_h - 0.05)):
             poly_sf = _tri_poly_xz(v, f[fi])
             if poly_sf is not None:
                 ceiling_soffit_polys.append(poly_sf)
@@ -241,8 +241,6 @@ def audit_studio_glb_solidity(
     sloped_stair_u = unary_union(sloped_stair_polys).buffer(0) if sloped_stair_polys else None
     filtered_mid_polys: list[Polygon] = []
     if mid_solid_polys:
-        from shapely.geometry import Point as _AuditPoint
-
         mid_u = unary_union(mid_solid_polys).buffer(0)
         mid_parts = [mid_u] if mid_u.geom_type == "Polygon" else [gm for gm in getattr(mid_u, "geoms", []) if gm.geom_type == "Polygon"]
         for gp in mid_parts:
@@ -277,7 +275,19 @@ def audit_studio_glb_solidity(
                     else [gm for gm in getattr(trench_eroded, "geoms", []) if gm.geom_type == "Polygon"]
                 )
                 wall_trench_unsealed_m2 = float(
-                    sum(gp.area for gp in t_parts if gp.area >= 2.0 or gp.intersects(fl_edge))
+                    sum(
+                        gp.area
+                        for gp in t_parts
+                        if (gp.area >= 2.0 or gp.intersects(fl_edge))
+                        and len(
+                            {
+                                sy
+                                for sx, sy_coord, sy in step_pts_y
+                                if gp.buffer(0.65).covers(_AuditPoint(sx, sy_coord))
+                            }
+                        )
+                        < 4
+                    )
                 )
 
     stair_stringer_gap_m2 = 0.0
@@ -307,26 +317,33 @@ def audit_studio_glb_solidity(
                 tm_wall_z = trimesh.util.concatenate(wall_hole_meshes)
                 fn_z_arr = tm_wall_z.face_normals
                 mid_enclosed_u = Polygon()
-                if ceiling_h >= 2.0:
-                    ls_mid_h, f_mid_h = trimesh.intersections.mesh_plane(
-                        tm_wall_z, [0, 0, 1], [0, 0, floor_y + 1.3], return_faces=True
-                    )
-                    mid_segs = [
-                        _AuditLine([(float(s[0][0]), float(s[0][1])), (float(s[1][0]), float(s[1][1]))]).buffer(0.05, cap_style=3, join_style=2, mitre_limit=1.2)
-                        for s, fi_m in zip(ls_mid_h, f_mid_h)
-                        if abs(float(fn_z_arr[int(fi_m), 2])) <= 0.25
-                        and (s[0][0] - s[1][0]) ** 2 + (s[0][1] - s[1][1]) ** 2 > 1e-6
-                    ]
-                    if mid_segs:
-                        mid_seal = unary_union(mid_segs).buffer(0)
-                        mid_rings: list[Polygon] = []
-                        for gm_m in ([mid_seal] if mid_seal.geom_type == "Polygon" else [g for g in getattr(mid_seal, "geoms", []) if g.geom_type == "Polygon"]):
-                            for ring_m in gm_m.interiors:
-                                mp = Polygon(ring_m)
-                                if mp.is_valid and 0.02 <= mp.area <= 4.0 and mp.buffer(-1.2).is_empty:
-                                    mid_rings.append(mp)
-                        if mid_rings:
-                            mid_enclosed_u = unary_union(mid_rings).buffer(0.05)
+                if ceiling_h >= 1.5:
+                    slice_zs_aud: list[float] = []
+                    if ceiling_h >= 2.0:
+                        slice_zs_aud.append(floor_y + 1.3)
+                    z_upper_aud = floor_y + ceiling_h - 0.85
+                    if z_upper_aud > (floor_y + 0.15) and all(abs(z_upper_aud - pz) >= 0.25 for pz in slice_zs_aud):
+                        slice_zs_aud.append(z_upper_aud)
+                    mid_rings: list[Polygon] = []
+                    for z_aud_s in slice_zs_aud:
+                        ls_mid_h, f_mid_h = trimesh.intersections.mesh_plane(
+                            tm_wall_z, [0, 0, 1], [0, 0, z_aud_s], return_faces=True
+                        )
+                        mid_segs = [
+                            _AuditLine([(float(s[0][0]), float(s[0][1])), (float(s[1][0]), float(s[1][1]))]).buffer(0.05, cap_style=3, join_style=2, mitre_limit=1.2)
+                            for s, fi_m in zip(ls_mid_h, f_mid_h)
+                            if abs(float(fn_z_arr[int(fi_m), 2])) <= 0.25
+                            and (s[0][0] - s[1][0]) ** 2 + (s[0][1] - s[1][1]) ** 2 > 1e-6
+                        ]
+                        if mid_segs:
+                            mid_seal = unary_union(mid_segs).buffer(0)
+                            for gm_m in ([mid_seal] if mid_seal.geom_type == "Polygon" else [g for g in getattr(mid_seal, "geoms", []) if g.geom_type == "Polygon"]):
+                                for ring_m in gm_m.interiors:
+                                    mp = Polygon(ring_m)
+                                    if mp.is_valid and 0.02 <= mp.area <= 4.0 and mp.buffer(-1.2).is_empty:
+                                        mid_rings.append(mp)
+                    if mid_rings:
+                        mid_enclosed_u = unary_union(mid_rings).buffer(0.05)
 
                 ls_cap_hole, f_cap_hole = trimesh.intersections.mesh_plane(
                     tm_wall_z, [0, 0, 1], [0, 0, floor_y + ceiling_h - 0.08], return_faces=True

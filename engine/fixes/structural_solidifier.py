@@ -1753,9 +1753,10 @@ def polish_zup_obj(
                                 preserved_polys.append(tpoly)
                                 preserved_green_items.append((tpoly, umtl))
                                 continue
-                            if (inter_a / tpoly.area) >= 0.90 and tpoly.area < 0.25:
-                                continue
                             if "ltcolored" in tex_low or "glass" in tex_low:
+                                filtered_tris.append((grp, umtl, tri_idx))
+                                continue
+                            if (inter_a / tpoly.area) >= 0.90 and tpoly.area < 0.25:
                                 continue
                             filtered_tris.append((grp, umtl, tri_idx))
                             preserved_polys.append(tpoly)
@@ -1763,6 +1764,12 @@ def polish_zup_obj(
                 filtered_tris.append((grp, umtl, tri_idx))
             kept_tris = filtered_tris
 
+            absorbed_cap_u = unary_union(absorbed_polys).buffer(0) if absorbed_polys else Polygon()
+            if not absorbed_cap_u.is_empty:
+                if canopy_excl is not None and not canopy_excl.is_empty:
+                    absorbed_cap_u = _safe_diff(absorbed_cap_u, canopy_excl)
+                if stair_tread_exact is not None and not stair_tread_exact.is_empty:
+                    absorbed_cap_u = _safe_diff(absorbed_cap_u, stair_tread_exact.buffer(-0.02))
             if absorbed_polys:
                 raw_cap = unary_union([raw_cap] + absorbed_polys).buffer(0)
             kept_top_init: list[Polygon] = []
@@ -1783,29 +1790,38 @@ def polish_zup_obj(
                 raw_cap = _safe_diff(raw_cap, unary_union(kept_top_init + preserved_polys).buffer(0))
 
             mid_enclosed_u = Polygon()
-            if tmesh is not None and (cap_z_val - floor_z) >= 2.0:
-                lines_mid, f_mid = trimesh.intersections.mesh_plane(
-                    tmesh, [0, 0, 1], [0, 0, floor_z + 1.3], return_faces=True
-                )
+            if tmesh is not None and (cap_z_val - floor_z) >= 1.5:
                 fn_mid = tmesh.face_normals
-                mid_segs = [
-                    LineString([(float(s[0][0]), float(s[0][1])), (float(s[1][0]), float(s[1][1]))]).buffer(0.05, cap_style=3, join_style=2, mitre_limit=1.2)
-                    for s, fi_m in zip(lines_mid, f_mid)
-                    if abs(float(fn_mid[int(fi_m), 2])) <= 0.25 and (s[0][0] - s[1][0]) ** 2 + (s[0][1] - s[1][1]) ** 2 > 1e-6
-                ]
-                if mid_segs:
-                    mid_seal = unary_union(mid_segs).buffer(0)
-                    mid_rings: list[Polygon] = []
-                    for gm_m in ([mid_seal] if mid_seal.geom_type == "Polygon" else [g for g in getattr(mid_seal, "geoms", []) if g.geom_type == "Polygon"]):
-                        for ring_m in gm_m.interiors:
-                            mp = Polygon(ring_m)
-                            if mp.is_valid and 0.02 <= mp.area <= 4.0 and mp.buffer(-1.2).is_empty:
-                                mid_rings.append(mp)
-                    if mid_rings:
-                        mid_enclosed_u = unary_union(mid_rings).buffer(0.05)
+                slice_zs_mid: list[float] = []
+                if (cap_z_val - floor_z) >= 2.0:
+                    slice_zs_mid.append(floor_z + 1.3)
+                z_upper_mid = cap_z_val - 0.85
+                if z_upper_mid > (floor_z + 0.15) and all(abs(z_upper_mid - prev_z) >= 0.25 for prev_z in slice_zs_mid):
+                    slice_zs_mid.append(z_upper_mid)
+                mid_rings: list[Polygon] = []
+                for z_msl in slice_zs_mid:
+                    lines_mid, f_mid = trimesh.intersections.mesh_plane(
+                        tmesh, [0, 0, 1], [0, 0, z_msl], return_faces=True
+                    )
+                    mid_segs = [
+                        LineString([(float(s[0][0]), float(s[0][1])), (float(s[1][0]), float(s[1][1]))]).buffer(0.05, cap_style=3, join_style=2, mitre_limit=1.2)
+                        for s, fi_m in zip(lines_mid, f_mid)
+                        if abs(float(fn_mid[int(fi_m), 2])) <= 0.25 and (s[0][0] - s[1][0]) ** 2 + (s[0][1] - s[1][1]) ** 2 > 1e-6
+                    ]
+                    if mid_segs:
+                        mid_seal = unary_union(mid_segs).buffer(0)
+                        for gm_m in ([mid_seal] if mid_seal.geom_type == "Polygon" else [g for g in getattr(mid_seal, "geoms", []) if g.geom_type == "Polygon"]):
+                            for ring_m in gm_m.interiors:
+                                mp = Polygon(ring_m)
+                                if mp.is_valid and 0.02 <= mp.area <= 4.0 and mp.buffer(-1.2).is_empty:
+                                    mid_rings.append(mp)
+                if mid_rings:
+                    mid_enclosed_u = unary_union(mid_rings).buffer(0.05)
 
             def _is_valid_wall_pocket(hp: Polygon) -> bool:
                 if hp.buffer(-0.28).is_empty:
+                    return True
+                if (not absorbed_cap_u.is_empty) and (hp.intersection(absorbed_cap_u).area / max(hp.area, 1e-9)) >= 0.50:
                     return True
                 return (not mid_enclosed_u.is_empty) and (
                     mid_enclosed_u.covers(hp.representative_point())
@@ -2059,6 +2075,7 @@ def polish_zup_obj(
                                 [
                                     g
                                     for g in (
+                                        absorbed_cap_u,
                                         deep_b2b,
                                         deep_stroke.buffer(0.32, cap_style=3, join_style=2, mitre_limit=1.2),
                                         deep_morph,
@@ -2071,7 +2088,7 @@ def polish_zup_obj(
                             )
                         else:
                             sup_parts = (
-                                [g for g in (deep_b2b, deep_out, deep_morph) if g is not None and not g.is_empty]
+                                [g for g in (absorbed_cap_u, deep_b2b, deep_out, deep_morph) if g is not None and not g.is_empty]
                                 + deep_closed
                                 + lintel_soffit_polys
                                 + list(preserved_polys)
@@ -2080,9 +2097,25 @@ def polish_zup_obj(
                             sup_parts.append(stair_stringer_poly)
                         valid_cap_sup = unary_union(sup_parts).buffer(0.02, cap_style=3, join_style=2, mitre_limit=1.2).buffer(0)
                         if mid_terrace_u is not None and not mid_terrace_u.is_empty:
+                            # Protect enclosed wall/column cores + raw top caps even when raised terrace floors run underneath them
+                            wall_core_protect: list[Any] = [
+                                g for g in (absorbed_cap_u, deep_b2b, b2b_cores) if g is not None and not g.is_empty
+                            ] + list(deep_closed)
+                            if stroke_u is not None and not stroke_u.is_empty:
+                                st_enc = stroke_u.buffer(0.03, cap_style=3, join_style=2)
+                                for sg in ([st_enc] if st_enc.geom_type == "Polygon" else [g for g in getattr(st_enc, "geoms", []) if g.geom_type == "Polygon"]):
+                                    for rg_s in sg.interiors:
+                                        ps_enc = Polygon(rg_s)
+                                        if ps_enc.is_valid and 0.01 <= ps_enc.area <= 8.0 and ps_enc.buffer(-0.65).is_empty:
+                                            wall_core_protect.append(ps_enc.buffer(0.03, cap_style=3, join_style=2))
+                            mid_terrace_cut = (
+                                _safe_diff(mid_terrace_u, unary_union(wall_core_protect).buffer(0.02))
+                                if wall_core_protect
+                                else mid_terrace_u
+                            )
                             # Keep direct thin wall strokes over mid-height landings, prune open cantilever bridge lids
                             keep_wall_rim = deep_stroke.buffer(0.18, cap_style=3, join_style=2, mitre_limit=1.2)
-                            valid_cap_sup = unary_union([_safe_diff(valid_cap_sup, mid_terrace_u), valid_cap_sup.intersection(keep_wall_rim)]).buffer(0)
+                            valid_cap_sup = unary_union([_safe_diff(valid_cap_sup, mid_terrace_cut), valid_cap_sup.intersection(keep_wall_rim)]).buffer(0)
                         raw_cap = raw_cap.intersection(valid_cap_sup).buffer(0)
                         raw_cap = raw_cap.buffer(-0.015, cap_style=3, join_style=2, mitre_limit=1.2).buffer(0.015, cap_style=3, join_style=2, mitre_limit=1.2).buffer(0)
 
@@ -2206,6 +2239,8 @@ def polish_zup_obj(
                             deep_stroke_a.buffer(0.32, cap_style=3, join_style=2, mitre_limit=1.2),
                             deep_morph_a,
                         ] + deep_closed_a + list(lintel_soffit_polys)
+                        if not absorbed_cap_u.is_empty:
+                            aud_parts.append(absorbed_cap_u)
                         if sloped_st_aud:
                             aud_parts.append(unary_union(sloped_st_aud).buffer(0.35))
                         audit_sup_u = unary_union([p for p in aud_parts if p is not None and not p.is_empty]).buffer(0)
@@ -2223,8 +2258,13 @@ def polish_zup_obj(
                             for gm_w in ([wall_ring_u] if wall_ring_u.geom_type == "Polygon" else [g for g in getattr(wall_ring_u, "geoms", []) if g.geom_type == "Polygon"]):
                                 for rg_w in gm_w.interiors:
                                     pw = Polygon(rg_w)
-                                    if pw.is_valid and 0.015 <= pw.area <= 2.5 and pw.buffer(-0.28).is_empty:
-                                        enc_rings_a.append(pw.buffer(0.03, cap_style=3, join_style=2))
+                                    if pw.is_valid and 0.015 <= pw.area <= 2.5 and pw.buffer(-0.65).is_empty:
+                                        if (
+                                            pw.buffer(-0.28).is_empty
+                                            or ((not absorbed_cap_u.is_empty) and (pw.intersection(absorbed_cap_u).area / max(pw.area, 1e-9)) >= 0.50)
+                                            or ((not mid_enclosed_u.is_empty) and (mid_enclosed_u.covers(pw.representative_point()) or (pw.intersection(mid_enclosed_u).area / max(pw.area, 1e-9)) >= 0.50))
+                                        ):
+                                            enc_rings_a.append(pw.buffer(0.03, cap_style=3, join_style=2))
                             if enc_rings_a:
                                 enc_core_u = unary_union(enc_rings_a).buffer(0)
                         cant_raw = _safe_diff(raw_cap, audit_sup_u)
@@ -2235,7 +2275,7 @@ def polish_zup_obj(
                             for cp_a in cands_c:
                                 if 0.025 <= cp_a.area <= 8.0:
                                     cpt_a = cp_a.representative_point()
-                                    if (not enc_core_u.is_empty) and enc_core_u.covers(cpt_a) and cp_a.buffer(-0.28).is_empty:
+                                    if (not enc_core_u.is_empty) and enc_core_u.covers(cpt_a) and cp_a.buffer(-0.65).is_empty:
                                         continue
                                     locs_a, _, _ = tm_kept_cur.ray.intersects_location(
                                         [[float(cpt_a.x), float(cpt_a.y), float(cap_z_val - 0.02)]],
@@ -2355,6 +2395,28 @@ def polish_zup_obj(
                 if cfg.uniform_white_top_caps
                 else bool(default_green_mtl and (not green_vert_u.is_empty or not preserved_green_u.is_empty or not green_comp_u.is_empty))
             )
+
+            if raw_cap is not None and not raw_cap.is_empty:
+                cap_cov_band = raw_cap.buffer(0.01)
+                kept_tris_post_lt: list[tuple[str, str, list[tuple[int, int, int]]]] = []
+                for _gl, _ul, _tl in kept_tris:
+                    m_nm_l = _mtl_name(_ul)
+                    tp_l = tex_by_mtl.get(m_nm_l)
+                    hay_l = f"{m_nm_l.lower()} {tp_l.name.lower() if tp_l is not None else ''}"
+                    if "ltcolored" in hay_l or "glass" in hay_l:
+                        q0l, q1l, q2l = verts[_tl[0][0]], verts[_tl[1][0]], verts[_tl[2][0]]
+                        mzl = (q0l[2] + q1l[2] + q2l[2]) / 3.0
+                        if abs(mzl - cap_z_val) <= 0.04:
+                            uxl, uyl, uzl = q1l[0] - q0l[0], q1l[1] - q0l[1], q1l[2] - q0l[2]
+                            vxl, vyl, vzl = q2l[0] - q0l[0], q2l[1] - q0l[1], q2l[2] - q0l[2]
+                            cnxl, cnyl, cnzl = uyl * vzl - uzl * vyl, uzl * vxl - uxl * vzl, uxl * vyl - uyl * vxl
+                            lnl = math.sqrt(cnxl * cnxl + cnyl * cnyl + cnzl * cnzl)
+                            if lnl > 1e-12 and (cnzl / lnl) > 0.90:
+                                cpt_l = Point((q0l[0] + q1l[0] + q2l[0]) / 3.0, (q0l[1] + q1l[1] + q2l[1]) / 3.0)
+                                if cap_cov_band.covers(cpt_l):
+                                    continue
+                    kept_tris_post_lt.append((_gl, _ul, _tl))
+                kept_tris = kept_tris_post_lt
 
             cap_tris = _triangulate_cap_poly(raw_cap, cap_z_val)
             if cap_tris:
@@ -2485,10 +2547,11 @@ def polish_zup_obj(
                         )
                         if not in_stair_interior:
                             fl_wall_faces.append([t_idx[0][0], t_idx[1][0], t_idx[2][0]])
+                    is_non_struct_plinth = any(tok in f"{m_nm_p.lower()} {tex_p}" for tok in ("ltcolored", "iron_block", "glass", "railing", "baluster"))
                     in_fl = nz_t > 0.70 and (floor_z - 0.15) <= mz_t <= (floor_z + 0.15)
-                    in_top_cap = (not in_stair_zone) and nz_t > 0.70 and abs(mz_t - cap_z_val) <= 0.10
-                    in_top_mid = (not in_stair_zone) and nz_t > 0.95 and (floor_z + 0.35) <= mz_t < (cap_z_val - 0.10)
-                    in_bot = nz_t < -0.70 and (floor_z - 1.30) <= mz_t <= (floor_z - 0.20)
+                    in_top_cap = (not in_stair_zone) and (not is_non_struct_plinth) and nz_t > 0.70 and abs(mz_t - cap_z_val) <= 0.10
+                    in_top_mid = (not in_stair_zone) and (not is_non_struct_plinth) and nz_t > 0.95 and (floor_z + 0.35) <= mz_t < (cap_z_val - 0.10)
+                    in_bot = (not is_non_struct_plinth) and nz_t < -0.70 and (floor_z - 1.30) <= mz_t <= (floor_z - 0.20)
                     in_subfloor_tread = nz_t > 0.70 and (floor_z - 1.15) <= mz_t < (floor_z - 0.15)
                     in_overhead_soffit = nz_t < -0.70 and (floor_z + 0.15) <= mz_t < (cap_z_val - 0.35)
                     if not (in_fl or in_top_cap or in_top_mid or in_bot or in_subfloor_tread or in_overhead_soffit):
@@ -2634,6 +2697,7 @@ def polish_zup_obj(
             if cfg.smooth_underside_slab and floor_z is not None and kept_tris:
                 z_bot = float(floor_z) - max(float(cfg.underside_slab_depth_m), 0.15)
                 walk_fl_polys: list[Polygon] = []
+                terrace_fl_polys: list[Polygon] = []
                 orig_walk_fl_polys: list[Polygon] = []
                 sub_stair_tread_polys: list[Polygon] = []
                 raw_bot_polys: list[Polygon] = []
@@ -2651,26 +2715,30 @@ def polish_zup_obj(
                     nz_s = cnz / ln_s
                     mz_s = (p0[2] + p1[2] + p2[2]) / 3.0
                     m_nm_s = _mtl_name(_u_s)
+                    tp_mtl_s = tex_by_mtl.get(m_nm_s)
+                    tex_s = tp_mtl_s.name.lower() if tp_mtl_s is not None else ""
+                    hay_s = f"{m_nm_s.lower()} {tex_s}"
                     is_lt_s = "ltcolored" in m_nm_s.lower()
+                    is_non_struct_s = any(tok in hay_s for tok in ("ltcolored", "iron_block", "glass", "railing", "baluster"))
                     tp_s = Polygon([(p0[0], p0[1]), (p1[0], p1[1]), (p2[0], p2[1])])
                     if not tp_s.is_valid or tp_s.area <= 1e-5:
                         continue
                     if nz_s > 0.70:
-                        if not is_lt_s and (floor_z + 0.40) <= mz_s <= (cap_z_val + 0.05):
+                        if not is_non_struct_s and (floor_z + 0.40) <= mz_s <= (cap_z_val + 0.05):
                             above_solid_polys.append(tp_s)
                         if (floor_z - 0.15) <= mz_s <= (floor_z + 0.15):
                             walk_fl_polys.append(tp_s)
+                            if _is_terrace_ground_top(_u_s, tex_by_mtl):
+                                terrace_fl_polys.append(tp_s)
                             if _g_s != "g column_floor_plinths":
                                 orig_walk_fl_polys.append(tp_s)
                         elif (floor_z - 1.25) <= mz_s <= (floor_z - 0.12):
-                            tp_mtl_s = tex_by_mtl.get(m_nm_s)
-                            tex_s = tp_mtl_s.name.lower() if tp_mtl_s is not None else ""
-                            if _is_terrace_ground_top(_u_s, tex_by_mtl) or any(tok in f"{m_nm_s.lower()} {tex_s}" for tok in _STAIR_TOKENS):
+                            if _is_terrace_ground_top(_u_s, tex_by_mtl) or any(tok in hay_s for tok in _STAIR_TOKENS):
                                 sub_stair_tread_polys.append(tp_s)
-                        elif (floor_z + 0.60) <= mz_s <= (floor_z + 1.80) and not is_lt_s:
+                        elif (floor_z + 0.60) <= mz_s <= (floor_z + 1.80) and not is_non_struct_s:
                             raised_up_by_z.setdefault(round(mz_s - float(floor_z), 2), []).append(tp_s)
-                    elif nz_s < -0.70 and not is_lt_s:
-                        if mz_s <= (floor_z + 0.05):
+                    elif nz_s < -0.70 and not is_non_struct_s:
+                        if mz_s <= (floor_z - 0.15):
                             raw_bot_polys.append(tp_s)
                         elif (floor_z + 0.35) <= mz_s <= (floor_z + 1.80):
                             raised_dn_polys.append((mz_s, tp_s))
@@ -2682,6 +2750,10 @@ def polish_zup_obj(
                     if sub_plinth_poly is not None and not sub_plinth_poly.is_empty:
                         foot_parts.append(sub_plinth_poly)
                     if raw_bot_polys:
+                        env_srcs = [p for p in (walk_fl_u, sub_plinth_poly) if p is not None and not p.is_empty]
+                        if sub_wb_u is not None and not sub_wb_u.is_empty:
+                            env_srcs.append(sub_wb_u.buffer(0.35, cap_style=3, join_style=2))
+                        real_floor_wall_env = unary_union(env_srcs).buffer(0.20)
                         raw_bot_u = unary_union(raw_bot_polys).buffer(0)
                         walk_near = walk_fl_u.buffer(0.35)
                         rb_parts = (
@@ -2691,7 +2763,9 @@ def polish_zup_obj(
                         )
                         for rb_p in rb_parts:
                             if rb_p.area >= 0.01 and rb_p.intersects(walk_near):
-                                foot_parts.append(rb_p)
+                                clipped_rb = rb_p.intersection(real_floor_wall_env).buffer(0)
+                                if not clipped_rb.is_empty and clipped_rb.area >= 0.01 and (clipped_rb.area / max(rb_p.area, 1e-9)) >= 0.70:
+                                    foot_parts.append(clipped_rb)
 
                     slab_foot_poly = (
                         unary_union(foot_parts)
@@ -2750,7 +2824,7 @@ def polish_zup_obj(
                                     res_u = _safe_diff(res_u, unary_union(st_holes).buffer(0))
                         return res_u.simplify(0.002, preserve_topology=True).buffer(0)
 
-                    def _exterior_inset(fp_u: Any, inset_m: float = 0.18) -> Any:
+                    def _exterior_inset(fp_u: Any, inset_m: float = 0.45) -> Any:
                         if fp_u is None or fp_u.is_empty:
                             return Polygon()
                         fp_polys = (
@@ -2766,12 +2840,22 @@ def polish_zup_obj(
                         return fp_u.intersection(unary_union(insets).buffer(0)).buffer(0) if insets else Polygon()
 
                     slab_foot_poly = _finalize_footprint_holes(slab_foot_poly, stair_keep_band)
+                    if terrace_fl_polys and not slab_foot_poly.is_empty:
+                        terrace_env = unary_union(terrace_fl_polys).buffer(1.60, cap_style=3, join_style=2).buffer(0)
+                        ext_protrusion = _safe_diff(slab_foot_poly, terrace_env)
+                        if not ext_protrusion.is_empty:
+                            drop_ext = [
+                                ep.buffer(0.02, cap_style=3, join_style=2)
+                                for ep in ([ext_protrusion] if ext_protrusion.geom_type == "Polygon" else [g for g in getattr(ext_protrusion, "geoms", []) if g.geom_type == "Polygon"])
+                                if ep.area < 12.0
+                            ]
+                            if drop_ext:
+                                slab_foot_poly = _safe_diff(slab_foot_poly, unary_union(drop_ext).buffer(0))
                     if not slab_foot_poly.is_empty:
                         slab_interior = _exterior_inset(slab_foot_poly)
 
                         deck_foot_poly = Polygon()
                         deck_interior = Polygon()
-                        deck_ext_clip = Polygon()
                         z_deck: float | None = None
                         z_deck_bot: float | None = None
                         if raised_up_by_z:
@@ -2859,7 +2943,7 @@ def polish_zup_obj(
                                     ]
                                     deck_foot_poly = unary_union(d_big).buffer(0) if d_big else Polygon()
                                 if not deck_foot_poly.is_empty:
-                                    deck_interior = _exterior_inset(deck_foot_poly)
+                                    deck_interior = _exterior_inset(deck_foot_poly, inset_m=0.65)
                                     slab_reclaimed = _safe_diff(slab_foot_poly, deck_foot_poly.buffer(0.02))
                                     s_big = [
                                         g
@@ -2873,16 +2957,58 @@ def polish_zup_obj(
                                     if s_big:
                                         slab_foot_poly = unary_union(s_big).buffer(0)
                                         slab_interior = _exterior_inset(slab_foot_poly)
-                                    deck_ext_clip = _safe_diff(deck_foot_poly.buffer(3.5), slab_foot_poly.buffer(0.15))
-                                    if stair_keep_band is not None and not stair_keep_band.is_empty and not deck_ext_clip.is_empty:
-                                        deck_ext_clip = _safe_diff(deck_ext_clip, stair_keep_band)
+
+                        deck_exposed_vert_idx: set[int] = set()
+                        if z_deck is not None and z_deck_bot is not None and (not deck_interior.is_empty):
+                            cand_rays: list[tuple[int, float, float, float, float, float]] = []
+                            for t_idx, (_g_d, _u_d, tri_d) in enumerate(kept_tris):
+                                q0, q1, q2 = verts[tri_d[0][0]], verts[tri_d[1][0]], verts[tri_d[2][0]]
+                                qz0 = min(q0[2], q1[2], q2[2])
+                                qz1 = max(q0[2], q1[2], q2[2])
+                                if qz1 > (z_deck + 0.03) or qz0 >= (z_deck_bot - 0.03):
+                                    continue
+                                if not (qz0 <= (z_bot + 0.05) or qz1 >= (z_deck_bot - 0.03)):
+                                    continue
+                                ux, uy, uz = q1[0] - q0[0], q1[1] - q0[1], q1[2] - q0[2]
+                                vx, vy, vz = q2[0] - q0[0], q2[1] - q0[1], q2[2] - q0[2]
+                                cnx, cny, cnz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+                                ln_d = math.sqrt(cnx * cnx + cny * cny + cnz * cnz)
+                                if ln_d <= 1e-12 or abs(cnz / ln_d) > 0.35:
+                                    continue
+                                qcx = (q0[0] + q1[0] + q2[0]) / 3.0
+                                qcy = (q0[1] + q1[1] + q2[1]) / 3.0
+                                qzm = (q0[2] + q1[2] + q2[2]) / 3.0
+                                qpt = Point(qcx, qcy)
+                                if slab_foot_poly.covers(qpt):
+                                    continue
+                                if (stair_keep_band is not None) and stair_keep_band.covers(qpt):
+                                    continue
+                                if deck_interior.covers(qpt):
+                                    l2 = math.hypot(cnx, cny)
+                                    if l2 > 1e-9:
+                                        nx_h, ny_h = cnx / l2, cny / l2
+                                        zr = min(qz0 + 0.35, qzm)
+                                        cand_rays.append((t_idx, qcx + 0.05 * nx_h, qcy + 0.05 * ny_h, zr, nx_h, ny_h))
+                            if cand_rays:
+                                ray_mesh = trimesh.Trimesh(
+                                    vertices=np.asarray(verts, dtype=np.float64),
+                                    faces=np.asarray([[t[2][0][0], t[2][1][0], t[2][2][0]] for t in kept_tris], dtype=np.int64),
+                                    process=False,
+                                )
+                                origins = np.asarray([[r[1], r[2], r[3]] for r in cand_rays], dtype=np.float64)
+                                dirs = np.asarray([[r[4], r[5], 0.0] for r in cand_rays], dtype=np.float64)
+                                hit_mask = ray_mesh.ray.intersects_any(origins, dirs)
+                                for k_idx, did_hit in enumerate(hit_mask):
+                                    if not did_hit:
+                                        deck_exposed_vert_idx.add(cand_rays[k_idx][0])
 
                         cleaned_tris: list[tuple[str, str, list[tuple[int, int, int]]]] = []
-                        kept_vert_for_rim: list[tuple[LineString, float, float]] = []
+                        kept_vert_for_rim: list[tuple[LineString, float, float, str]] = []
+                        above_vert_for_rim: list[tuple[LineString, str]] = []
                         removed_cnt = 0
                         clipped_cnt = 0
                         z_rim_max = (z_deck if z_deck is not None else float(floor_z)) - 0.02
-                        for grp, umtl, tri_idx in kept_tris:
+                        for t_idx, (grp, umtl, tri_idx) in enumerate(kept_tris):
                             p0, p1, p2 = verts[tri_idx[0][0]], verts[tri_idx[1][0]], verts[tri_idx[2][0]]
                             ux, uy, uz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
                             vx, vy, vz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
@@ -2903,7 +3029,6 @@ def polish_zup_obj(
                             in_int = (not slab_interior.is_empty) and slab_interior.covers(c_pt)
                             m_nm_u = _mtl_name(umtl).lower()
                             is_lt_mtl = "ltcolored" in m_nm_u
-                            is_qside_mtl = "quartz_block_side" in m_nm_u
                             in_stair_keep = (stair_keep_band is not None) and stair_keep_band.covers(c_pt)
                             in_deck = (
                                 z_deck is not None
@@ -2917,86 +3042,89 @@ def polish_zup_obj(
 
                             emitted_tris: list[list[tuple[int, int, int]]] = [tri_idx]
                             if in_deck and z_deck is not None and z_deck_bot is not None:
-                                if zmax <= (z_deck_bot + 0.015):
-                                    removed_cnt += 1
-                                    continue
-                                if nz_s < -0.50 and zm <= (z_deck + 0.02):
-                                    removed_cnt += 1
-                                    continue
-                                if nz_s > 0.50 and zm < (z_deck - 0.08):
-                                    removed_cnt += 1
-                                    continue
-                                if zmax <= (z_deck + 0.03) and zmin < (z_deck_bot - 0.03) and (in_deck_int or not is_qside_mtl):
-                                    removed_cnt += 1
-                                    continue
-                                if (in_deck_int or is_lt_mtl) and zmin < (z_deck - 0.03) and zmax > (z_deck + 0.03):
-                                    emitted_tris = _clip_tri_above_z(tri_idx, verts, vt_coords, add_v, add_vt, z_deck)
-                                    clipped_cnt += 1
-                                elif zmin < (z_deck_bot - 0.01) and zmax > (z_deck_bot + 0.01):
-                                    emitted_tris = _clip_tri_above_z(tri_idx, verts, vt_coords, add_v, add_vt, z_deck_bot)
-                                    clipped_cnt += 1
-                            else:
-                                clipped_here = False
-                                if (
-                                    z_deck_bot is not None
-                                    and (not in_foot)
-                                    and (not in_stair_keep)
-                                    and (not deck_ext_clip.is_empty)
-                                    and deck_ext_clip.covers(c_pt)
-                                ):
-                                    if zmax <= (z_deck_bot + 0.015):
-                                        removed_cnt += 1
-                                        continue
-                                    if zmin < (z_deck_bot - 0.01) and zmax > (z_deck_bot + 0.01):
-                                        emitted_tris = _clip_tri_above_z(tri_idx, verts, vt_coords, add_v, add_vt, z_deck_bot)
-                                        clipped_cnt += 1
-                                        clipped_here = True
-                                if not clipped_here:
+                                if t_idx in deck_exposed_vert_idx:
                                     if zmax <= (z_bot + 0.015):
                                         removed_cnt += 1
                                         continue
-                                    if nz_s < -0.50 and zm <= (floor_z + 0.02):
-                                        removed_cnt += 1
-                                        continue
-                                    if nz_s > 0.50 and zm < (floor_z - 0.08) and in_foot:
-                                        removed_cnt += 1
-                                        continue
-                                    if zmax <= (floor_z + 0.03) and zmin < (floor_z - 0.03) and (in_int or (not is_qside_mtl and not in_stair_keep)):
-                                        removed_cnt += 1
-                                        continue
-                                    if is_lt_mtl and zmax <= (floor_z + 0.06) and zm < (floor_z - 0.01):
-                                        removed_cnt += 1
-                                        continue
-                                    if (in_int or is_lt_mtl) and zmin < (floor_z - 0.03) and zmax > (floor_z + 0.03):
-                                        emitted_tris = _clip_tri_above_z(tri_idx, verts, vt_coords, add_v, add_vt, floor_z)
-                                        clipped_cnt += 1
-                                    elif zmin < (z_bot - 0.01) and zmax > (z_bot + 0.01):
+                                    if zmin < (z_bot - 0.01) and zmax > (z_bot + 0.01):
                                         emitted_tris = _clip_tri_above_z(tri_idx, verts, vt_coords, add_v, add_vt, z_bot)
                                         clipped_cnt += 1
+                                else:
+                                    if in_deck_int and zmax <= (z_deck_bot + 0.015):
+                                        removed_cnt += 1
+                                        continue
+                                    if (not in_deck_int) and zmax <= (z_bot + 0.015):
+                                        removed_cnt += 1
+                                        continue
+                                    if nz_s < -0.50 and zm <= (z_deck + 0.02):
+                                        removed_cnt += 1
+                                        continue
+                                    if nz_s > 0.50 and zm < (z_deck - 0.08):
+                                        removed_cnt += 1
+                                        continue
+                                    if in_deck_int and zmax <= (z_deck + 0.03) and zmin < (z_deck_bot - 0.03):
+                                        removed_cnt += 1
+                                        continue
+                                    if in_deck_int and zmin < (z_deck - 0.03) and zmax > (z_deck + 0.03):
+                                        emitted_tris = _clip_tri_above_z(tri_idx, verts, vt_coords, add_v, add_vt, z_deck)
+                                        clipped_cnt += 1
+                                    elif in_deck_int and zmin < (z_deck_bot - 0.01) and zmax > (z_deck_bot + 0.01):
+                                        emitted_tris = _clip_tri_above_z(tri_idx, verts, vt_coords, add_v, add_vt, z_deck_bot)
+                                        clipped_cnt += 1
+                                    elif (not in_deck_int) and zmin < (z_bot - 0.01) and zmax > (z_bot + 0.01):
+                                        emitted_tris = _clip_tri_above_z(tri_idx, verts, vt_coords, add_v, add_vt, z_bot)
+                                        clipped_cnt += 1
+                            else:
+                                if zmax <= (z_bot + 0.015):
+                                    removed_cnt += 1
+                                    continue
+                                if in_foot and nz_s < -0.50 and zm <= (floor_z + 0.02):
+                                    removed_cnt += 1
+                                    continue
+                                if nz_s > 0.50 and zm < (floor_z - 0.08) and in_foot:
+                                    removed_cnt += 1
+                                    continue
+                                if in_int and zmax <= (floor_z + 0.03) and zmin < (floor_z - 0.03):
+                                    removed_cnt += 1
+                                    continue
+                                if in_int and is_lt_mtl and zmax <= (floor_z + 0.06) and zm < (floor_z - 0.01):
+                                    removed_cnt += 1
+                                    continue
+                                if in_int and zmin < (floor_z - 0.03) and zmax > (floor_z + 0.03):
+                                    emitted_tris = _clip_tri_above_z(tri_idx, verts, vt_coords, add_v, add_vt, floor_z)
+                                    clipped_cnt += 1
+                                elif zmin < (z_bot - 0.01) and zmax > (z_bot + 0.01):
+                                    emitted_tris = _clip_tri_above_z(tri_idx, verts, vt_coords, add_v, add_vt, z_bot)
+                                    clipped_cnt += 1
 
                             for et in emitted_tris:
                                 cleaned_tris.append((grp, umtl, et))
                                 q0, q1, q2 = verts[et[0][0]], verts[et[1][0]], verts[et[2][0]]
                                 qzmin = min(q0[2], q1[2], q2[2])
                                 qzmax = max(q0[2], q1[2], q2[2])
-                                if qzmax > (z_bot + 0.02) and qzmin < z_rim_max:
-                                    qux, quy, quz = q1[0] - q0[0], q1[1] - q0[1], q1[2] - q0[2]
-                                    qvx, qvy, qvz = q2[0] - q0[0], q2[1] - q0[1], q2[2] - q0[2]
-                                    qnx = quy * qvz - quz * qvy
-                                    qny = quz * qvx - qux * qvz
-                                    qnz = qux * qvy - quy * qvx
-                                    qln = math.sqrt(qnx * qnx + qny * qny + qnz * qnz)
-                                    if qln > 1e-12 and abs(qnz / qln) <= 0.35:
-                                        pts_2d = [(q0[0], q0[1]), (q1[0], q1[1]), (q2[0], q2[1])]
-                                        best_pair = max(
-                                            ((pts_2d[0], pts_2d[1]), (pts_2d[1], pts_2d[2]), (pts_2d[2], pts_2d[0])),
-                                            key=lambda ab: (ab[0][0] - ab[1][0]) ** 2 + (ab[0][1] - ab[1][1]) ** 2,
-                                        )
-                                        if (best_pair[0][0] - best_pair[1][0]) ** 2 + (best_pair[0][1] - best_pair[1][1]) ** 2 > 1e-6:
-                                            kept_vert_for_rim.append((LineString([best_pair[0], best_pair[1]]), qzmin, qzmax))
+                                qux, quy, quz = q1[0] - q0[0], q1[1] - q0[1], q1[2] - q0[2]
+                                qvx, qvy, qvz = q2[0] - q0[0], q2[1] - q0[1], q2[2] - q0[2]
+                                qnx = quy * qvz - quz * qvy
+                                qny = quz * qvx - qux * qvz
+                                qnz = qux * qvy - quy * qvx
+                                qln = math.sqrt(qnx * qnx + qny * qny + qnz * qnz)
+                                if qln > 1e-12 and abs(qnz / qln) <= 0.35:
+                                    pts_2d = [(q0[0], q0[1]), (q1[0], q1[1]), (q2[0], q2[1])]
+                                    best_pair = max(
+                                        ((pts_2d[0], pts_2d[1]), (pts_2d[1], pts_2d[2]), (pts_2d[2], pts_2d[0])),
+                                        key=lambda ab: (ab[0][0] - ab[1][0]) ** 2 + (ab[0][1] - ab[1][1]) ** 2,
+                                    )
+                                    if (best_pair[0][0] - best_pair[1][0]) ** 2 + (best_pair[0][1] - best_pair[1][1]) ** 2 > 1e-6:
+                                        seg_v = LineString([best_pair[0], best_pair[1]])
+                                        if qzmax > (z_bot + 0.02) and qzmin < z_rim_max:
+                                            kept_vert_for_rim.append((seg_v, qzmin, qzmax, umtl))
+                                        elif "iron_block" not in _mtl_name(umtl).lower() and "glass" not in _mtl_name(umtl).lower() and (float(floor_z) - 0.05) <= qzmin <= (float(floor_z) + 1.0):
+                                            above_vert_for_rim.append((seg_v, umtl))
 
                         rim_segs = [item[0] for item in kept_vert_for_rim]
                         rim_tree = STRtree(rim_segs) if rim_segs else None
+                        above_rim_segs = [item[0] for item in above_vert_for_rim]
+                        above_rim_tree = STRtree(above_rim_segs) if above_rim_segs else None
                         bot_vn_i = add_vn((0.0, 0.0, -1.0))
 
                         def _emit_underside_slab_and_rim(fp_poly: Any, z_top_v: float, z_bot_v: float) -> tuple[int, int]:
@@ -3021,51 +3149,84 @@ def polish_zup_obj(
                                 rings = [list(op_o.exterior.coords)] + [list(r.coords) for r in op_o.interiors]
                                 for r_coords in rings:
                                     for idx_e in range(len(r_coords) - 1):
-                                        x0, y0 = float(r_coords[idx_e][0]), float(r_coords[idx_e][1])
-                                        x1, y1 = float(r_coords[idx_e + 1][0]), float(r_coords[idx_e + 1][1])
-                                        elen = math.hypot(x1 - x0, y1 - y0)
-                                        if elen < 0.01:
+                                        ex0, ey0 = float(r_coords[idx_e][0]), float(r_coords[idx_e][1])
+                                        ex1, ey1 = float(r_coords[idx_e + 1][0]), float(r_coords[idx_e + 1][1])
+                                        elen_full = math.hypot(ex1 - ex0, ey1 - ey0)
+                                        if elen_full < 0.01:
                                             continue
-                                        dx_e, dy_e = (x1 - x0) / elen, (y1 - y0) / elen
-                                        mid_pt = Point(0.5 * (x0 + x1), 0.5 * (y0 + y1))
-                                        z_cov_min = z_top_v
-                                        if rim_tree is not None:
-                                            for hit_i in rim_tree.query(mid_pt.buffer(0.15)):
-                                                seg_r, rz0, rz1 = kept_vert_for_rim[int(hit_i)]
-                                                if rz1 < (z_top_v - 0.15) or rz0 > (z_top_v - 0.03):
-                                                    continue
-                                                sc = list(seg_r.coords)
-                                                slen = seg_r.length
-                                                if slen <= 1e-6:
-                                                    continue
-                                                sdx, sdy = (sc[-1][0] - sc[0][0]) / slen, (sc[-1][1] - sc[0][1]) / slen
-                                                if abs(dx_e * sdx + dy_e * sdy) >= 0.75:
-                                                    z_cov_min = min(z_cov_min, rz0)
-                                        if z_cov_min <= (z_bot_v + 0.03):
-                                            continue
-                                        z_hi = min(float(z_top_v), float(z_cov_min)) if z_cov_min < (z_top_v - 0.03) else float(z_top_v)
-                                        if (z_hi - z_bot_v) < 0.02:
-                                            continue
-                                        rn_i = add_vn((dy_e, -dx_e, 0.0))
-                                        b0 = (x0, y0, z_bot_v)
-                                        b1 = (x1, y1, z_bot_v)
-                                        t1 = (x1, y1, z_hi)
-                                        t0 = (x0, y0, z_hi)
-                                        uv_b0 = (0.0, z_bot_v * cap_uv_scale)
-                                        uv_b1 = (elen * cap_uv_scale, z_bot_v * cap_uv_scale)
-                                        uv_t1 = (elen * cap_uv_scale, z_hi * cap_uv_scale)
-                                        uv_t0 = (0.0, z_hi * cap_uv_scale)
-                                        cleaned_tris.append((
-                                            "g smooth_underside_rim",
-                                            white_mtl,
-                                            [(add_v(b0), add_vt(uv_b0), rn_i), (add_v(b1), add_vt(uv_b1), rn_i), (add_v(t1), add_vt(uv_t1), rn_i)],
-                                        ))
-                                        cleaned_tris.append((
-                                            "g smooth_underside_rim",
-                                            white_mtl,
-                                            [(add_v(b0), add_vt(uv_b0), rn_i), (add_v(t1), add_vt(uv_t1), rn_i), (add_v(t0), add_vt(uv_t0), rn_i)],
-                                        ))
-                                        rim_cnt += 2
+                                        dx_e, dy_e = (ex1 - ex0) / elen_full, (ey1 - ey0) / elen_full
+                                        n_sub = max(1, int(math.ceil(elen_full / 0.50)))
+                                        for s_i in range(n_sub):
+                                            t0 = s_i / n_sub
+                                            t1_s = (s_i + 1) / n_sub
+                                            x0 = ex0 + (ex1 - ex0) * t0
+                                            y0 = ey0 + (ey1 - ey0) * t0
+                                            x1 = ex0 + (ex1 - ex0) * t1_s
+                                            y1 = ey0 + (ey1 - ey0) * t1_s
+                                            elen = math.hypot(x1 - x0, y1 - y0)
+                                            if elen < 0.01:
+                                                continue
+                                            mid_pt = Point(0.5 * (x0 + x1), 0.5 * (y0 + y1))
+                                            z_cov_min = z_top_v
+                                            cov_mtl_cand = None
+                                            if rim_tree is not None:
+                                                for hit_i in rim_tree.query(mid_pt.buffer(0.25)):
+                                                    seg_r, rz0, rz1, r_mtl = kept_vert_for_rim[int(hit_i)]
+                                                    if rz1 < (z_top_v - 0.15) or rz0 > (z_top_v - 0.03):
+                                                        continue
+                                                    sc = list(seg_r.coords)
+                                                    slen = seg_r.length
+                                                    if slen <= 1e-6:
+                                                        continue
+                                                    sdx, sdy = (sc[-1][0] - sc[0][0]) / slen, (sc[-1][1] - sc[0][1]) / slen
+                                                    if abs(dx_e * sdx + dy_e * sdy) >= 0.70:
+                                                        if rz0 < z_cov_min:
+                                                            z_cov_min = rz0
+                                                            cov_mtl_cand = r_mtl
+                                            if z_cov_min <= (z_bot_v + 0.05):
+                                                continue
+                                            z_hi = min(float(z_top_v), float(z_cov_min)) if z_cov_min < (z_top_v - 0.03) else float(z_top_v)
+                                            if (z_hi - z_bot_v) < 0.03:
+                                                continue
+                                            rim_mtl = cov_mtl_cand or white_mtl
+                                            if cov_mtl_cand is None and above_rim_tree is not None:
+                                                mtl_len: dict[str, float] = {}
+                                                for hit_a in above_rim_tree.query(mid_pt.buffer(0.25)):
+                                                    seg_a, a_mtl = above_vert_for_rim[int(hit_a)]
+                                                    sc_a = list(seg_a.coords)
+                                                    slen_a = seg_a.length
+                                                    if slen_a <= 1e-6:
+                                                        continue
+                                                    sdx_a, sdy_a = (sc_a[-1][0] - sc_a[0][0]) / slen_a, (sc_a[-1][1] - sc_a[0][1]) / slen_a
+                                                    if abs(dx_e * sdx_a + dy_e * sdy_a) >= 0.70:
+                                                        mtl_len[a_mtl] = mtl_len.get(a_mtl, 0.0) + slen_a
+                                                if mtl_len:
+                                                    rim_mtl = max(mtl_len.items(), key=lambda kv: kv[1])[0]
+                                            # Slightly inset synthetic rim (8mm inward from outer CCW / inner CW ring) so it never z-fights preserved facade faces
+                                            inward_x = -dy_e * 0.008
+                                            inward_y = dx_e * 0.008
+                                            rx0, ry0 = x0 + inward_x, y0 + inward_y
+                                            rx1, ry1 = x1 + inward_x, y1 + inward_y
+                                            rn_i = add_vn((dy_e, -dx_e, 0.0))
+                                            b0 = (rx0, ry0, z_bot_v)
+                                            b1 = (rx1, ry1, z_bot_v)
+                                            t1 = (rx1, ry1, z_hi)
+                                            t0 = (rx0, ry0, z_hi)
+                                            uv_b0 = (0.0, z_bot_v * cap_uv_scale)
+                                            uv_b1 = (elen * cap_uv_scale, z_bot_v * cap_uv_scale)
+                                            uv_t1 = (elen * cap_uv_scale, z_hi * cap_uv_scale)
+                                            uv_t0 = (0.0, z_hi * cap_uv_scale)
+                                            cleaned_tris.append((
+                                                "g smooth_underside_rim",
+                                                rim_mtl,
+                                                [(add_v(b0), add_vt(uv_b0), rn_i), (add_v(b1), add_vt(uv_b1), rn_i), (add_v(t1), add_vt(uv_t1), rn_i)],
+                                            ))
+                                            cleaned_tris.append((
+                                                "g smooth_underside_rim",
+                                                rim_mtl,
+                                                [(add_v(b0), add_vt(uv_b0), rn_i), (add_v(t1), add_vt(uv_t1), rn_i), (add_v(t0), add_vt(uv_t0), rn_i)],
+                                            ))
+                                            rim_cnt += 2
                             return slab_cnt, rim_cnt
 
                         main_slab_cnt, main_rim_cnt = _emit_underside_slab_and_rim(slab_foot_poly, float(floor_z), z_bot)
@@ -3641,6 +3802,35 @@ def polish_zup_obj(
                 continue
             non_degen.append(item_t)
         kept_tris = non_degen
+
+    # Flatten smeared vertex normals across sharp (> ~26 deg) architectural corners while keeping genuine curved shading intact
+    if kept_tris and vn_vecs:
+        n_vns_orig = len(vn_vecs)
+        desmeared_tris: list[tuple[str, str, list[tuple[int, int, int]]]] = []
+        fixed_vn_cnt = 0
+        for grp, umtl, tri_idx in kept_tris:
+            p0, p1, p2 = verts[tri_idx[0][0]], verts[tri_idx[1][0]], verts[tri_idx[2][0]]
+            ux, uy, uz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+            vx, vy, vz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+            cnx, cny, cnz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+            ln_n = math.sqrt(cnx * cnx + cny * cny + cnz * cnz)
+            if ln_n > 1e-12:
+                fn_t = (cnx / ln_n, cny / ln_n, cnz / ln_n)
+                needs_flat_vn = False
+                for _vi, _ti, ni in tri_idx:
+                    if 0 <= ni < n_vns_orig:
+                        vnv = vn_vecs[ni]
+                        if vnv is not None and (fn_t[0] * vnv[0] + fn_t[1] * vnv[1] + fn_t[2] * vnv[2]) < 0.90:
+                            needs_flat_vn = True
+                            break
+                if needs_flat_vn:
+                    flat_ni = add_vn(fn_t)
+                    tri_idx = [(vi, ti, flat_ni) for vi, ti, _ in tri_idx]
+                    fixed_vn_cnt += 1
+            desmeared_tris.append((grp, umtl, tri_idx))
+        kept_tris = desmeared_tris
+        if fixed_vn_cnt:
+            stats["desmeared_sharp_corner_vns"] = fixed_vn_cnt
 
     v_map: dict[int, int] = {}
     vt_map: dict[int, int] = {}
