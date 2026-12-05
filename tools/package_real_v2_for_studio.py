@@ -82,8 +82,17 @@ def _load_siege_room_mask_ref(building: str, floor: str) -> dict[str, Any] | Non
         if not (mask_png.is_file() and meta_json.is_file()):
             continue
         try:
-            meta = json.loads(meta_json.read_text(encoding="utf-8"))
-            w_box = meta.get("world") or {}
+            meta_raw = json.loads(meta_json.read_text(encoding="utf-8-sig"))
+            if isinstance(meta_raw, list):
+                entry = next(
+                    (e for e in meta_raw if isinstance(e, dict) and str(e.get("level", "")).upper() == lvl.upper()),
+                    None,
+                )
+                w_box = (entry or {}).get("world") or {}
+            elif isinstance(meta_raw, dict):
+                w_box = meta_raw.get("world") or {}
+            else:
+                w_box = {}
             if not all(k in w_box for k in ("min_x", "max_x", "min_z", "max_z")):
                 continue
             arr = np.asarray(Image.open(mask_png).convert("L"), dtype=np.uint8)
