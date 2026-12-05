@@ -280,7 +280,26 @@
           "strip_stray_untex_teal": true,
           "fix_brs_facade_tiles": false,
           "uniform_white_top_caps": true,
-          "seal_floor_plinths": true
+          "seal_floor_plinths": true,
+          "stair_cut_boxes": [
+            {
+              "x_min": 35.40,
+              "x_max": 38.12,
+              "y_min": -547.76,
+              "y_max": -543.40,
+              "z_min": 51.68,
+              "z_max": 53.22,
+              "end_cap": {
+                "axis": "x",
+                "coord": 38.105,
+                "normal_sign": -1,
+                "y_min": -546.63,
+                "y_max": -543.80,
+                "z_min": 51.70,
+                "z_max": 52.95
+              }
+            }
+          ]
         },
         "4F": {
           "staging_subdir": "Model-Floor_05",

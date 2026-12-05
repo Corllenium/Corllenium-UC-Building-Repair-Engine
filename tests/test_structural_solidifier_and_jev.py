@@ -671,3 +671,126 @@ def test_audit_studio_glb_solidity_rejects_unsealed_thick_solid_podium(tmp_path:
     res_ok = audit_studio_glb_solidity(ok_glb, floor_y=0.0, ceiling_h=4.0)
     assert res_ok["passed"] is True
     assert res_ok["thick_unsealed_solid_m2"] == 0.0
+
+
+def test_absorbed_cap_tight_collar_prunes_pier_overhang_and_plinth_shard(tmp_path: Path) -> None:
+    from engine.fixes.structural_solidifier import SolidifierConfig, polish_zup_obj
+
+    mtl_path = tmp_path / "materials.mtl"
+    mtl_path.write_text(
+        "newmtl concrete_white_-1\nKd 0.9 0.9 0.9\n\nnewmtl concrete_white_-119\nKd 0.05 0.15 0.05\n",
+        encoding="utf-8",
+    )
+    verts: list[str] = []
+    faces: list[str] = []
+
+    def add_quad(p0, p1, p2, p3, mtl="concrete_white_-1"):
+        base = len(verts) + 1
+        for p in (p0, p1, p2, p3):
+            verts.append(f"v {p[0]:.4f} {p[1]:.4f} {p[2]:.4f}")
+        faces.append(f"usemtl {mtl}\nf {base} {base+1} {base+2}\nf {base} {base+2} {base+3}")
+
+    # Floor slab [0..6]x[0..6] at z=49.20 and z=48.20
+    add_quad((0, 0, 49.2), (6, 0, 49.2), (6, 6, 49.2), (0, 6, 49.2))
+    add_quad((0, 0, 48.2), (0, 6, 48.2), (6, 6, 48.2), (6, 0, 48.2))
+    # 1m x 1m pier walls [2..3]x[2..3] up to z=53.20 (deep wall support ONLY inside [2..3]x[2..3])
+    for (a, b) in [((2, 2), (3, 2)), ((3, 2), (3, 3)), ((3, 3), (2, 3)), ((2, 3), (2, 2))]:
+        add_quad((a[0], a[1], 49.2), (b[0], b[1], 49.2), (b[0], b[1], 53.2), (a[0], a[1], 53.2), "concrete_white_-119")
+    # Pier top + jagged 0.25m absorbed collar overhanging [3.00..3.25]x[2.50..3.25] at z=53.20
+    add_quad((2.0, 2.0, 53.2), (3.0, 2.0, 53.2), (3.0, 3.0, 53.2), (2.0, 3.0, 53.2))
+    add_quad((3.0, 2.5, 53.2), (3.25, 2.5, 53.2), (3.25, 3.25, 53.2), (3.0, 3.25, 53.2))
+
+    src = tmp_path / "src.obj"
+    src.write_text("mtllib materials.mtl\n" + "\n".join(verts) + "\n" + "\n".join(faces) + "\n", encoding="utf-8")
+    dst = tmp_path / "dst.obj"
+    cfg = SolidifierConfig(
+        floor_z=49.2,
+        strip_roof_z=53.2,
+        cap_walls_z=53.2,
+        uniform_white_top_caps=True,
+        seal_floor_plinths=True,
+    )
+    stats = polish_zup_obj(src, dst, cfg)
+    assert stats.get("pruned_absorbed_collar_polys", 0) >= 1
+
+    # Check wall_top_caps and column_floor_plinths have no triangles centered beyond x > 3.06 or y > 3.06
+    dv: list[tuple[float, float, float]] = []
+    bad_tris = 0
+    grp = ""
+    for ln in dst.read_text(encoding="utf-8").splitlines():
+        if ln.startswith("v "):
+            p = ln.split()
+            dv.append((float(p[1]), float(p[2]), float(p[3])))
+        elif ln.startswith("g "):
+            grp = ln.strip()
+        elif ln.startswith("f ") and grp in ("g wall_top_caps", "g column_floor_plinths"):
+            idx = [int(t.split("/")[0]) - 1 for t in ln.split()[1:]]
+            cx = sum(dv[i][0] for i in idx) / 3.0
+            cy = sum(dv[i][1] for i in idx) / 3.0
+            if cx > 3.08 or cy > 3.08:
+                bad_tris += 1
+    assert bad_tris == 0
+
+
+def test_stair_cut_boxes_removes_orphaned_soffit_and_caps_section(tmp_path: Path) -> None:
+    from engine.fixes.structural_solidifier import SolidifierConfig, polish_zup_obj
+
+    mtl_path = tmp_path / "materials.mtl"
+    mtl_path.write_text(
+        "newmtl concrete_white_-1\nKd 0.9 0.9 0.9\n\nnewmtl MAIN_BUILDING-03-TwoSided\nKd 0.7 0.7 0.6\n\nnewmtl MAIN_BUILDING-01-TwoSided\nKd 0.8 0.7 0.5\n",
+        encoding="utf-8",
+    )
+    verts: list[str] = []
+    faces: list[str] = []
+
+    def add_quad(p0, p1, p2, p3, mtl="concrete_white_-1"):
+        base = len(verts) + 1
+        for p in (p0, p1, p2, p3):
+            verts.append(f"v {p[0]:.4f} {p[1]:.4f} {p[2]:.4f}")
+        faces.append(f"usemtl {mtl}\nf {base} {base+1} {base+2}\nf {base} {base+2} {base+3}")
+
+    # Floor slab and wall that must be preserved even inside cut box
+    add_quad((0, 0, 49.2), (6, 0, 49.2), (6, 6, 49.2), (0, 6, 49.2))
+    add_quad((0, 4, 49.2), (5, 4, 49.2), (5, 4, 53.2), (0, 4, 53.2), "concrete_white_-1")
+    # Real upper stair tread at x=[3.0..3.5], z=52.95 (kept)
+    add_quad((3.0, 1.0, 52.95), (3.5, 1.0, 52.95), (3.5, 3.8, 52.95), (3.0, 3.8, 52.95), "MAIN_BUILDING-01-TwoSided")
+    # Dangling riser at x=3.0, z=[52.95..53.20] + orphaned soffit in x=[1.0..3.0], z=[51.95..52.95] (removed)
+    add_quad((3.0, 1.0, 52.95), (3.0, 3.8, 52.95), (3.0, 3.8, 53.2), (3.0, 1.0, 53.2), "MAIN_BUILDING-01-TwoSided")
+    add_quad((1.0, 1.0, 52.2), (2.5, 1.0, 52.2), (2.5, 3.8, 52.2), (1.0, 3.8, 52.2), "MAIN_BUILDING-03-TwoSided")
+
+    src = tmp_path / "src.obj"
+    src.write_text("mtllib materials.mtl\n" + "\n".join(verts) + "\n" + "\n".join(faces) + "\n", encoding="utf-8")
+    dst = tmp_path / "dst.obj"
+    cfg = SolidifierConfig(
+        floor_z=49.2,
+        strip_roof_z=53.2,
+        cap_walls_z=53.2,
+        uniform_white_top_caps=True,
+        stair_cut_boxes=(
+            {
+                "x_min": 0.9,
+                "x_max": 3.02,
+                "y_min": 0.8,
+                "y_max": 4.2,
+                "z_min": 51.68,
+                "z_max": 53.22,
+                "end_cap": {
+                    "axis": "x",
+                    "coord": 3.0,
+                    "normal_sign": -1,
+                    "y_min": 1.0,
+                    "y_max": 3.8,
+                    "z_min": 51.70,
+                    "z_max": 52.95,
+                },
+            },
+        ),
+    )
+    stats = polish_zup_obj(src, dst, cfg)
+    assert stats.get("stair_cut_removed_tris", 0) == 4
+    assert stats.get("stair_cut_cap_tris", 0) == 2
+
+    txt = dst.read_text(encoding="utf-8")
+    assert "MAIN_BUILDING-03-TwoSided" not in txt
+    assert "g stair_section_caps" in txt
+    assert "MAIN_BUILDING-01-TwoSided" in txt
