@@ -67,13 +67,19 @@ class EmbreeCaster:
     def first_hit(self, origins: np.ndarray, directions: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         origins = np.asarray(origins, dtype=np.float64)
         directions = np.asarray(directions, dtype=np.float64)
-        loc, iray, itri = self._rmi.intersects_location(origins, directions, multiple_hits=False)
         n = len(origins)
         tri = np.full(n, -1, dtype=np.int64)
         t = np.full(n, np.inf, dtype=np.float64)
-        if len(iray):
-            tri[iray] = itri
-            t[iray] = np.einsum("ij,ij->i", loc - origins[iray], directions[iray])
+        chunk = 65536
+        for start in range(0, n, chunk):
+            end = min(start + chunk, n)
+            o_c = origins[start:end]
+            d_c = directions[start:end]
+            loc, iray, itri = self._rmi.intersects_location(o_c, d_c, multiple_hits=False)
+            if len(iray):
+                g_ray = iray + start
+                tri[g_ray] = itri
+                t[g_ray] = np.einsum("ij,ij->i", loc - o_c[iray], d_c[iray])
         return tri, t
 
     def all_hits(self, origins: np.ndarray, directions: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
