@@ -60,13 +60,54 @@ def _build_combined_bvh(arch_objs: list[bpy.types.Object]) -> BVHTree:
     return BVHTree.FromPolygons(verts, tris, all_triangles=True)
 
 
+def _build_local_protection_fn(
+    protect_regions: list[dict] | None,
+    local_origin: tuple[float, float, float] = (56.996, -612.358, 0.0),
+    local_angle_rad: float = ATAN_1_3,
+):
+    """Return a world-space point predicate guarding exterior/balcony/stairwell regions."""
+    if not protect_regions:
+        return None
+    m_local = (
+        Matrix.Translation(Vector((-local_origin[0], -local_origin[1], -local_origin[2])))
+        @ Matrix.Rotation(-local_angle_rad, 4, "Z")
+    )
+    rules = list(protect_regions)
+
+    def _is_protected(cw: Vector) -> bool:
+        lc = m_local @ cw
+        for r in rules:
+            rtype = r.get("type", "box")
+            if rtype == "outside_xy":
+                if (
+                    lc.x <= float(r.get("xmin", -1e9))
+                    or lc.x >= float(r.get("xmax", 1e9))
+                    or lc.y <= float(r.get("ymin", -1e9))
+                    or lc.y >= float(r.get("ymax", 1e9))
+                ):
+                    return True
+            elif rtype == "box":
+                if (
+                    float(r.get("xmin", -1e9)) <= lc.x <= float(r.get("xmax", 1e9))
+                    and float(r.get("ymin", -1e9)) <= lc.y <= float(r.get("ymax", 1e9))
+                    and float(r.get("zmin", -1e9)) <= lc.z <= float(r.get("zmax", 1e9))
+                ):
+                    return True
+        return False
+
+    return _is_protected
+
+
 def prune_trapped_wall_fins(
     mesh_objs: list[bpy.types.Object],
     *,
     object_prefixes: tuple[str, ...] = ("Arch_",),
     skip_objects: tuple[str, ...] = ("Architecture_emergency_stairs",),
     local_angle_rad: float = ATAN_1_3,
+    local_origin: tuple[float, float, float] = (56.996, -612.358, 0.0),
+    protect_regions: list[dict] | None = None,
     max_fin_area: float = 1.2,
+    max_min_edge: float = 0.45,
     max_cavity_width: float = 0.55,
     max_unobstructed_dist: float = 2.0,
     max_abort_rel: float = 0.03,
@@ -81,6 +122,7 @@ def prune_trapped_wall_fins(
     if not target_objs:
         return {}
 
+    is_protected = _build_local_protection_fn(protect_regions, local_origin, local_angle_rad)
     bvh = _build_combined_bvh(target_objs)
     dirs, (u_pos, u_neg), (v_pos, v_neg) = _build_local_26_dirs(local_angle_rad)
     ray_limit = max_unobstructed_dist + 0.5
@@ -110,12 +152,14 @@ def prune_trapped_wall_fins(
             if area < 1e-5 or area > max_fin_area:
                 continue
             min_edge = min((e.calc_length() for e in f.edges), default=0.0)
-            if min_edge > 0.45:
+            if min_edge > max_min_edge:
                 continue
             if f.normal.length < 1e-8:
                 continue
 
             c_world = mw @ f.calc_center_median()
+            if is_protected is not None and is_protected(c_world):
+                continue
             n_world = (m_rot @ f.normal).normalized()
 
             enclosed = True
@@ -199,10 +243,13 @@ def prune_floor_plenum_hidden_baffles(
         "Courtyard_Center_Ground_Tiles",
     ),
     local_angle_rad: float = ATAN_1_3,
+    local_origin: tuple[float, float, float] = (56.996, -612.358, 0.0),
+    protect_regions: list[dict] | None = None,
     max_plenum_height: float = 2.25,
+    max_xy_dist: float = 65.0,
     max_abort_rel: float = 0.25,
 ) -> dict[str, int]:
-    """Delete internal partition/baffle faces strictly buried inside sealed floor-ceiling plenums (<=2.25m clear)."""
+    """Delete internal partition/baffle faces strictly buried inside sealed floor-ceiling plenums."""
     all_mesh = [o for o in mesh_objs if o.type == "MESH"]
     target_objs = [
         o for o in all_mesh
@@ -214,6 +261,7 @@ def prune_floor_plenum_hidden_baffles(
     if not target_objs:
         return {}
 
+    is_protected = _build_local_protection_fn(protect_regions, local_origin, local_angle_rad)
     bvh = _build_combined_bvh(all_mesh)
     z_up = Vector((0.0, 0.0, 1.0))
     z_dn = Vector((0.0, 0.0, -1.0))
@@ -255,6 +303,8 @@ def prune_floor_plenum_hidden_baffles(
                 continue
 
             c_world = mw @ f.calc_center_median()
+            if is_protected is not None and is_protected(c_world):
+                continue
             in_plenum_both_sides = True
             for sign in (1.0, -1.0):
                 origin = c_world + n_world * (0.04 * sign)
@@ -263,7 +313,7 @@ def prune_floor_plenum_hidden_baffles(
                 if loc_u is None or loc_d is None or (float(dist_u) + float(dist_d)) > max_plenum_height:
                     in_plenum_both_sides = False
                     break
-                if any(bvh.ray_cast(origin, d, 65.0)[0] is None for d in xy_dirs):
+                if any(bvh.ray_cast(origin, d, max_xy_dist)[0] is None for d in xy_dirs):
                     in_plenum_both_sides = False
                     break
 

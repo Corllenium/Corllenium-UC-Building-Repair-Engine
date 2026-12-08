@@ -34,11 +34,24 @@
       "localOrigin": [56.996, -612.358, 0.0],
       "runDonorGraft": false,
       "h06MaxAbortRel": 0.05,
+      "h06MaxFinArea": 0.65,
+      "h06MaxMinEdge": 0.35,
+      "h06MaxCavityWidth": 0.35,
+      "h06MaxUnobstructedDist": 0.85,
       "prunePlenumBaffles": true,
+      "h06PlenumMaxHeight": 0.65,
+      "h06PlenumMaxXyDist": 5.0,
+      "h06ProtectRegions": [
+        {"type": "outside_xy", "xmin": -196.5, "xmax": -163.5, "ymin": 55.5, "ymax": 87.0},
+        {"type": "box", "xmin": -170.5, "xmax": -162.0, "ymin": 75.0, "ymax": 87.0},
+        {"type": "box", "xmin": -176.0, "xmax": -162.0, "ymin": 51.5, "ymax": 63.0},
+        {"type": "box", "xmin": -176.5, "xmax": -169.0, "ymin": 70.0, "ymax": 75.5},
+        {"type": "box", "xmin": -173.5, "xmax": -170.0, "ymin": 86.5, "ymax": 94.0}
+      ],
       "areaRegressionLimit": 0.25,
       "defaultInputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-Campus-Buildings-Only-IndoorNav-v1.0.0-Baseline-20261207.blend",
-      "defaultOutputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-MainInfra-Full-StudioFixed-CleanPBR-v2.7.0-20261208.blend",
-      "defaultQaDir": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\temp\\main_infra_v27\\qa"
+      "defaultOutputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-MainInfra-Full-StudioFixed-CleanPBR-v2.8.0-20261208.blend",
+      "defaultQaDir": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\temp\\main_infra_v28\\qa"
     },
     "PE": {
       "objectPrefixes": ["PE_", "PE "],

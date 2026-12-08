@@ -577,6 +577,7 @@ def _unify_main_infra_harrison_wall_texture(obj: bpy.types.Object, pbr_mats: dic
     m_local = Matrix.Translation(Vector((-56.996, 612.358, 0.0))) @ Matrix.Rotation(-math.atan(1.0 / 3.0), 4, "Z")
     w_to_l = m_local @ obj.matrix_world
     r_w_to_l = m_local.to_3x3() @ obj.matrix_world.to_3x3().inverted_safe().transposed()
+    dg_idx = mats.index(darkgreen_mat) if darkgreen_mat in mats else -1
 
     unified_cnt = 0
     is_wc = obj.name == "Main_Infrustructure_West_Connector"
@@ -584,6 +585,8 @@ def _unify_main_infra_harrison_wall_texture(obj: bpy.types.Object, pbr_mats: dic
         if p.material_index not in target_src_idxs:
             continue
         lc = w_to_l @ p.center
+        if is_wc and p.material_index == dg_idx and -203.10 <= lc.x <= -202.10 and 92.00 <= lc.y <= 93.20:
+            continue
         ln = (r_w_to_l @ p.normal).normalized() if p.normal.length > 1e-8 else Vector((0, 0, 1))
         if ln.z >= 0.70:
             continue
@@ -664,7 +667,7 @@ def _strip_west_connector_outside_orange_outline(obj: bpy.types.Object, pbr_mats
     _bisect_low(-212.0, -205.00, 92.855)
     _bisect_low(-205.00, -185.0, 93.985)
 
-    # Snap 4mm-stepped outer wall vertices & -204.95 / -209.95 cheek jitter cleanly onto canonical planes
+    # Snap 4mm-stepped outer wall vertices on -209.950 and z<=38.22 Y planes
     for v in bm.verts:
         if not v.is_valid:
             continue
@@ -674,11 +677,16 @@ def _strip_west_connector_outside_orange_outline(obj: bpy.types.Object, pbr_mats
                 v.co = mw_inv @ (m_inv @ Vector((lv.x, 92.850, lv.z)))
             elif -204.95 <= lv.x <= -197.90 and 93.960 <= lv.y <= 93.995:
                 v.co = mw_inv @ (m_inv @ Vector((lv.x, 93.980, lv.z)))
-        if -204.96 <= lv.x <= -204.94 and 92.10 <= lv.y <= 93.99 and 38.17 <= lv.z <= 39.28:
-            # Tuck step/backing verts 10mm inward (-204.940) so rebuilt flush -204.950 cheek has zero z-fight/h03 shift
-            v.co = mw_inv @ (m_inv @ Vector((-204.940, lv.y, lv.z)))
-        elif -209.955 <= lv.x <= -209.945 and 84.0 <= lv.y <= 93.0:
+        if -209.955 <= lv.x <= -209.945 and 84.0 <= lv.y <= 93.0:
             v.co = mw_inv @ (m_inv @ Vector((-209.950, lv.y, lv.z)))
+
+    def _sloped_curb_top(y: float) -> float:
+        if y <= 92.850:
+            return 39.200
+        if y >= 93.727:
+            return 38.887
+        t = (y - 92.850) / (93.727 - 92.850)
+        return 39.200 + (38.887 - 39.200) * t
 
     del_faces = []
     for f in bm.faces:
@@ -688,26 +696,32 @@ def _strip_west_connector_outside_orange_outline(obj: bpy.types.Object, pbr_mats
         if lc.z < 40.30 and ((lc.x < -205.00 and lc.y > 92.89) or lc.y > 94.02):
             del_faces.append(f)
             continue
-        # Strip overlapping white/amber curb & wall scraps along outer perimeter (preserving white stair guardrails z>=38.89 & patio deck y<93.72)
+        mat_name = obj.data.materials[f.material_index].name if f.material_index < len(obj.data.materials) else ""
+        pts_l = [w_to_l @ v.co for v in f.verts]
+        max_vz = max(p.z for p in pts_l)
+        min_vz = min(p.z for p in pts_l)
+        # Strip overlapping white/amber curb & wall scraps along outer perimeter (preserving white stair guardrails & column plinth)
         if -210.02 <= lc.x <= -204.955 and lc.y >= 92.595 and 38.17 <= lc.z <= 39.22:
             del_faces.append(f)
         elif -210.02 <= lc.x <= -209.90 and 92.09 <= lc.y <= 92.86 and 38.17 <= lc.z <= 38.83:
             del_faces.append(f)
-        elif -204.965 <= lc.x <= -204.935 and lc.y >= 92.60 and 38.17 <= lc.z <= 39.21:
-            mat_name = obj.data.materials[f.material_index].name if f.material_index < len(obj.data.materials) else ""
-            if lc.z <= 39.19 or "amber" in mat_name:
-                del_faces.append(f)
+        elif -204.960 <= lc.x <= -204.820 and 92.595 <= lc.y <= 93.850 and 38.17 <= lc.z <= _sloped_curb_top(lc.y) + 0.010 and max_vz <= 39.210:
+            del_faces.append(f)
+        elif -204.962 <= lc.x <= -204.935 and 92.05 <= lc.y <= 93.15 and 38.45 <= lc.z <= 39.205 and max(p.y for p in pts_l) > 92.855 and max_vz <= 39.210:
+            del_faces.append(f)
+        elif -203.332 <= lc.x <= -203.196 and 92.595 <= lc.y <= 93.850 and 38.63 <= lc.z <= _sloped_curb_top(lc.y) + 0.010 and max_vz <= 39.210:
+            del_faces.append(f)
         elif -204.96 <= lc.x <= -203.195 and lc.y >= 93.72 and 38.17 <= lc.z <= 38.895:
             del_faces.append(f)
         elif -203.205 <= lc.x <= -197.90 and lc.y >= 93.72 and 38.17 <= lc.z <= 38.72:
             del_faces.append(f)
-        elif -203.05 <= lc.x <= -201.90 and 92.05 <= lc.y <= 93.15:
-            mat_name = obj.data.materials[f.material_index].name if f.material_index < len(obj.data.materials) else ""
-            if "darkgreen" in mat_name and min((w_to_l @ v.co).z for v in f.verts) < 39.18:
-                for v in f.verts:
-                    lv = w_to_l @ v.co
-                    if lv.z < 39.20:
-                        v.co = mw_inv @ (m_inv @ Vector((lv.x, lv.y, 39.20)))
+        elif (
+            -202.952 <= lc.x <= -202.324
+            and 92.845 <= lc.y <= 93.105
+            and 38.68 <= lc.z <= 39.202
+            and not any(k in mat_name for k in ("plinth", "darkgreen", "ceramic", "stone"))
+        ):
+            del_faces.append(f)
     # Also clear any interior backing amber/white face in [-204.96..-203.195] reaching y>=93.72 below white guardrails (z<38.89)
     for f in list(bm.faces):
         if not f.is_valid or f in del_faces:
@@ -736,19 +750,43 @@ def _strip_west_connector_outside_orange_outline(obj: bpy.types.Object, pbr_mats
         _add_quad([(x0, y0, z0), (x0, y1, z0), (x0, y1, z1), (x0, y0, z1)], (-1.0, 0.0, 0.0), mat_idx)
         _add_quad([(x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1)], (1.0, 0.0, 0.0), mat_idx)
 
+    def _add_sloped_curb(
+        x0: float,
+        x1: float,
+        y0: float,
+        y1: float,
+        z0_bot: float,
+        z0_top: float,
+        z1_bot: float,
+        z1_top: float,
+        mat_idx: int,
+    ) -> None:
+        _add_quad([(x0, y0, z0_top), (x1, y0, z0_top), (x1, y1, z1_top), (x0, y1, z1_top)], (0.0, 0.31, 0.95), mat_idx)
+        _add_quad([(x0, y0, z0_bot), (x1, y0, z0_bot), (x1, y1, z1_bot), (x0, y1, z1_bot)], (0.0, -0.15, -0.98), mat_idx)
+        _add_quad([(x0, y0, z0_bot), (x0, y1, z1_bot), (x0, y1, z1_top), (x0, y0, z0_top)], (-1.0, 0.0, 0.0), mat_idx)
+        _add_quad([(x1, y0, z0_bot), (x1, y1, z1_bot), (x1, y1, z1_top), (x1, y0, z0_top)], (1.0, 0.0, 0.0), mat_idx)
+        _add_quad([(x0, y0, z0_bot), (x1, y0, z0_bot), (x1, y0, z0_top), (x0, y0, z0_top)], (0.0, -1.0, 0.0), mat_idx)
+        _add_quad([(x0, y1, z1_bot), (x1, y1, z1_bot), (x1, y1, z1_top), (x0, y1, z1_top)], (0.0, 1.0, 0.0), mat_idx)
+
     # 2. Seal base bottom skirt (30.20..31.20)
     _add_quad([(-209.950, 92.85, 30.20), (-204.95, 92.85, 30.20), (-204.95, 92.85, 31.20), (-209.950, 92.85, 31.20)], (0.0, 1.0, 0.0))
     _add_quad([(-204.95, 93.98, 30.20), (-197.95, 93.98, 30.20), (-197.95, 93.98, 31.20), (-204.95, 93.98, 31.20)], (0.0, 1.0, 0.0))
 
-    # 3. Clean upper white wall (38.18..curb_bottom) & solid watertight 6-sided amber curbs + closed end caps
+    # 3. Clean upper white wall strictly below curbs & solid smooth sloped/horizontal amber curbs
     _add_quad([(-209.950, 92.85, 38.18), (-204.95, 92.85, 38.18), (-204.95, 92.85, 38.825), (-209.950, 92.85, 38.825)], (0.0, 1.0, 0.0))
     _add_quad([(-209.950, 92.102, 38.18), (-209.950, 92.85, 38.18), (-209.950, 92.85, 38.825), (-209.950, 92.102, 38.825)], (-1.0, 0.0, 0.0))
     _add_quad([(-209.950, 92.102, 38.18), (-209.950, 92.85, 38.18), (-209.950, 92.102, 37.20)], (-1.0, 0.0, 0.0))
     _add_box(-209.950, -204.95, 92.60, 92.85, 38.825, 39.20, amber_idx)
 
-    # Stair landing clean white riser (38.18..38.70) & convex upper trapezoid cheek (38.70..39.20) flush on -204.950
-    _add_quad([(-204.95, 92.85, 38.18), (-204.95, 93.98, 38.18), (-204.95, 93.98, 38.70), (-204.95, 92.85, 38.70)], (-1.0, 0.0, 0.0))
-    _add_quad([(-204.95, 92.85, 38.70), (-204.95, 93.727, 38.70), (-204.95, 93.727, 38.887), (-204.95, 92.85, 39.20)], (-1.0, 0.0, 0.0))
+    # Left & right ramp sloped orange curb walls (follow exact ramp slope down to front horizontal curb)
+    _add_box(-204.95, -204.825, 92.60, 92.85, 38.825, 39.20, amber_idx)
+    _add_quad([(-204.95, 92.85, 38.18), (-204.95, 93.727, 38.18), (-204.95, 93.727, 38.70), (-204.95, 92.85, 38.825)], (-1.0, 0.0, 0.0))
+    _add_quad([(-204.95, 93.727, 38.18), (-204.95, 93.98, 38.18), (-204.95, 93.98, 38.70), (-204.95, 93.727, 38.70)], (-1.0, 0.0, 0.0))
+    _add_sloped_curb(-204.95, -204.825, 92.850, 93.727, 38.825, 39.200, 38.700, 38.887, amber_idx)
+
+    _add_box(-203.326, -203.200, 92.60, 92.85, 38.700, 39.200, amber_idx)
+    _add_sloped_curb(-203.326, -203.200, 92.850, 93.727, 38.700, 39.200, 38.700, 38.887, amber_idx)
+
     _add_quad([(-204.95, 93.98, 38.18), (-203.20, 93.98, 38.18), (-203.20, 93.98, 38.45), (-204.95, 93.98, 38.45)], (0.0, 1.0, 0.0))
     _add_quad([(-204.95, 93.98, 38.45), (-203.20, 93.98, 38.45), (-203.20, 93.98, 38.70), (-204.95, 93.98, 38.70)], (0.0, 1.0, 0.0))
     _add_box(-204.95, -203.20, 93.727, 93.98, 38.70, 38.887, amber_idx)
