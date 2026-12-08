@@ -1,0 +1,137 @@
+{
+  "version": 3,
+  "description": "Modular V2 Engine & Blender post-fix defect handler registry mapped to docs/defect-reference-kb/DEFECT-TAXONOMY.json",
+  "taxonomySource": "docs/defect-reference-kb/DEFECT-TAXONOMY.json",
+  "buildings": {
+    "ARCHI": {
+      "objectPrefixes": ["Arch_"],
+      "skipObjects": ["Architecture_emergency_stairs"],
+      "floorRegex": "Arch_(\\d+)F",
+      "localAngleRad": 0.3217505543966422,
+      "localOrigin": [56.996, -612.358, 0.0],
+      "runDonorGraft": true,
+      "defaultInputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-Architecture-Only-BaselineV1-CleanEdges-PBR-v2.1.0-20261208.blend",
+      "defaultOutputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-Architecture-Only-BaselineV1-PatchedClean-PBR-v2.3.0-20261208.blend",
+      "defaultQaDir": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\temp\\archi_v23_handlers\\qa"
+    },
+    "GYM": {
+      "objectPrefixes": ["Gymnasium_"],
+      "skipObjects": [],
+      "floorRegex": "Gymnasium_(\\d+)(?:st|nd|rd|th)",
+      "localAngleRad": 0.3217505543966422,
+      "localOrigin": [56.996, -612.358, 0.0],
+      "runDonorGraft": false,
+      "defaultInputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-Campus-Buildings-Only-IndoorNav-v1.0.0-Baseline-20261207.blend",
+      "defaultOutputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-Gymnasium-Only-BaselineV1-CleanPBR-v1.0.0-20261208.blend",
+      "defaultQaDir": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\temp\\gym_v10_handlers\\qa"
+    },
+    "MAIN_INFRA": {
+      "objectPrefixes": ["Main_Infrustructure_", "Main_Infra_", "SKP_Bridge_", "Courtyard_Center_Ground_Tiles"],
+      "skipObjects": [],
+      "h06SkipObjects": ["Main_Infra_Shield_Frontage"],
+      "floorRegex": "Main_Infrustructure_(\\d+)(?:st|nd|rd|th)",
+      "localAngleRad": 0.3217505543966422,
+      "localOrigin": [56.996, -612.358, 0.0],
+      "runDonorGraft": false,
+      "h06MaxAbortRel": 0.035,
+      "defaultInputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-Campus-Buildings-Only-IndoorNav-v1.0.0-Baseline-20261207.blend",
+      "defaultOutputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-MainInfra-Full-StudioFixed-CleanPBR-v2.3.0-20261208.blend",
+      "defaultQaDir": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\temp\\main_infra_v23\\qa"
+    },
+    "PE": {
+      "objectPrefixes": ["PE_", "PE "],
+      "skipObjects": [],
+      "floorRegex": "PE[_ ](\\d+)(?:F|st|nd|rd|th|ft)",
+      "localAngleRad": 0.3217505543966422,
+      "localOrigin": [56.996, -612.358, 0.0],
+      "runDonorGraft": false,
+      "defaultInputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-Campus-Buildings-Only-IndoorNav-v1.0.0-Baseline-20261207.blend",
+      "defaultOutputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-PE-Only-BaselineV1-CleanPBR-v1.0.0-20261208.blend",
+      "defaultQaDir": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\temp\\pe_v10\\qa"
+    },
+    "MAIN": {
+      "objectPrefixes": ["MAIN_BUILDING", "Main_1", "Main_2", "Main_3", "Main_6", "Main_7", "Main_8"],
+      "skipObjects": [],
+      "floorRegex": "Main_(\\d+)(?:F|st|nd|rd|th|ft)",
+      "localAngleRad": 0.0,
+      "localOrigin": [0.0, 0.0, 0.0],
+      "runDonorGraft": false,
+      "defaultInputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-Campus-Buildings-Only-IndoorNav-v1.0.0-Baseline-20261207.blend",
+      "defaultOutputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-MAIN-Only-BaselineV1-CleanPBR-v1.0.0-20261208.blend",
+      "defaultQaDir": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\temp\\main_v10\\qa"
+    },
+    "EDS": {
+      "objectPrefixes": ["EDS_", "Eds_"],
+      "skipObjects": [],
+      "floorRegex": "(?:EDS|Eds)_(\\d+)(?:F|st|nd|rd|th|ft)",
+      "localAngleRad": 0.0,
+      "localOrigin": [0.0, 0.0, 0.0],
+      "runDonorGraft": false,
+      "defaultInputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-Campus-Buildings-Only-IndoorNav-v1.0.0-Baseline-20261207.blend",
+      "defaultOutputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-EDS-Only-BaselineV1-CleanPBR-v1.0.0-20261208.blend",
+      "defaultQaDir": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\temp\\eds_v10\\qa"
+    },
+    "CHTM": {
+      "objectPrefixes": ["CHTM_", "Chtm_"],
+      "skipObjects": [],
+      "floorRegex": "(?:CHTM|Chtm)_(\\d+)(?:F|st|nd|rd|th|ft)",
+      "localAngleRad": 0.0,
+      "localOrigin": [0.0, 0.0, 0.0],
+      "runDonorGraft": false,
+      "defaultInputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-Campus-Buildings-Only-IndoorNav-v1.0.0-Baseline-20261207.blend",
+      "defaultOutputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-CHTM-Only-BaselineV1-CleanPBR-v1.0.0-20261208.blend",
+      "defaultQaDir": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\temp\\chtm_v10\\qa"
+    },
+    "BRS": {
+      "objectPrefixes": ["BRS_"],
+      "skipObjects": [],
+      "floorRegex": "BRS_(\\d+)(?:F|st|nd|rd|th|ft)",
+      "localAngleRad": 0.0,
+      "localOrigin": [0.0, 0.0, 0.0],
+      "runDonorGraft": false,
+      "defaultInputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-Campus-Buildings-Only-IndoorNav-v1.0.0-Baseline-20261207.blend",
+      "defaultOutputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-BRS-Only-BaselineV1-CleanPBR-v1.0.0-20261208.blend",
+      "defaultQaDir": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\temp\\brs_v10\\qa"
+    }
+  },
+  "pipelineOrder": [
+    "h01_graft_missing_exterior.py",
+    "h06_prune_trapped_wall_fins.py",
+    "h02_clean_flat_walls_and_tetris_seams.py",
+    "h03_fix_zfight_and_normals.py",
+    "h05_fix_floor_slab_pokethrough.py",
+    "h04_local_uvs_and_solid_colors.py"
+  ],
+  "handlers": {
+    "h01_graft_missing_exterior.py": {
+      "defects": ["D04", "D06", "D12", "D14"],
+      "summary": "Surgically grafts missing exterior wall/corner/stair blocks from verified clean_src/raw_zup_m donors inside building-local clip boxes onto UC-Campus-v1 PBR slots while leaving flat foundations untouched."
+    },
+    "h06_prune_trapped_wall_fins.py": {
+      "defects": ["D11"],
+      "summary": "Prunes small internal hollow-wall cavity fins and shelf shards via 26-ray local-axis BVH enclosure checks across all floors (<3% safety cap)."
+    },
+    "h02_clean_flat_walls_and_tetris_seams.py": {
+      "defects": ["D02", "D03", "D11", "D15", "D17"],
+      "summary": "Splits T-junction edges, welds same-hemisphere coplanar plane verts (0.5 mm), detaches non-manifold perpendicular T-faces, purges slivers (<1e-5 m2), dissolves stepped Tetris edges, removes collinear straight-border dots, and restricts cyan sharp_edge to >=25 deg corners and material seams."
+    },
+    "h03_fix_zfight_and_normals.py": {
+      "defects": ["D08", "D15", "D16", "D18"],
+      "summary": "Removes same-normal overlapping duplicate faces within 2.5 mm and widens back-to-back opposite-winding thin-wall offset to 6.0 mm using 2D point-in-polygon checks without recalc_face_normals."
+    },
+    "h05_fix_floor_slab_pokethrough.py": {
+      "defects": ["D09", "D15"],
+      "summary": "Resolves within-floor and cross-floor horizontal slab/wall-cap overlaps within +-20 mm in Z by deleting >=85%-covered buried caps and splitting+recessing partial overlaps by -15 mm."
+    },
+    "h04_local_uvs_and_solid_colors.py": {
+      "defects": ["D01", "D09", "D19"],
+      "summary": "Projects metric box UVs in building-local M_local coordinates (-atan(1/3)), enforces sRGB/Non-Color image tags and use_backface_culling=False, and syncs mat.diffuse_color from albedo for readable Solid viewport display."
+    }
+  },
+  "extendedDefectClasses": {
+    "D16": "Flipped exterior wall normals from blind recalc_face_normals on open/non-manifold architectural meshes",
+    "D17": "Stepped Tetris interior/wall triangulation lines, T-junction splits, and redundant collinear midpoint dots on flat surfaces",
+    "D18": "Workbench Solid diagonal z-fighting streaks on thin <2mm back-to-back two-sided walls or same-normal duplicate sheets",
+    "D19": "World-axis skewed UVs (18.43 deg diagonal floor tiles on rotated buildings) and un-synced grey Solid diffuse_color"
+  }
+}
