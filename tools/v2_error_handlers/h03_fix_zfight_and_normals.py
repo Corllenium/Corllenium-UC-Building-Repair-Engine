@@ -78,8 +78,8 @@ def fix_zfight_and_normals(
         x0, x1 = int(bb[0] // CELL), int(bb[1] // CELL)
         y0, y1 = int(bb[2] // CELL), int(bb[3] // CELL)
         z0, z1 = int(bb[4] // CELL), int(bb[5] // CELL)
-        if (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 1000:
-            # Clamp huge faces to coarse centroid neighborhood so they don't bloat every fine cell
+        if (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 12000:
+            # Clamp extreme building-wide faces to centroid cell while covering full floor slabs
             cx, cy, cz = int(c.x // CELL), int(c.y // CELL), int(c.z // CELL)
             grid.setdefault((cx, cy, cz), []).append(rec)
         else:
@@ -120,16 +120,18 @@ def fix_zfight_and_normals(
 
                 plane_dist = abs(float((c1 - c0).dot(n0)))
 
+                opp_limit = 0.0085 if abs(nz0) > 0.85 and a0 >= 0.2 and a1 >= 0.2 else 0.0025
+                opp_target = 0.012 if abs(nz0) > 0.85 and a0 >= 0.2 and a1 >= 0.2 else min_opposite_sep
                 if dot > 0.995 and plane_dist <= same_normal_tol:
                     ratio = a0 / max(a1, 1e-9)
                     max_bb_diff = max(abs(bb0[k] - bb1[k]) for k in range(6))
                     if 0.75 <= ratio <= 1.33 and max_bb_diff <= 0.06 and _point_in_face(c1, f0, n0):
                         to_delete.add(f1)
-                elif dot < -0.995 and plane_dist < 0.0025:
+                elif dot < -0.995 and plane_dist < opp_limit:
                     samples_1 = [c1] + [v.co for v in f1.verts[:4]]
                     samples_0 = [c0] + [v.co for v in f0.verts[:4]]
                     if any(_point_in_face(p, f0, n0) for p in samples_1) or any(_point_in_face(p, f1, n1) for p in samples_0):
-                        extra = min_opposite_sep - plane_dist
+                        extra = opp_target - plane_dist
                         if extra > 1e-4:
                             target_f = f1 if a1 <= a0 else f0
                             target_n = n1 if target_f == f1 else n0

@@ -24,7 +24,7 @@ from h04_local_uvs_and_solid_colors import (  # noqa: E402
     sync_materials_and_colorspaces,
 )
 from h05_fix_floor_slab_pokethrough import fix_floor_slab_pokethrough  # noqa: E402
-from h06_prune_trapped_wall_fins import prune_trapped_wall_fins  # noqa: E402
+from h06_prune_trapped_wall_fins import prune_floor_plenum_hidden_baffles, prune_trapped_wall_fins  # noqa: E402
 
 REGISTRY_PATH = THIS_DIR / "registry.json"
 
@@ -92,6 +92,14 @@ def run_building_handler_chain(
         max_abort_rel=float(profile.get("h06MaxAbortRel", 0.03)),
     )
 
+    plenum_res: dict[str, int] = {}
+    if profile.get("prunePlenumBaffles", False):
+        plenum_res = prune_floor_plenum_hidden_baffles(
+            targets,
+            object_prefixes=prefixes,
+            local_angle_rad=local_angle,
+        )
+
     h03_totals: dict[str, dict[str, int]] = {}
     for o in targets:
         clean_flat_walls_and_tetris_seams(o)
@@ -107,7 +115,7 @@ def run_building_handler_chain(
     uc_tiles = load_uc_tile_sizes() if run_uvs else None
     floors_res: dict[str, dict[str, int]] = {}
     for o in targets:
-        h02_res = clean_flat_walls_and_tetris_seams(o, do_weld_and_detach=False)
+        h02_res = clean_flat_walls_and_tetris_seams(o, do_weld_and_detach=True)
         if run_uvs:
             apply_local_metric_box_uvs(
                 o,
@@ -121,6 +129,7 @@ def run_building_handler_chain(
         "targets": len(targets),
         "graft": graft_res,
         "fins": fins_res,
+        "plenum": plenum_res,
         "h03": h03_totals,
         "h05": h05_res,
         "floors": floors_res,

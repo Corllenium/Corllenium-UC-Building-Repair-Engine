@@ -282,7 +282,7 @@ def _trim_main_infra_baseline_shell(scene: bpy.types.Scene) -> None:
     bm.from_mesh(b.data)
     bm.normal_update()
 
-    # Bisect at z=40.645 (clear below), z=44.198 inside Shield_Frontage XY footprint, and z=65.775 (Roof boundary)
+    # Bisect at z=40.645 (clear below EXCEPT Harrison black lobby stairs), z=44.198 inside Shield_Frontage XY, and z=65.775
     p_co = mw_inv @ (m_inv @ Vector((-180.0, 80.0, 40.645)))
     p_no = (mw_inv.to_3x3() @ m_inv.to_3x3() @ Vector((0.0, 0.0, -1.0))).normalized()
     bmesh.ops.bisect_plane(
@@ -290,7 +290,8 @@ def _trim_main_infra_baseline_shell(scene: bpy.types.Scene) -> None:
         geom=list(bm.faces) + list(bm.edges) + list(bm.verts),
         plane_co=p_co,
         plane_no=p_no,
-        clear_outer=True,
+        clear_outer=False,
+        clear_inner=False,
         dist=0.001,
     )
 
@@ -333,6 +334,10 @@ def _trim_main_infra_baseline_shell(scene: bpy.types.Scene) -> None:
         if not f.is_valid:
             continue
         c = w2l @ f.calc_center_median()
+        in_harrison_stairs = -172.20 <= c.x <= -170.75 and 87.60 <= c.y <= 93.10 and 37.00 <= c.z <= 40.70
+        if c.z < 40.645 and not in_harrison_stairs:
+            del_f.append(f)
+            continue
         if c.z >= 65.78:
             del_f.append(f)
             continue
@@ -398,6 +403,10 @@ def _trim_and_dedupe_sciene_a_2(scene: bpy.types.Scene) -> None:
         if not f.is_valid:
             continue
         c = w2l_2 @ f.calc_center_median()
+        # Strip detached SW chamfer floating wall remnants extending outside Studio 2F (x<=-195.85, y<=56.15)
+        if c.x <= -195.85 and c.y <= 56.15 and c.z >= 40.65:
+            dup_faces.append(f)
+            continue
         n = (r2 @ f.normal).normalized() if f.normal.length > 1e-8 else Vector((0, 0, 1))
         key = (round(c.x * 12), round(c.y * 12), round(c.z * 25), round(n.x), round(n.y), round(n.z))
         if key in ref_keys:
@@ -415,6 +424,31 @@ def _trim_and_dedupe_sciene_a_2(scene: bpy.types.Scene) -> None:
     if len(f2.data.polygons) > 0:
         f2.data.polygons.foreach_set("use_smooth", [False] * len(f2.data.polygons))
     print(f"MAIN_INFRA_SCIENE_A_2_CAP: removed_dups={len(dup_faces)} remaining_polys={len(f2.data.polygons)}", flush=True)
+
+    # Strip matching detached SW corner hover strip in Sciene_A_Floor_plan_3_obj (z=43.20 outside SW bay)
+    f3 = bpy.data.objects.get("Sciene_A_Floor_plan_3_obj")
+    if f3 is not None and f3.type == "MESH":
+        w2l_3 = m_local @ f3.matrix_world
+        bm3 = bmesh.new()
+        bm3.from_mesh(f3.data)
+        bm3.normal_update()
+        sw3 = [
+            f for f in bm3.faces
+            if f.is_valid
+            and (w2l_3 @ f.calc_center_median()).x <= -195.85
+            and (w2l_3 @ f.calc_center_median()).y <= 56.20
+            and (w2l_3 @ f.calc_center_median()).z <= 43.25
+        ]
+        if sw3:
+            bmesh.ops.delete(bm3, geom=sw3, context="FACES")
+            for v in list(bm3.verts):
+                if v.is_valid and not v.link_faces:
+                    bm3.verts.remove(v)
+            bm3.normal_update()
+            bm3.to_mesh(f3.data)
+            f3.data.update()
+            print(f"MAIN_INFRA_SCIENE_A_3_SW_CAP: removed={len(sw3)}", flush=True)
+        bm3.free()
 
 
 def _add_clean_harrison_lower_retaining_wall(obj: bpy.types.Object, pbr_mats: dict[str, bpy.types.Material]) -> None:
@@ -477,9 +511,9 @@ def _load_main_infra_studio_fixed_assembly(scene: bpy.types.Scene) -> None:
     assert INDOORNAV_V21_BLEND.is_file(), f"Missing IndoorNav v2.1 blend: {INDOORNAV_V21_BLEND}"
     assert MERGED_V3_BLEND.is_file(), f"Missing Merged-v3 blend: {MERGED_V3_BLEND}"
 
-    # Remove ONLY Baseline objects superseded by Studio 1F; keep Sciene_A_Floor_plan_2_obj upper soffit cap & Main_Infrustructure_Building
+    # Remove ONLY Baseline objects superseded by Studio 1F + degenerate 3_obj1 scraps; keep Sciene_A_2_obj cap & Building
     for o in list(bpy.data.objects):
-        if o.name in ("Main_Infrustructure_1st_floor", "Sciene_A_Floor_plan_2_obj1") or o.name.startswith("Courtyard_Center_Ground_Tiles"):
+        if o.name in ("Main_Infrustructure_1st_floor", "Sciene_A_Floor_plan_2_obj1", "Sciene_A_Floor_plan_3_obj1") or o.name.startswith("Courtyard_Center_Ground_Tiles"):
             bpy.data.objects.remove(o, do_unlink=True)
 
     _trim_main_infra_baseline_shell(scene)
@@ -630,7 +664,7 @@ def _strip_west_connector_outside_orange_outline(obj: bpy.types.Object, pbr_mats
     _bisect_low(-212.0, -205.00, 92.855)
     _bisect_low(-205.00, -185.0, 93.985)
 
-    # Snap 4mm-stepped outer wall vertices (93.976->93.980, 92.852->92.850) strictly below curb bottom
+    # Snap 4mm-stepped outer wall vertices & -204.95 / -209.95 cheek jitter cleanly onto canonical planes
     for v in bm.verts:
         if not v.is_valid:
             continue
@@ -640,6 +674,11 @@ def _strip_west_connector_outside_orange_outline(obj: bpy.types.Object, pbr_mats
                 v.co = mw_inv @ (m_inv @ Vector((lv.x, 92.850, lv.z)))
             elif -204.95 <= lv.x <= -197.90 and 93.960 <= lv.y <= 93.995:
                 v.co = mw_inv @ (m_inv @ Vector((lv.x, 93.980, lv.z)))
+        if -204.96 <= lv.x <= -204.94 and 92.10 <= lv.y <= 93.99 and 38.17 <= lv.z <= 39.28:
+            # Tuck step/backing verts 10mm inward (-204.940) so rebuilt flush -204.950 cheek has zero z-fight/h03 shift
+            v.co = mw_inv @ (m_inv @ Vector((-204.940, lv.y, lv.z)))
+        elif -209.955 <= lv.x <= -209.945 and 84.0 <= lv.y <= 93.0:
+            v.co = mw_inv @ (m_inv @ Vector((-209.950, lv.y, lv.z)))
 
     del_faces = []
     for f in bm.faces:
@@ -656,7 +695,7 @@ def _strip_west_connector_outside_orange_outline(obj: bpy.types.Object, pbr_mats
             del_faces.append(f)
         elif -204.965 <= lc.x <= -204.935 and lc.y >= 92.60 and 38.17 <= lc.z <= 39.21:
             mat_name = obj.data.materials[f.material_index].name if f.material_index < len(obj.data.materials) else ""
-            if lc.z <= 38.885 or "amber" in mat_name:
+            if lc.z <= 39.19 or "amber" in mat_name:
                 del_faces.append(f)
         elif -204.96 <= lc.x <= -203.195 and lc.y >= 93.72 and 38.17 <= lc.z <= 38.895:
             del_faces.append(f)
@@ -698,18 +737,18 @@ def _strip_west_connector_outside_orange_outline(obj: bpy.types.Object, pbr_mats
         _add_quad([(x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1)], (1.0, 0.0, 0.0), mat_idx)
 
     # 2. Seal base bottom skirt (30.20..31.20)
-    _add_quad([(-209.951, 92.85, 30.20), (-204.95, 92.85, 30.20), (-204.95, 92.85, 31.20), (-209.951, 92.85, 31.20)], (0.0, 1.0, 0.0))
+    _add_quad([(-209.950, 92.85, 30.20), (-204.95, 92.85, 30.20), (-204.95, 92.85, 31.20), (-209.950, 92.85, 31.20)], (0.0, 1.0, 0.0))
     _add_quad([(-204.95, 93.98, 30.20), (-197.95, 93.98, 30.20), (-197.95, 93.98, 31.20), (-204.95, 93.98, 31.20)], (0.0, 1.0, 0.0))
 
     # 3. Clean upper white wall (38.18..curb_bottom) & solid watertight 6-sided amber curbs + closed end caps
-    _add_quad([(-209.951, 92.85, 38.18), (-204.95, 92.85, 38.18), (-204.95, 92.85, 38.825), (-209.951, 92.85, 38.825)], (0.0, 1.0, 0.0))
-    _add_quad([(-209.951, 92.102, 38.18), (-209.951, 92.85, 38.18), (-209.951, 92.85, 38.825), (-209.951, 92.102, 38.825)], (-1.0, 0.0, 0.0))
-    _add_quad([(-209.951, 92.102, 38.18), (-209.951, 92.85, 38.18), (-209.951, 92.102, 37.20)], (-1.0, 0.0, 0.0))
-    _add_box(-209.951, -204.95, 92.60, 92.85, 38.825, 39.20, amber_idx)
+    _add_quad([(-209.950, 92.85, 38.18), (-204.95, 92.85, 38.18), (-204.95, 92.85, 38.825), (-209.950, 92.85, 38.825)], (0.0, 1.0, 0.0))
+    _add_quad([(-209.950, 92.102, 38.18), (-209.950, 92.85, 38.18), (-209.950, 92.85, 38.825), (-209.950, 92.102, 38.825)], (-1.0, 0.0, 0.0))
+    _add_quad([(-209.950, 92.102, 38.18), (-209.950, 92.85, 38.18), (-209.950, 92.102, 37.20)], (-1.0, 0.0, 0.0))
+    _add_box(-209.950, -204.95, 92.60, 92.85, 38.825, 39.20, amber_idx)
 
-    # Stair landing clean white riser (38.18..38.70) & single unbroken level amber curb bar (38.70..38.887)
+    # Stair landing clean white riser (38.18..38.70) & convex upper trapezoid cheek (38.70..39.20) flush on -204.950
     _add_quad([(-204.95, 92.85, 38.18), (-204.95, 93.98, 38.18), (-204.95, 93.98, 38.70), (-204.95, 92.85, 38.70)], (-1.0, 0.0, 0.0))
-    _add_quad([(-204.95, 92.85, 38.70), (-204.95, 93.727, 38.70), (-204.95, 93.727, 38.887), (-204.95, 92.85, 38.887)], (-1.0, 0.0, 0.0))
+    _add_quad([(-204.95, 92.85, 38.70), (-204.95, 93.727, 38.70), (-204.95, 93.727, 38.887), (-204.95, 92.85, 39.20)], (-1.0, 0.0, 0.0))
     _add_quad([(-204.95, 93.98, 38.18), (-203.20, 93.98, 38.18), (-203.20, 93.98, 38.45), (-204.95, 93.98, 38.45)], (0.0, 1.0, 0.0))
     _add_quad([(-204.95, 93.98, 38.45), (-203.20, 93.98, 38.45), (-203.20, 93.98, 38.70), (-204.95, 93.98, 38.70)], (0.0, 1.0, 0.0))
     _add_box(-204.95, -203.20, 93.727, 93.98, 38.70, 38.887, amber_idx)
@@ -1302,11 +1341,14 @@ def main() -> int:
 
     chain_res = run_building_handler_chain(objs, profile, run_uvs=True, run_graft=False)
     print(f"{bldg}_H06_FINS:", chain_res["fins"], flush=True)
+    if chain_res.get("plenum"):
+        print(f"{bldg}_H06_PLENUM:", chain_res["plenum"], flush=True)
     print(f"{bldg}_H05_D15:", chain_res["h05"], flush=True)
 
     d15_after = _count_d15_overlaps(objs)
     print(f"{bldg}_D15_OVERLAP_METRICS: same {d15_before[0]}->{d15_after[0]} cross {d15_before[1]}->{d15_after[1]}", flush=True)
 
+    area_limit = float(profile.get("areaRegressionLimit", 0.050))
     for o in objs:
         aft = _measure_mesh_stats(o)
         bef = before_stats[o.name]
@@ -1317,7 +1359,7 @@ def main() -> int:
         )
         if not (bldg == "MAIN_INFRA" and o.name in ("Main_Infrustructure_West_Connector", "Main_Infrustructure_Building")):
             if bef["area_m2"] >= 25.0:
-                assert rel_area_diff < 0.050, f"{o.name}: area regression {rel_area_diff:.5f}"
+                assert rel_area_diff < area_limit, f"{o.name}: area regression {rel_area_diff:.5f} >= {area_limit}"
                 assert bbox_drift <= 0.020, f"{o.name}: bbox drift {bbox_drift:.4f}m"
             elif bef["area_m2"] > 1.0:
                 assert abs(aft["area_m2"] - bef["area_m2"]) < 2.0, f"{o.name}: small-obj area delta"

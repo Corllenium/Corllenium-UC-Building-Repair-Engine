@@ -185,3 +185,111 @@ def prune_trapped_wall_fins(
         results[obj.name] = deleted_cnt
 
     return results
+
+
+def prune_floor_plenum_hidden_baffles(
+    mesh_objs: list[bpy.types.Object],
+    *,
+    object_prefixes: tuple[str, ...] = ("Main_Infrustructure_", "Sciene_A_"),
+    skip_objects: tuple[str, ...] = (
+        "Main_Infra_Shield_Frontage",
+        "Main_Infra_Roof_Ceiling",
+        "Main_Infrustructure_West_Connector",
+        "SKP_Bridge_Only",
+        "Courtyard_Center_Ground_Tiles",
+    ),
+    local_angle_rad: float = ATAN_1_3,
+    max_plenum_height: float = 2.25,
+    max_abort_rel: float = 0.25,
+) -> dict[str, int]:
+    """Delete internal partition/baffle faces strictly buried inside sealed floor-ceiling plenums (<=2.25m clear)."""
+    all_mesh = [o for o in mesh_objs if o.type == "MESH"]
+    target_objs = [
+        o for o in all_mesh
+        if o.name not in skip_objects
+        and not o.name.startswith("SKP_Bridge_")
+        and not o.name.startswith("Courtyard_")
+        and (not object_prefixes or any(o.name.startswith(p) for p in object_prefixes))
+    ]
+    if not target_objs:
+        return {}
+
+    bvh = _build_combined_bvh(all_mesh)
+    z_up = Vector((0.0, 0.0, 1.0))
+    z_dn = Vector((0.0, 0.0, -1.0))
+    rot_campus = Matrix.Rotation(local_angle_rad, 3, "Z")
+    xy_dirs = [
+        (rot_campus @ Vector((math.cos(a), math.sin(a), 0.0))).normalized()
+        for a in (0.0, math.pi * 0.25, math.pi * 0.5, math.pi * 0.75, math.pi, math.pi * 1.25, math.pi * 1.5, math.pi * 1.75)
+    ]
+    skip_plenum_mats = SKIP_MAT_TOKENS + ("wood", "floor", "ceramic")
+    results: dict[str, int] = {}
+
+    for obj in target_objs:
+        me = obj.data
+        mw = obj.matrix_world
+        m_rot = mw.to_3x3()
+        bm = bmesh.new()
+        bm.from_mesh(me)
+        bm.normal_update()
+        bm.faces.ensure_lookup_table()
+
+        total_area = 0.0
+        deleted_area = 0.0
+        flagged: list[bmesh.types.BMFace] = []
+        mats = [(m.name.lower() if m else "") for m in me.materials]
+
+        for f in bm.faces:
+            area = f.calc_area()
+            total_area += area
+            if area < 1e-5 or f.normal.length < 1e-8:
+                continue
+            mlow = mats[f.material_index] if 0 <= f.material_index < len(mats) else ""
+            if any(tok in mlow for tok in skip_plenum_mats):
+                continue
+            n_world = (m_rot @ f.normal).normalized()
+            if abs(n_world.z) >= 0.70:
+                continue
+            wzs = [(mw @ v.co).z for v in f.verts]
+            if max(wzs) - min(wzs) > max_plenum_height:
+                continue
+
+            c_world = mw @ f.calc_center_median()
+            in_plenum_both_sides = True
+            for sign in (1.0, -1.0):
+                origin = c_world + n_world * (0.04 * sign)
+                loc_u, _nu, _iu, dist_u = bvh.ray_cast(origin, z_up, max_plenum_height)
+                loc_d, _nd, _id, dist_d = bvh.ray_cast(origin, z_dn, max_plenum_height)
+                if loc_u is None or loc_d is None or (float(dist_u) + float(dist_d)) > max_plenum_height:
+                    in_plenum_both_sides = False
+                    break
+                if any(bvh.ray_cast(origin, d, 65.0)[0] is None for d in xy_dirs):
+                    in_plenum_both_sides = False
+                    break
+
+            if in_plenum_both_sides:
+                flagged.append(f)
+                deleted_area += area
+
+        if total_area >= 25.0 and flagged:
+            rel_del = deleted_area / total_area
+            assert rel_del < max_abort_rel, (
+                f"{obj.name}: plenum prune safety abort - flagged {rel_del:.4f} >= {max_abort_rel * 100.0:.1f}%"
+            )
+
+        deleted_cnt = len(flagged)
+        if flagged:
+            bmesh.ops.delete(bm, geom=flagged, context="FACES")
+            for v in list(bm.verts):
+                if not v.link_faces:
+                    bm.verts.remove(v)
+            bm.normal_update()
+            bm.to_mesh(me)
+            me.update()
+            if len(me.polygons) > 0:
+                me.polygons.foreach_set("use_smooth", [False] * len(me.polygons))
+
+        bm.free()
+        results[obj.name] = deleted_cnt
+
+    return results

@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import bmesh
 import bpy
+from mathutils import Vector
 
 SHARP_ANGLE_RAD = math.radians(25.0)
 
@@ -74,22 +75,30 @@ def _can_merge_convex(
         va = ring[idx - 1].co
         vb = ring[idx].co
         vc = ring[(idx + 1) % m].co
-        if (vb - va).cross(vc - vb).dot(n) < -1e-4:
+        d0 = vb - va
+        d1 = vc - vb
+        l0 = d0.length
+        l1 = d1.length
+        if l0 < 1e-7 or l1 < 1e-7:
+            return False
+        if (d0 / l0).cross(d1 / l1).dot(n) < -1e-3:
             return False
     return True
 
 
-def _dissolve_convex_coplanar_batch(bm: bmesh.types.BMesh, max_rounds: int = 8) -> int:
-    """Iteratively dissolve coplanar same-material edges ONLY when the merged face remains strictly convex."""
+def _dissolve_convex_coplanar_batch(bm: bmesh.types.BMesh, max_rounds: int = 12) -> int:
+    """Iteratively dissolve coplanar same-material edges ONLY when merged face remains strictly convex (quads first)."""
     dissolved = 0
-    for _ in range(max_rounds):
+    for r_idx in range(max_rounds):
         used_faces: set[bmesh.types.BMFace] = set()
         batch: list[bmesh.types.BMEdge] = []
+        tri_first = r_idx < 3
+        cands: list[tuple[int, bmesh.types.BMEdge, bmesh.types.BMFace, bmesh.types.BMFace]] = []
         for e in bm.edges:
             if not e.is_valid or len(e.link_faces) != 2:
                 continue
             f0, f1 = e.link_faces[0], e.link_faces[1]
-            if f0 == f1 or f0 in used_faces or f1 in used_faces:
+            if f0 == f1:
                 continue
             if f0.material_index != f1.material_index:
                 continue
@@ -98,9 +107,17 @@ def _dissolve_convex_coplanar_batch(bm: bmesh.types.BMesh, max_rounds: int = 8) 
             if f0.normal.dot(f1.normal) < 0.99985:
                 continue
             if _can_merge_convex(f0, f1, e, f0.normal.normalized()):
-                used_faces.add(f0)
-                used_faces.add(f1)
-                batch.append(e)
+                # Prefer triangle-pair -> quad merges first so diagonal grid tris merge cleanly into rects
+                prio = 0 if (len(f0.verts) == 3 and len(f1.verts) == 3) else (1 if min(len(f0.verts), len(f1.verts)) == 3 else 2)
+                cands.append((prio, e, f0, f1))
+        if tri_first:
+            cands.sort(key=lambda t: t[0])
+        for _prio, e, f0, f1 in cands:
+            if f0 in used_faces or f1 in used_faces:
+                continue
+            used_faces.add(f0)
+            used_faces.add(f1)
+            batch.append(e)
         if not batch:
             break
         e_before = len(bm.edges)
@@ -141,7 +158,7 @@ def count_sharp_edges(me: bpy.types.Mesh) -> int:
 def clean_flat_walls_and_tetris_seams(
     obj: bpy.types.Object,
     *,
-    weld_dist: float = 0.0005,
+    weld_dist: float = 0.002,
     min_tri_area: float = 1e-5,
     sharp_deg: float = 25.0,
     do_weld_and_detach: bool = True,
@@ -210,6 +227,40 @@ def clean_flat_walls_and_tetris_seams(
             mlow = mat_names_low[mat_idx] if 0 <= mat_idx < len(mat_names_low) else ""
             skip_t_split = any(tok in mlow for tok in ("truss", "metal", "railing"))
 
+            # B0: Flatten <=2.5mm SketchUp vertex jitter onto shared plane before T-splits & welds
+            valid_pre = [f for f in grp_faces if f.is_valid and f.normal.length > 1e-8]
+            if not skip_t_split and len(valid_pre) >= 2:
+                n_acc = Vector((0.0, 0.0, 0.0))
+                d_acc = 0.0
+                w_acc = 0.0
+                for f in valid_pre:
+                    fa = max(f.calc_area(), 1e-6)
+                    fn = f.normal.normalized()
+                    n_acc += fn * fa
+                    w_acc += fa
+                if n_acc.length > 1e-8 and w_acc > 1e-8:
+                    nu_flat = n_acc.normalized()
+                    for f in valid_pre:
+                        fa = max(f.calc_area(), 1e-6)
+                        d_acc += float(nu_flat.dot(f.calc_center_median())) * fa
+                    mean_d = d_acc / w_acc
+                    for v in {v for f in valid_pre for v in f.verts if v.is_valid}:
+                        if not v.link_faces:
+                            continue
+                        if not all(
+                            lf.normal.length > 1e-8
+                            and (
+                                lf.normal.normalized().dot(nu_flat) >= 0.9994
+                                or abs(lf.normal.normalized().dot(nu_flat)) <= 0.08
+                            )
+                            for lf in v.link_faces
+                        ):
+                            continue
+                        delta_d = float(nu_flat.dot(v.co) - mean_d)
+                        if 0.0 < abs(delta_d) <= 0.0025:
+                            v.co -= nu_flat * delta_d
+                    bm.normal_update()
+
             # B1a: O(N) spatial-hashed T-junction splits on seam/boundary edges (skip trusses/metal/railing)
             if not skip_t_split:
                 for _split_pass in range(2):
@@ -240,12 +291,12 @@ def clean_flat_walls_and_tetris_seams(
                         seg_len2 = seg.length_squared
                         if seg_len2 < 4e-6:  # < 2 mm
                             continue
-                        ex0 = min(v0.co.x, v1.co.x) - 0.0015
-                        ex1 = max(v0.co.x, v1.co.x) + 0.0015
-                        ey0 = min(v0.co.y, v1.co.y) - 0.0015
-                        ey1 = max(v0.co.y, v1.co.y) + 0.0015
-                        ez0 = min(v0.co.z, v1.co.z) - 0.0015
-                        ez1 = max(v0.co.z, v1.co.z) + 0.0015
+                        ex0 = min(v0.co.x, v1.co.x) - 0.0025
+                        ex1 = max(v0.co.x, v1.co.x) + 0.0025
+                        ey0 = min(v0.co.y, v1.co.y) - 0.0025
+                        ey1 = max(v0.co.y, v1.co.y) + 0.0025
+                        ez0 = min(v0.co.z, v1.co.z) - 0.0025
+                        ez1 = max(v0.co.z, v1.co.z) + 0.0025
                         best_t = None
                         gx0, gx1 = int(ex0 // 1.0), int(ex1 // 1.0)
                         gy0, gy1 = int(ey0 // 1.0), int(ey1 // 1.0)
@@ -262,7 +313,7 @@ def clean_flat_walls_and_tetris_seams(
                                         t = float((co - v0.co).dot(seg) / seg_len2)
                                         if 0.001 < t < 0.999:
                                             proj = v0.co + seg * t
-                                            if (co - proj).length < 0.001:
+                                            if (co - proj).length < 0.002:
                                                 best_t = t
                                                 break
                                     if best_t is not None:
@@ -389,7 +440,7 @@ def clean_flat_walls_and_tetris_seams(
     # Pass C + D loop (3 rounds): Strictly convex coplanar dissolves + strictly collinear 2-edge dots
     collinear_cnt = 0
     for _round in range(3):
-        round_edges = _dissolve_convex_coplanar_batch(bm, max_rounds=4)
+        round_edges = _dissolve_convex_coplanar_batch(bm, max_rounds=10)
         dissolved_edges += round_edges
 
         collinear_vs: list[bmesh.types.BMVert] = []

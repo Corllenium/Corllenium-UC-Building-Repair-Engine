@@ -33,14 +33,14 @@ BUILDING_SOURCES: list[tuple[str, pathlib.Path, tuple[str, ...]]] = [
     (
         "BLD_MAIN_INFRA",
         pathlib.Path(
-            r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Full-StudioFixed-CleanPBR-v2.6.0-20261208.blend"
+            r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Full-StudioFixed-CleanPBR-v2.7.0-20261208.blend"
         ),
         ("Main_Infrustructure_", "Main_Infra_", "Sciene_A_"),
     ),
     (
         "BLD_BRIDGE_PLATFORM",
         pathlib.Path(
-            r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Full-StudioFixed-CleanPBR-v2.6.0-20261208.blend"
+            r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Full-StudioFixed-CleanPBR-v2.7.0-20261208.blend"
         ),
         ("SKP_Bridge_", "Courtyard_Center_Ground_Tiles"),
     ),
@@ -82,9 +82,9 @@ BUILDING_SOURCES: list[tuple[str, pathlib.Path, tuple[str, ...]]] = [
 ]
 
 OUT_BLEND = pathlib.Path(
-    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v1.4.0-20261208.blend"
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v1.5.0-20261208.blend"
 )
-QA_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\campus_combined_all8_v14\qa")
+QA_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\campus_combined_all8_v15\qa")
 DUP_SUFFIX_RE = re.compile(r"\.\d{3}$")
 
 
@@ -241,7 +241,7 @@ def main() -> int:
     expected_counts = {
         "BLD_ARCHI": 8,
         "BLD_GYM": 5,
-        "BLD_MAIN_INFRA": 12,
+        "BLD_MAIN_INFRA": 11,
         "BLD_BRIDGE_PLATFORM": 2,
         "BLD_PE": 9,
         "BLD_MAIN": 8,
@@ -249,7 +249,7 @@ def main() -> int:
         "BLD_CHTM": 12,
         "BLD_BRS": 14,
     }
-    assert len(all_meshes) == 81, f"Expected 81 mesh objects, got {len(all_meshes)}"
+    assert len(all_meshes) == 80, f"Expected 80 mesh objects, got {len(all_meshes)}"
     for col_name, exp_cnt in expected_counts.items():
         got_cnt = len(collections[col_name].objects)
         assert got_cnt == exp_cnt, f"Expected {exp_cnt} objects in {col_name}, got {got_cnt}"
