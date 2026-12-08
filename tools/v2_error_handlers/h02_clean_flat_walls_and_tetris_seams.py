@@ -39,6 +39,96 @@ def _dissolve_verts_safe(bm: bmesh.types.BMesh, verts: list[bmesh.types.BMVert])
         _dissolve_verts_safe(bm, valid[mid:])
 
 
+def _can_merge_convex(
+    f0: bmesh.types.BMFace, f1: bmesh.types.BMFace, e: bmesh.types.BMEdge, n
+) -> bool:
+    """Return True iff merging f0 and f1 across shared edge e yields a strictly convex simple polygon."""
+    if len(set(f0.verts) & set(f1.verts)) != 2:
+        return False
+    v0, v1 = e.verts[0], e.verts[1]
+    vs0 = list(f0.verts)
+    k0 = len(vs0)
+    i0 = vs0.index(v0)
+    vs1 = list(f1.verts)
+    k1 = len(vs1)
+    if vs0[(i0 + 1) % k0] == v1:
+        p0 = [vs0[(i0 + 1 + j) % k0] for j in range(k0)]
+        i1 = vs1.index(v1)
+        if vs1[(i1 + 1) % k1] != v0:
+            return False
+        p1 = [vs1[(i1 + 1 + j) % k1] for j in range(k1)]
+    else:
+        i0b = vs0.index(v1)
+        if vs0[(i0b + 1) % k0] != v0:
+            return False
+        p0 = [vs0[(i0b + 1 + j) % k0] for j in range(k0)]
+        i1 = vs1.index(v0)
+        if vs1[(i1 + 1) % k1] != v1:
+            return False
+        p1 = [vs1[(i1 + 1 + j) % k1] for j in range(k1)]
+    ring = p0[:-1] + p1[:-1]
+    if len(ring) < 3 or len(set(ring)) != len(ring):
+        return False
+    m = len(ring)
+    for idx in range(m):
+        va = ring[idx - 1].co
+        vb = ring[idx].co
+        vc = ring[(idx + 1) % m].co
+        if (vb - va).cross(vc - vb).dot(n) < -1e-4:
+            return False
+    return True
+
+
+def _dissolve_convex_coplanar_batch(bm: bmesh.types.BMesh, max_rounds: int = 8) -> int:
+    """Iteratively dissolve coplanar same-material edges ONLY when the merged face remains strictly convex."""
+    dissolved = 0
+    for _ in range(max_rounds):
+        used_faces: set[bmesh.types.BMFace] = set()
+        batch: list[bmesh.types.BMEdge] = []
+        for e in bm.edges:
+            if not e.is_valid or len(e.link_faces) != 2:
+                continue
+            f0, f1 = e.link_faces[0], e.link_faces[1]
+            if f0 == f1 or f0 in used_faces or f1 in used_faces:
+                continue
+            if f0.material_index != f1.material_index:
+                continue
+            if f0.normal.length < 1e-8 or f1.normal.length < 1e-8:
+                continue
+            if f0.normal.dot(f1.normal) < 0.99985:
+                continue
+            if _can_merge_convex(f0, f1, e, f0.normal.normalized()):
+                used_faces.add(f0)
+                used_faces.add(f1)
+                batch.append(e)
+        if not batch:
+            break
+        e_before = len(bm.edges)
+        _dissolve_edges_safe(bm, batch)
+        dissolved += max(0, e_before - len(bm.edges))
+        for v in list(bm.verts):
+            if v.is_valid and not v.link_faces:
+                bm.verts.remove(v)
+        bm.verts.ensure_lookup_table()
+        bm.edges.ensure_lookup_table()
+        bm.faces.ensure_lookup_table()
+        bm.normal_update()
+    return dissolved
+
+
+def _is_face_concave(f: bmesh.types.BMFace) -> bool:
+    n = f.normal
+    if n.length < 1e-8 or len(f.verts) <= 4:
+        return False
+    nu = n.normalized()
+    vs = f.verts
+    m = len(vs)
+    for idx in range(m):
+        if (vs[idx].co - vs[idx - 1].co).cross(vs[(idx + 1) % m].co - vs[idx].co).dot(nu) < -1e-4:
+            return True
+    return False
+
+
 def count_sharp_edges(me: bpy.types.Mesh) -> int:
     attr = me.attributes.get("sharp_edge")
     if attr is not None and len(attr.data) == len(me.edges):
@@ -87,26 +177,8 @@ def clean_flat_walls_and_tetris_seams(
     detached_t_faces = 0
     dissolved_edges = 0
     if do_weld_and_detach:
-        # Pre-Pass C: Collapse coplanar internal triangulation before plane grouping (51k -> 1ms-scale batches)
-        pre_dissolve = [
-            e for e in bm.edges
-            if e.is_valid and len(e.link_faces) == 2
-            and e.link_faces[0] != e.link_faces[1]
-            and e.link_faces[0].material_index == e.link_faces[1].material_index
-            and e.link_faces[0].normal.dot(e.link_faces[1].normal) >= 0.99985
-            and len(set(e.link_faces[0].verts) & set(e.link_faces[1].verts)) == 2
-        ]
-        if pre_dissolve:
-            e_pre = len(bm.edges)
-            _dissolve_edges_safe(bm, pre_dissolve)
-            dissolved_edges += max(0, e_pre - len(bm.edges))
-            for v in list(bm.verts):
-                if v.is_valid and not v.link_faces:
-                    bm.verts.remove(v)
-            bm.verts.ensure_lookup_table()
-            bm.edges.ensure_lookup_table()
-            bm.faces.ensure_lookup_table()
-            bm.normal_update()
+        # Pre-Pass C: Strictly convex coplanar merge (prevents L/O-ring concave glitches around holes)
+        dissolved_edges += _dissolve_convex_coplanar_batch(bm, max_rounds=8)
 
         mat_names_low = [(m.name.lower() if m else "") for m in me.materials]
 
@@ -314,32 +386,11 @@ def clean_flat_walls_and_tetris_seams(
             bm.faces.ensure_lookup_table()
             bm.normal_update()
 
-    # Pass C + D loop (3 rounds): Batch dissolve stepped Tetris edges + strictly collinear 2-edge dots
+    # Pass C + D loop (3 rounds): Strictly convex coplanar dissolves + strictly collinear 2-edge dots
     collinear_cnt = 0
     for _round in range(3):
-        to_dissolve: list[bmesh.types.BMEdge] = []
-        for e in bm.edges:
-            if not e.is_valid or len(e.link_faces) != 2:
-                continue
-            f0, f1 = e.link_faces[0], e.link_faces[1]
-            if f0 == f1 or f0.material_index != f1.material_index:
-                continue
-            if f0.normal.dot(f1.normal) < 0.99985:
-                continue
-            if len(set(f0.verts) & set(f1.verts)) != 2:
-                continue
-            to_dissolve.append(e)
-
-        e_before = len(bm.edges)
-        if to_dissolve:
-            _dissolve_edges_safe(bm, to_dissolve)
-        round_edges = max(0, e_before - len(bm.edges))
+        round_edges = _dissolve_convex_coplanar_batch(bm, max_rounds=4)
         dissolved_edges += round_edges
-
-        bm.verts.ensure_lookup_table()
-        bm.edges.ensure_lookup_table()
-        bm.faces.ensure_lookup_table()
-        bm.normal_update()
 
         collinear_vs: list[bmesh.types.BMVert] = []
         for v in bm.verts:
@@ -373,6 +424,15 @@ def clean_flat_walls_and_tetris_seams(
 
         if round_edges == 0 and round_verts == 0:
             break
+
+    # Safety net: split any preexisting concave >4-gons so GPU/Unity triangulation cannot tear corners
+    concave_faces = [f for f in bm.faces if f.is_valid and _is_face_concave(f)]
+    if concave_faces:
+        try:
+            bmesh.ops.connect_verts_concave(bm, faces=concave_faces)
+            bm.normal_update()
+        except Exception:
+            pass
 
     # Pass E: Rebuild sharp_edge strictly on 2-face >= 25 deg corners or material seams
     sharp_kept = 0

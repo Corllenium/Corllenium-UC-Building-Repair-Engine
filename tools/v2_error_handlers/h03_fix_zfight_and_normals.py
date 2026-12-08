@@ -64,9 +64,8 @@ def fix_zfight_and_normals(
     bm.verts.ensure_lookup_table()
     bm.faces.ensure_lookup_table()
 
-    CELL = 1.0
-    grid: dict[tuple[int, int, int], list[bmesh.types.BMFace]] = {}
-    meta: dict[int, tuple] = {}
+    CELL = 0.5
+    grid: dict[tuple[int, int, int], list[tuple]] = {}
     for f in bm.faces:
         n = f.normal
         if n.length < 1e-8:
@@ -75,39 +74,51 @@ def fix_zfight_and_normals(
         c = f.calc_center_median()
         a = f.calc_area()
         bb = _face_bbox(f)
-        meta[f.index] = (nu, c, a, bb)
+        rec = (f, f.index, float(nu.x), float(nu.y), float(nu.z), nu, c, a, bb)
         x0, x1 = int(bb[0] // CELL), int(bb[1] // CELL)
         y0, y1 = int(bb[2] // CELL), int(bb[3] // CELL)
         z0, z1 = int(bb[4] // CELL), int(bb[5] // CELL)
-        for ix in range(x0, x1 + 1):
-            for iy in range(y0, y1 + 1):
-                for iz in range(z0, z1 + 1):
-                    grid.setdefault((ix, iy, iz), []).append(f)
+        if (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 1000:
+            # Clamp huge faces to coarse centroid neighborhood so they don't bloat every fine cell
+            cx, cy, cz = int(c.x // CELL), int(c.y // CELL), int(c.z // CELL)
+            grid.setdefault((cx, cy, cz), []).append(rec)
+        else:
+            for ix in range(x0, x1 + 1):
+                for iy in range(y0, y1 + 1):
+                    for iz in range(z0, z1 + 1):
+                        grid.setdefault((ix, iy, iz), []).append(rec)
 
     to_delete: set[bmesh.types.BMFace] = set()
     shift_opp: dict[bmesh.types.BMFace, object] = {}
     checked_pairs: set[tuple[int, int]] = set()
 
     for cell_faces in grid.values():
-        if len(cell_faces) < 2:
+        m = len(cell_faces)
+        if m < 2:
             continue
-        for i, f0 in enumerate(cell_faces):
-            if f0 in to_delete or f0.index not in meta:
+        for i in range(m):
+            f0, id0, nx0, ny0, nz0, n0, c0, a0, bb0 = cell_faces[i]
+            if f0 in to_delete:
                 continue
-            n0, c0, a0, bb0 = meta[f0.index]
-            for f1 in cell_faces[i + 1 :]:
-                if f1 in to_delete or f1.index not in meta:
+            for j in range(i + 1, m):
+                f1, id1, nx1, ny1, nz1, n1, c1, a1, bb1 = cell_faces[j]
+                if f1 in to_delete:
                     continue
-                pair = (f0.index, f1.index) if f0.index < f1.index else (f1.index, f0.index)
+                dot = nx0 * nx1 + ny0 * ny1 + nz0 * nz1
+                if dot <= 0.995 and dot >= -0.995:
+                    continue
+                if not (
+                    bb0[0] <= bb1[1] and bb1[0] <= bb0[1]
+                    and bb0[2] <= bb1[3] and bb1[2] <= bb0[3]
+                    and bb0[4] <= bb1[5] and bb1[4] <= bb0[5]
+                ):
+                    continue
+                pair = (id0, id1) if id0 < id1 else (id1, id0)
                 if pair in checked_pairs:
                     continue
                 checked_pairs.add(pair)
 
-                n1, c1, a1, bb1 = meta[f1.index]
-                if not _bbox_overlap(bb0, bb1):
-                    continue
                 plane_dist = abs(float((c1 - c0).dot(n0)))
-                dot = float(n0.dot(n1))
 
                 if dot > 0.995 and plane_dist <= same_normal_tol:
                     ratio = a0 / max(a1, 1e-9)
@@ -129,8 +140,9 @@ def fix_zfight_and_normals(
     if to_delete:
         bmesh.ops.delete(bm, geom=list(to_delete), context="FACES")
 
-    offset_cnt = 0
-    for f, delta in shift_opp.items():
+    split_list: list[bmesh.types.BMFace] = []
+    direct_list: list[bmesh.types.BMFace] = []
+    for f in shift_opp:
         if not f.is_valid:
             continue
         need_split = any(
@@ -138,16 +150,41 @@ def fix_zfight_and_normals(
             for v in f.verts
         )
         if need_split:
-            res = bmesh.ops.split(bm, geom=[f], use_only_faces=True)
-            split_verts = {g for g in res.get("geom", []) if isinstance(g, bmesh.types.BMVert)}
-            for sv in split_verts:
-                sv.co += delta
-            if split_verts:
-                offset_cnt += 1
+            split_list.append(f)
         else:
-            for v in f.verts:
-                v.co += delta
-            offset_cnt += 1
+            direct_list.append(f)
+
+    split_meta: dict[tuple[int, int, int, int, int, int], object] = {}
+    if split_list:
+        for f in split_list:
+            c = f.calc_center_median()
+            nu = f.normal.normalized()
+            key = (round(c.x * 500), round(c.y * 500), round(c.z * 500), round(nu.x * 50), round(nu.y * 50), round(nu.z * 50))
+            split_meta[key] = shift_opp[f]
+        res = bmesh.ops.split(bm, geom=split_list, use_only_faces=True)
+        new_split_faces = [g for g in res.get("geom", []) if isinstance(g, bmesh.types.BMFace) and g.is_valid]
+        for nf in new_split_faces:
+            c = nf.calc_center_median()
+            nu = nf.normal.normalized() if nf.normal.length > 1e-8 else nf.normal
+            key = (round(c.x * 500), round(c.y * 500), round(c.z * 500), round(nu.x * 50), round(nu.y * 50), round(nu.z * 50))
+            delta = split_meta.get(key)
+            if delta is not None:
+                shift_opp[nf] = delta
+    else:
+        new_split_faces = []
+
+    vert_deltas: dict[bmesh.types.BMVert, object] = {}
+    offset_cnt = 0
+    for f in new_split_faces + direct_list:
+        if not f.is_valid or f not in shift_opp:
+            continue
+        delta = shift_opp[f]
+        for v in f.verts:
+            if v.is_valid and v not in vert_deltas:
+                vert_deltas[v] = delta
+        offset_cnt += 1
+    for v, delta in vert_deltas.items():
+        v.co += delta
 
     for v in list(bm.verts):
         if not v.link_faces:

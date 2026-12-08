@@ -26,17 +26,17 @@
       "defaultQaDir": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\temp\\gym_v10_handlers\\qa"
     },
     "MAIN_INFRA": {
-      "objectPrefixes": ["Main_Infrustructure_", "Main_Infra_", "SKP_Bridge_", "Courtyard_Center_Ground_Tiles"],
+      "objectPrefixes": ["Main_Infrustructure_", "Main_Infra_", "Sciene_A_", "SKP_Bridge_", "Courtyard_Center_Ground_Tiles"],
       "skipObjects": [],
       "h06SkipObjects": ["Main_Infra_Shield_Frontage"],
-      "floorRegex": "Main_Infrustructure_(\\d+)(?:st|nd|rd|th)",
+      "floorRegex": "(?:Main_Infrustructure_|Sciene_A_Floor_plan_)(\\d+)",
       "localAngleRad": 0.3217505543966422,
       "localOrigin": [56.996, -612.358, 0.0],
       "runDonorGraft": false,
       "h06MaxAbortRel": 0.035,
       "defaultInputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-Campus-Buildings-Only-IndoorNav-v1.0.0-Baseline-20261207.blend",
-      "defaultOutputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-MainInfra-Full-StudioFixed-CleanPBR-v2.3.0-20261208.blend",
-      "defaultQaDir": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\temp\\main_infra_v23\\qa"
+      "defaultOutputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-MainInfra-Full-StudioFixed-CleanPBR-v2.5.0-20261208.blend",
+      "defaultQaDir": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\temp\\main_infra_v25\\qa"
     },
     "PE": {
       "objectPrefixes": ["PE_", "PE "],
