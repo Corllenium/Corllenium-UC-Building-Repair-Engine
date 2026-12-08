@@ -269,7 +269,7 @@ def _apply_sciene_a_roof_split(
 
 
 def _trim_main_infra_baseline_shell(scene: bpy.types.Scene) -> None:
-    """Keep ONLY 3F-up exterior shell from Baseline Main_Infrustructure_Building (bisected cleanly at z=40.945)."""
+    """Keep Baseline Main_Infrustructure_Building >=40.65 (3F-up, continuous Balcony/Canopy & Columns) minus Shield/Roof overrides."""
     b = bpy.data.objects.get("Main_Infrustructure_Building")
     if b is None:
         return
@@ -282,18 +282,8 @@ def _trim_main_infra_baseline_shell(scene: bpy.types.Scene) -> None:
     bm.from_mesh(b.data)
     bm.normal_update()
 
-    del_f = []
-    for f in bm.faces:
-        c = w2l @ f.calc_center_median()
-        if c.z >= 65.78 or c.x < -197.95 or c.z < 40.70:
-            del_f.append(f)
-            continue
-        if -197.20 <= c.x <= -173.45 and c.y >= 88.0:
-            del_f.append(f)
-    if del_f:
-        bmesh.ops.delete(bm, geom=del_f, context="FACES")
-
-    p_co = mw_inv @ (m_inv @ Vector((-180.0, 80.0, 40.945)))
+    # Bisect at z=40.645 (clear below), z=44.198 inside Shield_Frontage XY footprint, and z=65.775 (Roof boundary)
+    p_co = mw_inv @ (m_inv @ Vector((-180.0, 80.0, 40.645)))
     p_no = (mw_inv.to_3x3() @ m_inv.to_3x3() @ Vector((0.0, 0.0, -1.0))).normalized()
     bmesh.ops.bisect_plane(
         bm,
@@ -303,6 +293,56 @@ def _trim_main_infra_baseline_shell(scene: bpy.types.Scene) -> None:
         clear_outer=True,
         dist=0.001,
     )
+
+    sf_faces = [
+        f for f in bm.faces
+        if f.is_valid
+        and -195.701 <= (w2l @ f.calc_center_median()).x <= -173.450
+        and (w2l @ f.calc_center_median()).y >= 88.80
+        and 43.10 <= (w2l @ f.calc_center_median()).z <= 45.50
+    ]
+    if sf_faces:
+        sf_e = list({e for f in sf_faces for e in f.edges})
+        sf_v = list({v for f in sf_faces for v in f.verts})
+        bmesh.ops.bisect_plane(
+            bm,
+            geom=sf_faces + sf_e + sf_v,
+            plane_co=mw_inv @ (m_inv @ Vector((-185.0, 92.0, 44.198))),
+            plane_no=(mw_inv.to_3x3() @ m_inv.to_3x3() @ Vector((0.0, 0.0, 1.0))).normalized(),
+            clear_outer=False,
+            clear_inner=False,
+            dist=0.001,
+        )
+
+    rf_faces = [f for f in bm.faces if f.is_valid and (w2l @ f.calc_center_median()).z >= 64.50]
+    if rf_faces:
+        rf_e = list({e for f in rf_faces for e in f.edges})
+        rf_v = list({v for f in rf_faces for v in f.verts})
+        bmesh.ops.bisect_plane(
+            bm,
+            geom=rf_faces + rf_e + rf_v,
+            plane_co=mw_inv @ (m_inv @ Vector((-180.0, 75.0, 65.775))),
+            plane_no=(mw_inv.to_3x3() @ m_inv.to_3x3() @ Vector((0.0, 0.0, 1.0))).normalized(),
+            clear_outer=False,
+            clear_inner=False,
+            dist=0.001,
+        )
+
+    del_f = []
+    for f in bm.faces:
+        if not f.is_valid:
+            continue
+        c = w2l @ f.calc_center_median()
+        if c.z >= 65.78:
+            del_f.append(f)
+            continue
+        if -195.701 <= c.x <= -173.450 and c.y >= 88.80 and c.z >= 44.20:
+            del_f.append(f)
+            continue
+        if -203.15 <= c.x <= -201.75 and c.y >= 91.50 and c.z < 40.695:
+            del_f.append(f)
+    if del_f:
+        bmesh.ops.delete(bm, geom=del_f, context="FACES")
 
     for v in list(bm.verts):
         if v.is_valid and not v.link_faces:
@@ -314,6 +354,67 @@ def _trim_main_infra_baseline_shell(scene: bpy.types.Scene) -> None:
     if len(b.data.polygons) > 0:
         b.data.polygons.foreach_set("use_smooth", [False] * len(b.data.polygons))
     print(f"MAIN_INFRA_BASELINE_SHELL_TRIM: remaining_polys={len(b.data.polygons)}", flush=True)
+
+
+def _trim_and_dedupe_sciene_a_2(scene: bpy.types.Scene) -> None:
+    """Keep Sciene_A_Floor_plan_2_obj >=40.70m ceiling/soffit cap minus duplicates already in Studio 2F / Bldg / 3F."""
+    f2 = bpy.data.objects.get("Sciene_A_Floor_plan_2_obj")
+    if f2 is None:
+        return
+    m_local = Matrix.Translation(Vector((-56.996, 612.358, 0.0))) @ Matrix.Rotation(-math.atan(1.0 / 3.0), 4, "Z")
+    m_inv = m_local.inverted()
+    w2l_2 = m_local @ f2.matrix_world
+    mw_inv = f2.matrix_world.inverted()
+
+    bm = bmesh.new()
+    bm.from_mesh(f2.data)
+    bm.normal_update()
+    bmesh.ops.bisect_plane(
+        bm,
+        geom=list(bm.faces) + list(bm.edges) + list(bm.verts),
+        plane_co=mw_inv @ (m_inv @ Vector((-180.0, 75.0, 40.695))),
+        plane_no=(mw_inv.to_3x3() @ m_inv.to_3x3() @ Vector((0.0, 0.0, -1.0))).normalized(),
+        clear_outer=True,
+        dist=0.001,
+    )
+
+    ref_keys: set[tuple[int, int, int, int, int, int]] = set()
+    for ref_name in ("Main_Infrustructure_2nd_floor", "Main_Infrustructure_Building", "Sciene_A_Floor_plan_3_obj"):
+        ro = bpy.data.objects.get(ref_name)
+        if ro is None or ro.type != "MESH":
+            continue
+        rw2l = m_local @ ro.matrix_world
+        rr = m_local.to_3x3() @ ro.matrix_world.to_3x3().inverted_safe().transposed()
+        for p in ro.data.polygons:
+            c = rw2l @ p.center
+            if c.z < 40.50 or c.z > 42.50:
+                continue
+            n = (rr @ p.normal).normalized() if p.normal.length > 1e-8 else Vector((0, 0, 1))
+            ref_keys.add((round(c.x * 12), round(c.y * 12), round(c.z * 25), round(n.x), round(n.y), round(n.z)))
+
+    r2 = m_local.to_3x3() @ f2.matrix_world.to_3x3().inverted_safe().transposed()
+    dup_faces = []
+    for f in bm.faces:
+        if not f.is_valid:
+            continue
+        c = w2l_2 @ f.calc_center_median()
+        n = (r2 @ f.normal).normalized() if f.normal.length > 1e-8 else Vector((0, 0, 1))
+        key = (round(c.x * 12), round(c.y * 12), round(c.z * 25), round(n.x), round(n.y), round(n.z))
+        if key in ref_keys:
+            dup_faces.append(f)
+    if dup_faces:
+        bmesh.ops.delete(bm, geom=dup_faces, context="FACES")
+
+    for v in list(bm.verts):
+        if v.is_valid and not v.link_faces:
+            bm.verts.remove(v)
+    bm.normal_update()
+    bm.to_mesh(f2.data)
+    f2.data.update()
+    bm.free()
+    if len(f2.data.polygons) > 0:
+        f2.data.polygons.foreach_set("use_smooth", [False] * len(f2.data.polygons))
+    print(f"MAIN_INFRA_SCIENE_A_2_CAP: removed_dups={len(dup_faces)} remaining_polys={len(f2.data.polygons)}", flush=True)
 
 
 def _add_clean_harrison_lower_retaining_wall(obj: bpy.types.Object, pbr_mats: dict[str, bpy.types.Material]) -> None:
@@ -371,14 +472,14 @@ def _add_clean_harrison_lower_retaining_wall(obj: bpy.types.Object, pbr_mats: di
 
 
 def _load_main_infra_studio_fixed_assembly(scene: bpy.types.Scene) -> None:
-    """Assemble Studio fixed 1F-2F (MAIN_INFRA_EngineV2) + Raw Unity/Baseline 3F-6F & Bridge + v2.1 Roof/Shield/West + Courtyard."""
+    """Assemble Studio fixed 1F-2F (MAIN_INFRA_EngineV2) + Baseline 2F-cap/3F-6F/Balcony & Cols + v2.1 Shield/Roof/West + Courtyard."""
     assert MAIN_INFRA_ENGINEV2_BLEND.is_file(), f"Missing Studio EngineV2 blend: {MAIN_INFRA_ENGINEV2_BLEND}"
     assert INDOORNAV_V21_BLEND.is_file(), f"Missing IndoorNav v2.1 blend: {INDOORNAV_V21_BLEND}"
     assert MERGED_V3_BLEND.is_file(), f"Missing Merged-v3 blend: {MERGED_V3_BLEND}"
 
-    # Remove ONLY Baseline objects superseded by Studio 1F/2F; keep Main_Infrustructure_Building (3F-up + lower Harrison), Sciene_A_3..6, SKP_Bridge_Only
+    # Remove ONLY Baseline objects superseded by Studio 1F; keep Sciene_A_Floor_plan_2_obj upper soffit cap & Main_Infrustructure_Building
     for o in list(bpy.data.objects):
-        if o.name in ("Main_Infrustructure_1st_floor", "Sciene_A_Floor_plan_2_obj", "Sciene_A_Floor_plan_2_obj1") or o.name.startswith("Courtyard_Center_Ground_Tiles"):
+        if o.name in ("Main_Infrustructure_1st_floor", "Sciene_A_Floor_plan_2_obj1") or o.name.startswith("Courtyard_Center_Ground_Tiles"):
             bpy.data.objects.remove(o, do_unlink=True)
 
     _trim_main_infra_baseline_shell(scene)
@@ -393,10 +494,11 @@ def _load_main_infra_studio_fixed_assembly(scene: bpy.types.Scene) -> None:
         if obj is not None and obj.name not in scene.collection.objects:
             scene.collection.objects.link(obj)
 
-    # 2. Clean exterior shell objects from IndoorNav v2.1.0 (Roof, Curved Shield, 3F Balcony, West Connector)
+    _trim_and_dedupe_sciene_a_2(scene)
+
+    # 2. Clean exterior shell objects from IndoorNav v2.1.0 (Roof, Curved Shield, West Connector; Balcony+Cols stay in Baseline)
     shell_names = [
         "Main_Infra_Shield_Frontage",
-        "Main_Infra_Balcony_3F",
         "Main_Infra_Roof_Ceiling",
         "Main_Infrustructure_West_Connector",
     ]
@@ -465,7 +567,7 @@ def _unify_main_infra_harrison_wall_texture(obj: bpy.types.Object, pbr_mats: dic
 
 
 def _strip_west_connector_outside_orange_outline(obj: bpy.types.Object, pbr_mats: dict[str, bpy.types.Material]) -> None:
-    """Trim bottom protruding sidewalk skirt + outside faces and seal top curb undercut on West_Connector."""
+    """Trim upper canopy >=42.15 (owned by Baseline), lower skirt, and rebuild clean zero-zfight amber curbs on West_Connector."""
     me = obj.data
     m_local = Matrix.Translation(Vector((-56.996, 612.358, 0.0))) @ Matrix.Rotation(-math.atan(1.0 / 3.0), 4, "Z")
     m_inv = m_local.inverted()
@@ -473,15 +575,28 @@ def _strip_west_connector_outside_orange_outline(obj: bpy.types.Object, pbr_mats
     mw_inv = obj.matrix_world.inverted()
 
     white_mat = pbr_mats["PBR_ARCH_uc_ext_harrison_white"]
+    amber_mat = pbr_mats["PBR_GYM_railing_safety_amber"]
     mats = list(me.materials)
-    if white_mat not in mats:
-        me.materials.append(white_mat)
-        mats = list(me.materials)
+    for m_req in (white_mat, amber_mat):
+        if m_req not in mats:
+            me.materials.append(m_req)
+            mats = list(me.materials)
     white_idx = mats.index(white_mat)
+    amber_idx = mats.index(amber_mat)
 
     bm = bmesh.new()
     bm.from_mesh(me)
     bm.normal_update()
+
+    # 0. Remove West_Connector >=42.15 canopy/upper shell (continuous Baseline Main_Infrustructure_Building owns >=42.15)
+    bmesh.ops.bisect_plane(
+        bm,
+        geom=list(bm.faces) + list(bm.edges) + list(bm.verts),
+        plane_co=mw_inv @ (m_inv @ Vector((-202.0, 92.0, 42.145))),
+        plane_no=(mw_inv.to_3x3() @ m_inv.to_3x3() @ Vector((0.0, 0.0, 1.0))).normalized(),
+        clear_outer=True,
+        dist=0.001,
+    )
 
     # 1. Split full-span bottom slabs cleanly at x=-205.00 BEFORE trimming +5mm outside each wall line
     low_faces = [f for f in bm.faces if f.is_valid and (w_to_l @ f.calc_center_median()).z < 38.80]
@@ -515,6 +630,17 @@ def _strip_west_connector_outside_orange_outline(obj: bpy.types.Object, pbr_mats
     _bisect_low(-212.0, -205.00, 92.855)
     _bisect_low(-205.00, -185.0, 93.985)
 
+    # Snap 4mm-stepped outer wall vertices (93.976->93.980, 92.852->92.850) strictly below curb bottom
+    for v in bm.verts:
+        if not v.is_valid:
+            continue
+        lv = w_to_l @ v.co
+        if lv.z <= 38.22:
+            if -210.05 <= lv.x <= -204.96 and 92.835 <= lv.y <= 92.865:
+                v.co = mw_inv @ (m_inv @ Vector((lv.x, 92.850, lv.z)))
+            elif -204.95 <= lv.x <= -197.90 and 93.960 <= lv.y <= 93.995:
+                v.co = mw_inv @ (m_inv @ Vector((lv.x, 93.980, lv.z)))
+
     del_faces = []
     for f in bm.faces:
         if not f.is_valid:
@@ -522,25 +648,77 @@ def _strip_west_connector_outside_orange_outline(obj: bpy.types.Object, pbr_mats
         lc = w_to_l @ f.calc_center_median()
         if lc.z < 40.30 and ((lc.x < -205.00 and lc.y > 92.89) or lc.y > 94.02):
             del_faces.append(f)
+            continue
+        # Strip overlapping white/amber curb & wall scraps along outer perimeter (preserving white stair guardrails z>=38.89 & patio deck y<93.72)
+        if -210.02 <= lc.x <= -204.955 and lc.y >= 92.595 and 38.17 <= lc.z <= 39.22:
+            del_faces.append(f)
+        elif -210.02 <= lc.x <= -209.90 and 92.09 <= lc.y <= 92.86 and 38.17 <= lc.z <= 38.83:
+            del_faces.append(f)
+        elif -204.965 <= lc.x <= -204.935 and lc.y >= 92.60 and 38.17 <= lc.z <= 39.21:
+            mat_name = obj.data.materials[f.material_index].name if f.material_index < len(obj.data.materials) else ""
+            if lc.z <= 38.885 or "amber" in mat_name:
+                del_faces.append(f)
+        elif -204.96 <= lc.x <= -203.195 and lc.y >= 93.72 and 38.17 <= lc.z <= 38.895:
+            del_faces.append(f)
+        elif -203.205 <= lc.x <= -197.90 and lc.y >= 93.72 and 38.17 <= lc.z <= 38.72:
+            del_faces.append(f)
+        elif -203.05 <= lc.x <= -201.90 and 92.05 <= lc.y <= 93.15:
+            mat_name = obj.data.materials[f.material_index].name if f.material_index < len(obj.data.materials) else ""
+            if "darkgreen" in mat_name and min((w_to_l @ v.co).z for v in f.verts) < 39.18:
+                for v in f.verts:
+                    lv = w_to_l @ v.co
+                    if lv.z < 39.20:
+                        v.co = mw_inv @ (m_inv @ Vector((lv.x, lv.y, 39.20)))
+    # Also clear any interior backing amber/white face in [-204.96..-203.195] reaching y>=93.72 below white guardrails (z<38.89)
+    for f in list(bm.faces):
+        if not f.is_valid or f in del_faces:
+            continue
+        pts_l = [w_to_l @ v.co for v in f.verts]
+        cx = sum(p.x for p in pts_l) / len(pts_l)
+        if -204.96 <= cx <= -203.195 and max(p.y for p in pts_l) >= 93.725 and 38.17 <= min(p.z for p in pts_l) <= 38.888 and max(p.z for p in pts_l) <= 38.895:
+            del_faces.append(f)
     if del_faces:
         bmesh.ops.delete(bm, geom=del_faces, context="FACES")
 
-    # 2. Seal base bottom skirt (30.20..31.20) + recessed curb undercut strictly BELOW amber curb bottom (no overlap!)
-    def _add_quad(pts: list[tuple[float, float, float]], want_dir: tuple[float, float, float]) -> None:
+    def _add_quad(pts: list[tuple[float, float, float]], want_dir: tuple[float, float, float], mat_idx: int = white_idx) -> None:
         bvs = [bm.verts.new(mw_inv @ (m_inv @ Vector(p))) for p in pts]
         nf = bm.faces.new(bvs)
-        nf.material_index = white_idx
+        nf.material_index = mat_idx
         nf.normal_update()
         ln = (m_local.to_3x3() @ obj.matrix_world.to_3x3() @ nf.normal).normalized()
         if ln.dot(Vector(want_dir)) < 0.0:
             nf.normal_flip()
 
-    _add_quad([(-209.95, 92.85, 30.20), (-204.95, 92.85, 30.20), (-204.95, 92.85, 31.20), (-209.95, 92.85, 31.20)], (0.0, 1.0, 0.0))
+    def _add_box(x0: float, x1: float, y0: float, y1: float, z0: float, z1: float, mat_idx: int) -> None:
+        _add_quad([(x0, y1, z0), (x1, y1, z0), (x1, y1, z1), (x0, y1, z1)], (0.0, 1.0, 0.0), mat_idx)
+        _add_quad([(x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1)], (0.0, -1.0, 0.0), mat_idx)
+        _add_quad([(x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)], (0.0, 0.0, 1.0), mat_idx)
+        _add_quad([(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0)], (0.0, 0.0, -1.0), mat_idx)
+        _add_quad([(x0, y0, z0), (x0, y1, z0), (x0, y1, z1), (x0, y0, z1)], (-1.0, 0.0, 0.0), mat_idx)
+        _add_quad([(x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1)], (1.0, 0.0, 0.0), mat_idx)
+
+    # 2. Seal base bottom skirt (30.20..31.20)
+    _add_quad([(-209.951, 92.85, 30.20), (-204.95, 92.85, 30.20), (-204.95, 92.85, 31.20), (-209.951, 92.85, 31.20)], (0.0, 1.0, 0.0))
     _add_quad([(-204.95, 93.98, 30.20), (-197.95, 93.98, 30.20), (-197.95, 93.98, 31.20), (-204.95, 93.98, 31.20)], (0.0, 1.0, 0.0))
-    _add_quad([(-209.95, 92.85, 38.18), (-204.95, 92.85, 38.18), (-204.95, 92.85, 38.80), (-209.95, 92.85, 38.80)], (0.0, 1.0, 0.0))
-    _add_quad([(-204.95, 93.98, 38.18), (-197.95, 93.98, 38.18), (-197.95, 93.98, 38.44), (-204.95, 93.98, 38.44)], (0.0, 1.0, 0.0))
-    _add_quad([(-204.95, 92.85, 30.20), (-204.95, 93.98, 30.20), (-204.95, 93.98, 38.44), (-204.95, 92.85, 38.44)], (-1.0, 0.0, 0.0))
-    _add_quad([(-209.95, 92.60, 38.18), (-209.95, 92.85, 38.18), (-209.95, 92.85, 38.80), (-209.95, 92.60, 38.80)], (-1.0, 0.0, 0.0))
+
+    # 3. Clean upper white wall (38.18..curb_bottom) & solid watertight 6-sided amber curbs + closed end caps
+    _add_quad([(-209.951, 92.85, 38.18), (-204.95, 92.85, 38.18), (-204.95, 92.85, 38.825), (-209.951, 92.85, 38.825)], (0.0, 1.0, 0.0))
+    _add_quad([(-209.951, 92.102, 38.18), (-209.951, 92.85, 38.18), (-209.951, 92.85, 38.825), (-209.951, 92.102, 38.825)], (-1.0, 0.0, 0.0))
+    _add_quad([(-209.951, 92.102, 38.18), (-209.951, 92.85, 38.18), (-209.951, 92.102, 37.20)], (-1.0, 0.0, 0.0))
+    _add_box(-209.951, -204.95, 92.60, 92.85, 38.825, 39.20, amber_idx)
+
+    # Stair landing clean white riser (38.18..38.70) & single unbroken level amber curb bar (38.70..38.887)
+    _add_quad([(-204.95, 92.85, 38.18), (-204.95, 93.98, 38.18), (-204.95, 93.98, 38.70), (-204.95, 92.85, 38.70)], (-1.0, 0.0, 0.0))
+    _add_quad([(-204.95, 92.85, 38.70), (-204.95, 93.727, 38.70), (-204.95, 93.727, 38.887), (-204.95, 92.85, 38.887)], (-1.0, 0.0, 0.0))
+    _add_quad([(-204.95, 93.98, 38.18), (-203.20, 93.98, 38.18), (-203.20, 93.98, 38.45), (-204.95, 93.98, 38.45)], (0.0, 1.0, 0.0))
+    _add_quad([(-204.95, 93.98, 38.45), (-203.20, 93.98, 38.45), (-203.20, 93.98, 38.70), (-204.95, 93.98, 38.70)], (0.0, 1.0, 0.0))
+    _add_box(-204.95, -203.20, 93.727, 93.98, 38.70, 38.887, amber_idx)
+
+    # Right wing white outer wall (38.18..38.45) + solid amber curb (38.45..38.70)
+    _add_quad([(-203.20, 93.98, 38.18), (-197.95, 93.98, 38.18), (-197.95, 93.98, 38.45), (-203.20, 93.98, 38.45)], (0.0, 1.0, 0.0))
+    _add_quad([(-197.95, 93.727, 38.18), (-197.95, 93.98, 38.18), (-197.95, 93.98, 38.45), (-197.95, 93.727, 38.45)], (1.0, 0.0, 0.0))
+    _add_box(-203.20, -197.95, 93.727, 93.98, 38.45, 38.70, amber_idx)
+    bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=1e-4)
 
     for v in list(bm.verts):
         if v.is_valid and not v.link_faces:
@@ -551,7 +729,7 @@ def _strip_west_connector_outside_orange_outline(obj: bpy.types.Object, pbr_mats
     bm.free()
     if len(me.polygons) > 0:
         me.polygons.foreach_set("use_smooth", [False] * len(me.polygons))
-    print(f"WEST_CONNECTOR_ORANGE_TRIM_AND_SEAL: deleted_faces={len(del_faces)} sealed_quads=4", flush=True)
+    print(f"WEST_CONNECTOR_ORANGE_TRIM_AND_SEAL: deleted_faces={len(del_faces)} rebuilt_clean_curb=True", flush=True)
 
 
 def _set_material_preview_viewports() -> None:
@@ -971,42 +1149,42 @@ def _render_after_qa_suite(
         ).inverted()
         shots = [
             (
-                "mi_v25_trace_02_orange_outline_after_eevee.png",
-                m_local_inv @ Vector((-216.0, 99.5, 43.0)),
-                m_local_inv @ Vector((-198.0, 92.5, 38.5)),
-                30.0,
+                "mi_v26_trace_02_orange_outline_after_eevee.png",
+                m_local_inv @ Vector((-214.0, 100.5, 42.5)),
+                m_local_inv @ Vector((-203.0, 93.2, 38.6)),
+                32.0,
                 False,
             ),
             (
-                "mi_v25_trace_07_corner_red_loop_eevee.png",
-                m_local_inv @ Vector((-214.0, 102.0, 39.5)),
-                m_local_inv @ Vector((-204.5, 93.2, 35.0)),
+                "mi_v26_trace_03_balcony_cols_ceiling_eevee.png",
+                m_local_inv @ Vector((-209.0, 107.0, 37.8)),
+                m_local_inv @ Vector((-186.0, 92.0, 41.8)),
                 28.0,
                 False,
             ),
             (
-                "mi_v25_trace_08_harrison_ne_corner_eevee.png",
-                m_local_inv @ Vector((-155.0, 108.0, 40.5)),
-                m_local_inv @ Vector((-174.0, 88.0, 36.5)),
-                28.0,
-                False,
-            ),
-            (
-                "mi_v25_trace_09_3f_grille_corridor_eevee.png",
-                m_local_inv @ Vector((-166.5, 62.0, 44.0)),
-                m_local_inv @ Vector((-166.5, 76.0, 42.3)),
-                24.0,
+                "mi_v26_trace_07_2f3f_stair_waffle_eevee.png",
+                m_local_inv @ Vector((-190.0, 56.5, 37.8)),
+                m_local_inv @ Vector((-182.0, 62.5, 41.2)),
+                20.0,
                 True,
             ),
             (
-                "mi_v25_trace_04_roof_eave_closeup_eevee.png",
+                "mi_v26_trace_08_3f_courtyard_facade_eevee.png",
+                m_local_inv @ Vector((-198.0, 44.0, 44.5)),
+                m_local_inv @ Vector((-182.0, 56.0, 41.5)),
+                26.0,
+                False,
+            ),
+            (
+                "mi_v26_trace_04_roof_eave_closeup_eevee.png",
                 m_local_inv @ Vector((-195.0, 108.0, 66.5)),
                 m_local_inv @ Vector((-178.0, 84.0, 65.5)),
                 35.0,
                 False,
             ),
-            ("mi_v25_trace_05_harrison_full_eevee.png", (8.0, -490.0, 58.0), (52.0, -546.0, 48.0), 26.0, False),
-            ("mi_v25_trace_06_aerial_eevee.png", (104.0, -606.0, 78.0), (54.0, -550.0, 48.0), 26.0, False),
+            ("mi_v26_trace_05_harrison_full_eevee.png", (8.0, -490.0, 58.0), (52.0, -546.0, 48.0), 26.0, False),
+            ("mi_v26_trace_06_aerial_eevee.png", (104.0, -606.0, 78.0), (54.0, -550.0, 48.0), 26.0, False),
         ]
     elif bldg == "PE":
         sun.rotation_euler = (math.radians(48.0), 0.0, math.radians(-38.0))
@@ -1108,10 +1286,10 @@ def main() -> int:
         ).inverted()
         _render_single_eevee_trace(
             scene,
-            qa_dir / "mi_v25_trace_01_orange_outline_before_eevee.png",
-            m_local_inv @ Vector((-216.0, 99.5, 43.0)),
-            m_local_inv @ Vector((-198.0, 92.5, 38.5)),
-            30.0,
+            qa_dir / "mi_v26_trace_01_orange_outline_before_eevee.png",
+            m_local_inv @ Vector((-214.0, 100.5, 42.5)),
+            m_local_inv @ Vector((-203.0, 93.2, 38.6)),
+            32.0,
         )
 
     if bldg == "MAIN_INFRA":

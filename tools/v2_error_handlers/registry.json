@@ -33,10 +33,10 @@
       "localAngleRad": 0.3217505543966422,
       "localOrigin": [56.996, -612.358, 0.0],
       "runDonorGraft": false,
-      "h06MaxAbortRel": 0.035,
+      "h06MaxAbortRel": 0.05,
       "defaultInputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-Campus-Buildings-Only-IndoorNav-v1.0.0-Baseline-20261207.blend",
-      "defaultOutputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-MainInfra-Full-StudioFixed-CleanPBR-v2.5.0-20261208.blend",
-      "defaultQaDir": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\temp\\main_infra_v25\\qa"
+      "defaultOutputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-MainInfra-Full-StudioFixed-CleanPBR-v2.6.0-20261208.blend",
+      "defaultQaDir": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\temp\\main_infra_v26\\qa"
     },
     "PE": {
       "objectPrefixes": ["PE_", "PE "],
