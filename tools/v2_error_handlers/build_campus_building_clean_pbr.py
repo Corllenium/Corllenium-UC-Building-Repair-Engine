@@ -96,7 +96,74 @@ def _append_campus_pbr_materials() -> dict[str, bpy.types.Material]:
             mat = bpy.data.materials.get(name)
             assert mat is not None, f"Failed to append {name} from {blend_path}"
             mats[name] = mat
+    _enhance_amber_concrete_texture(
+        mats["PBR_GYM_railing_safety_amber"],
+        mats["PBR_ARCH_uc_ext_harrison_white"],
+    )
     return mats
+
+
+def _enhance_amber_concrete_texture(amber_mat: bpy.types.Material, white_mat: bpy.types.Material) -> None:
+    """Give solid safety-amber material crisp micro-concrete albedo/roughness/normal detail from packed white maps."""
+    if not amber_mat.node_tree or not white_mat.node_tree:
+        return
+    src_imgs = {
+        (nd.image.name.lower()): nd.image
+        for nd in white_mat.node_tree.nodes
+        if nd.type == "TEX_IMAGE" and nd.image is not None
+    }
+    albedo_img = next((im for k, im in src_imgs.items() if "albedo" in k), None)
+    orm_img = next((im for k, im in src_imgs.items() if "orm" in k), None)
+    normal_img = next((im for k, im in src_imgs.items() if "normal" in k), None)
+    if albedo_img is None or normal_img is None:
+        return
+
+    nt = amber_mat.node_tree
+    bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+    out = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL"), None)
+    if bsdf is None or out is None:
+        return
+    base_rgb = tuple(bsdf.inputs["Base Color"].default_value)
+    for n in list(nt.nodes):
+        if n not in (bsdf, out):
+            nt.nodes.remove(n)
+
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    mp = nt.nodes.new("ShaderNodeMapping")
+    mp.inputs["Scale"].default_value = (1.6, 1.6, 1.6)
+    nt.links.new(tc.outputs["UV"], mp.inputs["Vector"])
+
+    alb_tex = nt.nodes.new("ShaderNodeTexImage")
+    alb_tex.image = albedo_img
+    nt.links.new(mp.outputs["Vector"], alb_tex.inputs["Vector"])
+
+    mix = nt.nodes.new("ShaderNodeMix")
+    mix.data_type = "RGBA"
+    mix.blend_type = "MULTIPLY"
+    mix.inputs["Factor"].default_value = 0.55
+    mix.inputs["A"].default_value = base_rgb
+    nt.links.new(alb_tex.outputs["Color"], mix.inputs["B"])
+    nt.links.new(mix.outputs["Result"], bsdf.inputs["Base Color"])
+
+    if orm_img is not None:
+        orm_tex = nt.nodes.new("ShaderNodeTexImage")
+        orm_tex.image = orm_img
+        nt.links.new(mp.outputs["Vector"], orm_tex.inputs["Vector"])
+        sep = nt.nodes.new("ShaderNodeSeparateColor")
+        nt.links.new(orm_tex.outputs["Color"], sep.inputs["Color"])
+        r_map = nt.nodes.new("ShaderNodeMapRange")
+        r_map.inputs["To Min"].default_value = 0.28
+        r_map.inputs["To Max"].default_value = 0.52
+        nt.links.new(sep.outputs["Green"], r_map.inputs["Value"])
+        nt.links.new(r_map.outputs["Result"], bsdf.inputs["Roughness"])
+
+    nrm_tex = nt.nodes.new("ShaderNodeTexImage")
+    nrm_tex.image = normal_img
+    nt.links.new(mp.outputs["Vector"], nrm_tex.inputs["Vector"])
+    nrm_map = nt.nodes.new("ShaderNodeNormalMap")
+    nrm_map.inputs["Strength"].default_value = 0.55
+    nt.links.new(nrm_tex.outputs["Color"], nrm_map.inputs["Color"])
+    nt.links.new(nrm_map.outputs["Normal"], bsdf.inputs["Normal"])
 
 
 def _slot_source_key(mat: bpy.types.Material | None) -> tuple[str, str]:
@@ -585,7 +652,7 @@ def _unify_main_infra_harrison_wall_texture(obj: bpy.types.Object, pbr_mats: dic
         if p.material_index not in target_src_idxs:
             continue
         lc = w_to_l @ p.center
-        if is_wc and p.material_index == dg_idx and -203.10 <= lc.x <= -202.10 and 92.00 <= lc.y <= 93.20:
+        if is_wc and p.material_index == dg_idx and -203.10 <= lc.x <= -201.85 and 92.00 <= lc.y <= 93.20:
             continue
         ln = (r_w_to_l @ p.normal).normalized() if p.normal.length > 1e-8 else Vector((0, 0, 1))
         if ln.z >= 0.70:
@@ -613,13 +680,15 @@ def _strip_west_connector_outside_orange_outline(obj: bpy.types.Object, pbr_mats
 
     white_mat = pbr_mats["PBR_ARCH_uc_ext_harrison_white"]
     amber_mat = pbr_mats["PBR_GYM_railing_safety_amber"]
+    ceramic_mat = pbr_mats["PBR_ARCH_uc_floor_ceramic_40cm"]
     mats = list(me.materials)
-    for m_req in (white_mat, amber_mat):
+    for m_req in (white_mat, amber_mat, ceramic_mat):
         if m_req not in mats:
             me.materials.append(m_req)
             mats = list(me.materials)
     white_idx = mats.index(white_mat)
     amber_idx = mats.index(amber_mat)
+    ceramic_idx = mats.index(ceramic_mat)
 
     bm = bmesh.new()
     bm.from_mesh(me)
@@ -700,6 +769,60 @@ def _strip_west_connector_outside_orange_outline(obj: bpy.types.Object, pbr_mats
         pts_l = [w_to_l @ v.co for v in f.verts]
         max_vz = max(p.z for p in pts_l)
         min_vz = min(p.z for p in pts_l)
+        # Purge all internal sub-podium clutter below West_Connector 38.70m deck, cove_drywall strips, & ramp-step scraps
+        is_cove = "cove" in mat_name
+        is_top_deck = "ceramic" in mat_name and min_vz >= 38.685
+        is_sub_scrap = (
+            max_vz <= 38.96
+            and min_vz < 38.690
+            and not is_top_deck
+            and -209.85 <= lc.x <= -198.05
+            and 84.18 <= lc.y <= 92.595
+        )
+        is_ramp_buried = (
+            -204.95 <= lc.x <= -203.20
+            and 93.10 <= lc.y <= 93.85
+            and 38.55 <= lc.z <= 38.86
+            and min_vz < 38.78
+            and not is_top_deck
+        )
+        if is_cove or is_ramp_buried or is_sub_scrap or (max_vz <= 38.695 and min_vz < 38.690 and not is_top_deck):
+            is_outer = (
+                lc.x <= -209.90
+                or (-210.0 <= lc.x <= -204.90 and abs(lc.y - 92.85) <= 0.08)
+                or (-205.00 <= lc.x <= -204.90 and 92.80 <= lc.y <= 94.02)
+                or (-205.00 <= lc.x <= -197.90 and abs(lc.y - 93.98) <= 0.08)
+                or (abs(lc.y - 84.10) <= 0.15 and lc.x <= -197.90)
+            )
+            if not is_outer or is_cove or is_sub_scrap or is_ramp_buried:
+                del_faces.append(f)
+                continue
+        # Remove duplicate WC corner-post overlapping Main_Infrustructure_2nd_floor at x=[-197.955,-197.695]
+        if -197.958 <= lc.x <= -197.690 and 92.845 <= lc.y <= 93.110 and 38.19 <= lc.z <= 39.21:
+            del_faces.append(f)
+            continue
+        # Remove overlapping white/amber/stone/cove scraps & recessed crack along back curb between Pillar 1 & 2nd_floor
+        in_p1 = all(math.hypot(p.x + 202.450, p.y - 92.602) <= 0.56 for p in pts_l)
+        if not in_p1 and -203.205 <= lc.x <= -197.945 and 92.595 <= lc.y <= 92.858 and 38.685 <= lc.z <= 39.208:
+            del_faces.append(f)
+            continue
+        # Remove sunken floor tile gap, hanging vertical triangle flap (f=287), & stale/cut ceramic strip (incl. f=90) along y=92.850..93.105
+        if not in_p1 and -203.205 <= lc.x <= -201.945 and 92.845 <= lc.y <= 93.108 and 38.18 <= lc.z <= 38.96:
+            del_faces.append(f)
+            continue
+        if (
+            not in_p1
+            and -203.205 <= lc.x <= -197.945
+            and min(p.y for p in pts_l) >= 92.845
+            and max(p.y for p in pts_l) <= 93.108
+            and min_vz >= 38.685
+            and max_vz <= 38.715
+        ):
+            del_faces.append(f)
+            continue
+        if not in_p1 and -203.00 <= lc.x <= -201.945 and 92.09 <= lc.y <= 92.86 and 38.68 <= lc.z <= 38.72:
+            del_faces.append(f)
+            continue
         # Strip overlapping white/amber curb & wall scraps along outer perimeter (preserving white stair guardrails & column plinth)
         if -210.02 <= lc.x <= -204.955 and lc.y >= 92.595 and 38.17 <= lc.z <= 39.22:
             del_faces.append(f)
@@ -784,17 +907,40 @@ def _strip_west_connector_outside_orange_outline(obj: bpy.types.Object, pbr_mats
     _add_quad([(-204.95, 93.727, 38.18), (-204.95, 93.98, 38.18), (-204.95, 93.98, 38.70), (-204.95, 93.727, 38.70)], (-1.0, 0.0, 0.0))
     _add_sloped_curb(-204.95, -204.825, 92.850, 93.727, 38.825, 39.200, 38.700, 38.887, amber_idx)
 
-    _add_box(-203.326, -203.200, 92.60, 92.85, 38.700, 39.200, amber_idx)
-    _add_sloped_curb(-203.326, -203.200, 92.850, 93.727, 38.700, 39.200, 38.700, 38.887, amber_idx)
+    _add_box(-203.326, -203.200, 92.60, 92.85, 38.670, 39.200, amber_idx)
+    _add_sloped_curb(-203.326, -203.200, 92.850, 93.727, 38.670, 39.200, 38.670, 38.887, amber_idx)
 
-    _add_quad([(-204.95, 93.98, 38.18), (-203.20, 93.98, 38.18), (-203.20, 93.98, 38.45), (-204.95, 93.98, 38.45)], (0.0, 1.0, 0.0))
-    _add_quad([(-204.95, 93.98, 38.45), (-203.20, 93.98, 38.45), (-203.20, 93.98, 38.70), (-204.95, 93.98, 38.70)], (0.0, 1.0, 0.0))
-    _add_box(-204.95, -203.20, 93.727, 93.98, 38.70, 38.887, amber_idx)
+    _add_quad([(-204.95, 93.98, 38.18), (-203.326, 93.98, 38.18), (-203.326, 93.98, 38.45), (-204.95, 93.98, 38.45)], (0.0, 1.0, 0.0))
+    _add_quad([(-204.95, 93.98, 38.45), (-203.326, 93.98, 38.45), (-203.326, 93.98, 38.70), (-204.95, 93.98, 38.70)], (0.0, 1.0, 0.0))
+    _add_box(-204.95, -203.326, 93.727, 93.98, 38.70, 38.887, amber_idx)
 
-    # Right wing white outer wall (38.18..38.45) + solid amber curb (38.45..38.70)
-    _add_quad([(-203.20, 93.98, 38.18), (-197.95, 93.98, 38.18), (-197.95, 93.98, 38.45), (-203.20, 93.98, 38.45)], (0.0, 1.0, 0.0))
+    # Right wing white outer wall (38.18..38.45) + solid amber curb (38.45..38.70) + flush rear post junction at -203.326
+    _add_quad([(-203.326, 93.98, 38.18), (-197.95, 93.98, 38.18), (-197.95, 93.98, 38.45), (-203.326, 93.98, 38.45)], (0.0, 1.0, 0.0))
     _add_quad([(-197.95, 93.727, 38.18), (-197.95, 93.98, 38.18), (-197.95, 93.98, 38.45), (-197.95, 93.727, 38.45)], (1.0, 0.0, 0.0))
-    _add_box(-203.20, -197.95, 93.727, 93.98, 38.45, 38.70, amber_idx)
+    _add_box(-203.326, -197.95, 93.727, 93.98, 38.45, 38.70, amber_idx)
+    _add_box(-203.326, -203.200, 93.727, 93.98, 38.70, 38.887, amber_idx)
+
+    # Flush East sub-podium closure wall (x=-197.95, y=84.10..93.98, z=30.20..38.70) so WC interior is 100% enclosed & empty
+    _add_quad([(-197.95, 84.10, 30.20), (-197.95, 93.98, 30.20), (-197.95, 93.98, 38.70), (-197.95, 84.10, 38.70)], (-1.0, 0.0, 0.0), white_idx)
+
+    # Flush center back curbs flanking Pillar 1 (y=92.600..92.850; sink riser bottom -30mm to 38.670 so h03 never widens z=38.700 deck tiles!)
+    _add_box(-203.200, -202.750, 92.600, 92.850, 38.670, 38.950, white_idx)
+    _add_box(-203.200, -202.750, 92.600, 92.850, 38.950, 39.200, amber_idx)
+    _add_box(-202.150, -197.950, 92.600, 92.850, 38.670, 38.950, white_idx)
+    _add_box(-202.150, -197.950, 92.600, 92.850, 38.950, 39.200, amber_idx)
+    _add_quad(
+        [(-203.200, 92.850, 38.700), (-197.950, 92.850, 38.700), (-197.950, 93.105, 38.700), (-203.200, 93.105, 38.700)],
+        (0.0, 0.0, 1.0),
+        ceramic_idx,
+    )
+    for v in bm.verts:
+        if not v.is_valid:
+            continue
+        lv = w_to_l @ v.co
+        if -203.205 <= lv.x <= -197.945 and 92.850 <= lv.y <= 93.727 and 38.685 <= lv.z <= 38.715:
+            v.co = mw_inv @ (m_inv @ Vector((lv.x, lv.y, 38.700)))
+        if -204.950 <= lv.x <= -197.950 and 93.970 <= lv.y <= 93.990 and lv.z <= 38.890:
+            v.co = mw_inv @ (m_inv @ Vector((lv.x, 93.980, lv.z)))
     bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=1e-4)
 
     for v in list(bm.verts):
@@ -807,6 +953,204 @@ def _strip_west_connector_outside_orange_outline(obj: bpy.types.Object, pbr_mats
     if len(me.polygons) > 0:
         me.polygons.foreach_set("use_smooth", [False] * len(me.polygons))
     print(f"WEST_CONNECTOR_ORANGE_TRIM_AND_SEAL: deleted_faces={len(del_faces)} rebuilt_clean_curb=True", flush=True)
+
+
+_HARRISON_COLONNADE_PILLARS: list[tuple[float, float, float, dict[str, list[tuple[float, float, str]]]]] = [
+    (
+        -202.450,
+        92.602,
+        0.500,
+        {
+            "Main_Infrustructure_West_Connector": [(38.650, 40.700, "PBR_ARCH_uc_plinth_uc_darkgreen")],
+            "Main_Infrustructure_Building": [(40.700, 42.454, "PBR_ARCH_uc_ext_harrison_white")],
+        },
+    ),
+    (
+        -193.952,
+        92.602,
+        0.500,
+        {
+            "Main_Infrustructure_2nd_floor": [
+                (38.950, 40.200, "PBR_ARCH_uc_plinth_uc_darkgreen"),
+                (40.200, 40.645, "PBR_ARCH_uc_ext_harrison_white"),
+            ],
+            "Main_Infrustructure_Building": [(40.645, 44.197, "PBR_ARCH_uc_ext_harrison_white")],
+        },
+    ),
+    (
+        -183.951,
+        92.602,
+        0.500,
+        {
+            "Main_Infrustructure_2nd_floor": [
+                (36.200, 38.200, "PBR_ARCH_uc_ext_harrison_white"),
+                (38.200, 39.200, "PBR_ARCH_uc_plinth_uc_darkgreen"),
+                (39.200, 40.645, "PBR_ARCH_uc_ext_harrison_white"),
+            ],
+            "Main_Infrustructure_Building": [(40.645, 43.200, "PBR_ARCH_uc_ext_harrison_white")],
+        },
+    ),
+    (
+        -175.451,
+        92.601,
+        0.500,
+        {
+            "Main_Infrustructure_2nd_floor": [
+                (36.200, 38.200, "PBR_ARCH_uc_plinth_uc_darkgreen"),
+                (38.200, 40.645, "PBR_ARCH_uc_ext_harrison_white"),
+            ],
+            "Main_Infrustructure_Building": [(40.645, 42.453, "PBR_ARCH_uc_ext_harrison_white")],
+        },
+    ),
+]
+
+
+def _clean_main_infra_2nd_floor_corner_and_pillars(pbr_mats: dict[str, bpy.types.Material]) -> None:
+    """Fix diagonal granite bump on 2nd_floor corner seam & rebuild Harrison Pillars 1-4 as smooth 32-seg cylinders."""
+    m_local = Matrix.Translation(Vector((-56.996, 612.358, 0.0))) @ Matrix.Rotation(-math.atan(1.0 / 3.0), 4, "Z")
+    m_inv = m_local.inverted()
+    white_mat = pbr_mats["PBR_ARCH_uc_ext_harrison_white"]
+    granite_mat = pbr_mats["PBR_ARCH_uc_stone_granite_grey"]
+
+    f2_obj = bpy.data.objects.get("Main_Infrustructure_2nd_floor")
+    if f2_obj is not None and white_mat and granite_mat:
+        me = f2_obj.data
+        mats = list(me.materials)
+        if white_mat not in mats:
+            me.materials.append(white_mat)
+            mats = list(me.materials)
+        w_idx = mats.index(white_mat)
+        g_idx = mats.index(granite_mat) if granite_mat in mats else -1
+        wt = m_local @ f2_obj.matrix_world
+        fixed = 0
+        for p in me.polygons:
+            if p.material_index == g_idx:
+                lc = wt @ p.center
+                if -197.96 <= lc.x <= -197.68 and 92.84 <= lc.y <= 93.12 and 38.68 <= lc.z <= 39.22:
+                    p.material_index = w_idx
+                    fixed += 1
+        if fixed:
+            me.update()
+        print(f"MAIN_INFRA_2ND_FLOOR_CORNER_CLEAN: remapped_granite_to_white={fixed}", flush=True)
+
+    rebuilt = 0
+    segs = 32
+    for oname in ("Main_Infrustructure_West_Connector", "Main_Infrustructure_2nd_floor", "Main_Infrustructure_Building"):
+        obj = bpy.data.objects.get(oname)
+        if obj is None:
+            continue
+        me = obj.data
+        w_to_l = m_local @ obj.matrix_world
+        mw_inv = obj.matrix_world.inverted()
+        mats = list(me.materials)
+        bm = bmesh.new()
+        bm.from_mesh(me)
+        bm.normal_update()
+
+        del_p: list[bmesh.types.BMFace] = []
+        target_pillars = [
+            (px, py, rad, bands[oname])
+            for px, py, rad, bands in _HARRISON_COLONNADE_PILLARS
+            if oname in bands
+        ]
+        for f in bm.faces:
+            if not f.is_valid:
+                continue
+            pts = [w_to_l @ v.co for v in f.verts]
+            for px, py, rad, _ in target_pillars:
+                if all(math.hypot(q.x - px, q.y - py) <= rad + 0.065 for q in pts):
+                    del_p.append(f)
+                    break
+        if del_p:
+            bmesh.ops.delete(bm, geom=del_p, context="FACES")
+
+        for px, py, rad, z_bands in target_pillars:
+            z_levels = sorted({b[0] for b in z_bands} | {b[1] for b in z_bands})
+            rings: dict[float, list[bmesh.types.BMVert]] = {}
+            for zl in z_levels:
+                rings[zl] = [
+                    bm.verts.new(
+                        mw_inv @ (m_inv @ Vector((px + rad * math.cos(2.0 * math.pi * k / segs), py + rad * math.sin(2.0 * math.pi * k / segs), zl)))
+                    )
+                    for k in range(segs)
+                ]
+            for z0, z1, mat_name in z_bands:
+                m_req = pbr_mats[mat_name]
+                if m_req not in mats:
+                    me.materials.append(m_req)
+                    mats = list(me.materials)
+                m_idx = mats.index(m_req)
+                r0, r1 = rings[z0], rings[z1]
+                for k in range(segs):
+                    nk = (k + 1) % segs
+                    nf = bm.faces.new([r0[k], r0[nk], r1[nk], r1[k]])
+                    nf.material_index = m_idx
+                    nf.smooth = True
+                    nf.normal_update()
+                    ang = 2.0 * math.pi * (k + 0.5) / segs
+                    out_w = (m_inv.to_3x3() @ Vector((math.cos(ang), math.sin(ang), 0.0))).normalized()
+                    if (obj.matrix_world.to_3x3() @ nf.normal).dot(out_w) < 0.0:
+                        nf.normal_flip()
+            bot_m = mats.index(pbr_mats[z_bands[0][2]])
+            top_m = mats.index(pbr_mats[z_bands[-1][2]])
+            for zl, want_z, m_i, r_verts in ((z_levels[0], -1.0, bot_m, list(reversed(rings[z_levels[0]]))), (z_levels[-1], 1.0, top_m, rings[z_levels[-1]])):
+                cap = bm.faces.new(r_verts)
+                cap.material_index = m_i
+                cap.smooth = False
+                cap.normal_update()
+                if (m_local.to_3x3() @ obj.matrix_world.to_3x3() @ cap.normal).z * want_z < 0.0:
+                    cap.normal_flip()
+            rebuilt += 1
+
+        for v in list(bm.verts):
+            if v.is_valid and not v.link_faces:
+                bm.verts.remove(v)
+        bm.normal_update()
+        bm.to_mesh(me)
+        me.update()
+        bm.free()
+    print(f"HARRISON_SMOOTH_PILLARS_REBUILT: count={rebuilt} segs={segs}", flush=True)
+
+
+def _apply_curved_pillar_smooth_shading(obj: bpy.types.Object) -> int:
+    """Enable smooth shading on curved vertical cylinder/rotunda faces while keeping flat walls & caps sharp."""
+    me = obj.data
+    if not me or len(me.polygons) == 0:
+        return 0
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bm.normal_update()
+    curved_faces: set[bmesh.types.BMFace] = set()
+    min_a, max_a = math.radians(2.0), math.radians(40.0)
+    for e in bm.edges:
+        if len(e.link_faces) != 2:
+            continue
+        f1, f2 = e.link_faces[0], e.link_faces[1]
+        if f1.normal.length < 1e-6 or f2.normal.length < 1e-6:
+            continue
+        ed = e.verts[1].co - e.verts[0].co
+        if ed.length < 1e-4 or abs(ed.normalized().z) < 0.85:
+            continue
+        if abs(f1.normal.z) >= 0.25 or abs(f2.normal.z) >= 0.25:
+            continue
+        ang = f1.normal.angle(f2.normal)
+        if min_a <= ang <= max_a:
+            e.smooth = True
+            curved_faces.add(f1)
+            curved_faces.add(f2)
+    for f in bm.faces:
+        f.smooth = f in curved_faces
+    for e in bm.edges:
+        if not e.smooth or any(not f.smooth for f in e.link_faces):
+            e.smooth = False
+        elif len(e.link_faces) == 2:
+            f1, f2 = e.link_faces[0], e.link_faces[1]
+            if f1.normal.length > 1e-6 and f2.normal.length > 1e-6 and f1.normal.angle(f2.normal) > max_a:
+                e.smooth = False
+    bm.to_mesh(me)
+    me.update()
+    bm.free()
+    return len(curved_faces)
 
 
 def _set_material_preview_viewports() -> None:
@@ -1373,11 +1717,16 @@ def main() -> int:
         wc_obj = bpy.data.objects.get("Main_Infrustructure_West_Connector")
         if wc_obj is not None:
             _strip_west_connector_outside_orange_outline(wc_obj, pbr_mats)
+        _clean_main_infra_2nd_floor_corner_and_pillars(pbr_mats)
         bld_obj = bpy.data.objects.get("Main_Infrustructure_Building")
         if bld_obj is not None:
             _add_clean_harrison_lower_retaining_wall(bld_obj, pbr_mats)
 
     chain_res = run_building_handler_chain(objs, profile, run_uvs=True, run_graft=False)
+    for o in objs:
+        sm_cnt = _apply_curved_pillar_smooth_shading(o)
+        if sm_cnt:
+            print(f"{bldg}_CURVED_PILLAR_SMOOTH {o.name}: smooth_faces={sm_cnt}", flush=True)
     print(f"{bldg}_H06_FINS:", chain_res["fins"], flush=True)
     if chain_res.get("plenum"):
         print(f"{bldg}_H06_PLENUM:", chain_res["plenum"], flush=True)

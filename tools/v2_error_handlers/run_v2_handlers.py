@@ -84,32 +84,34 @@ def run_building_handler_chain(
     if run_graft and profile.get("runDonorGraft", False):
         graft_res = run_default_archi_grafts()
 
-    protect_regions = list(profile.get("h06ProtectRegions") or ())
-    fins_res = prune_trapped_wall_fins(
-        targets,
-        object_prefixes=prefixes,
-        skip_objects=tuple(skip) + tuple(profile.get("h06SkipObjects") or ()),
-        local_angle_rad=local_angle,
-        local_origin=local_origin,
-        protect_regions=protect_regions or None,
-        max_fin_area=float(profile.get("h06MaxFinArea", 1.2)),
-        max_min_edge=float(profile.get("h06MaxMinEdge", 0.45)),
-        max_cavity_width=float(profile.get("h06MaxCavityWidth", 0.55)),
-        max_unobstructed_dist=float(profile.get("h06MaxUnobstructedDist", 2.0)),
-        max_abort_rel=float(profile.get("h06MaxAbortRel", 0.03)),
-    )
-
+    fins_res: dict[str, int] = {}
     plenum_res: dict[str, int] = {}
-    if profile.get("prunePlenumBaffles", False):
-        plenum_res = prune_floor_plenum_hidden_baffles(
+    if profile.get("runH06", True):
+        protect_regions = list(profile.get("h06ProtectRegions") or ())
+        fins_res = prune_trapped_wall_fins(
             targets,
             object_prefixes=prefixes,
+            skip_objects=tuple(skip) + tuple(profile.get("h06SkipObjects") or ()),
             local_angle_rad=local_angle,
             local_origin=local_origin,
             protect_regions=protect_regions or None,
-            max_plenum_height=float(profile.get("h06PlenumMaxHeight", 2.25)),
-            max_xy_dist=float(profile.get("h06PlenumMaxXyDist", 65.0)),
+            max_fin_area=float(profile.get("h06MaxFinArea", 1.2)),
+            max_min_edge=float(profile.get("h06MaxMinEdge", 0.45)),
+            max_cavity_width=float(profile.get("h06MaxCavityWidth", 0.55)),
+            max_unobstructed_dist=float(profile.get("h06MaxUnobstructedDist", 2.0)),
+            max_abort_rel=float(profile.get("h06MaxAbortRel", 0.03)),
         )
+
+        if profile.get("prunePlenumBaffles", False):
+            plenum_res = prune_floor_plenum_hidden_baffles(
+                targets,
+                object_prefixes=prefixes,
+                local_angle_rad=local_angle,
+                local_origin=local_origin,
+                protect_regions=protect_regions or None,
+                max_plenum_height=float(profile.get("h06PlenumMaxHeight", 2.25)),
+                max_xy_dist=float(profile.get("h06PlenumMaxXyDist", 65.0)),
+            )
 
     h03_totals: dict[str, dict[str, int]] = {}
     for o in targets:
@@ -119,7 +121,7 @@ def run_building_handler_chain(
     h05_res = fix_floor_slab_pokethrough(
         targets,
         object_prefixes=prefixes,
-        skip_objects=skip,
+        skip_objects=skip + tuple(profile.get("h05SkipObjects") or ()),
         floor_regex=floor_regex,
     )
 

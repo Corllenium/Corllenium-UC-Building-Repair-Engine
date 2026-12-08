@@ -33,14 +33,14 @@ BUILDING_SOURCES: list[tuple[str, pathlib.Path, tuple[str, ...]]] = [
     (
         "BLD_MAIN_INFRA",
         pathlib.Path(
-            r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Full-StudioFixed-CleanPBR-v2.8.0-20261208.blend"
+            r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Full-StudioFixed-CleanPBR-v2.9.0-20261208.blend"
         ),
         ("Main_Infrustructure_", "Main_Infra_", "Sciene_A_"),
     ),
     (
         "BLD_BRIDGE_PLATFORM",
         pathlib.Path(
-            r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Full-StudioFixed-CleanPBR-v2.8.0-20261208.blend"
+            r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Full-StudioFixed-CleanPBR-v2.9.0-20261208.blend"
         ),
         ("SKP_Bridge_", "Courtyard_Center_Ground_Tiles"),
     ),
@@ -82,9 +82,9 @@ BUILDING_SOURCES: list[tuple[str, pathlib.Path, tuple[str, ...]]] = [
 ]
 
 OUT_BLEND = pathlib.Path(
-    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v1.6.0-20261208.blend"
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v1.7.0-20261208.blend"
 )
-QA_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\campus_combined_all8_v16\qa")
+QA_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\campus_combined_all8_v17\qa")
 DUP_SUFFIX_RE = re.compile(r"\.\d{3}$")
 
 
@@ -232,6 +232,12 @@ def main() -> int:
                     me.materials[idx] = base_mat
                     deduped_slots += 1
         me.update()
+
+    from build_campus_building_clean_pbr import _apply_curved_pillar_smooth_shading  # noqa: E402
+    campus_smooth_total = 0
+    for obj in all_meshes:
+        campus_smooth_total += _apply_curved_pillar_smooth_shading(obj)
+    print(f"CAMPUS_ALL8_CURVED_PILLAR_SMOOTH total_faces={campus_smooth_total}", flush=True)
 
     sync_materials_and_colorspaces()
     bpy.ops.outliner.orphans_purge(do_local_ids=True, do_linked_ids=True, do_recursive=True)
