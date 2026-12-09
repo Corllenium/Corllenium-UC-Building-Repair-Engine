@@ -572,11 +572,258 @@ def _add_clean_harrison_lower_retaining_wall(obj: bpy.types.Object, pbr_mats: di
     print("MAIN_INFRA_HARRISON_RETAINING_WALL: added_watertight_quads=16", flush=True)
 
 
+def _snapshot_baseline_wall_candidates() -> list[tuple[tuple[tuple[float, float, float], ...], Vector, Vector, bpy.types.Material | None]]:
+    """Snapshot <40.645m wall polygons from open BASELINE_BLEND before assembly trims/removes them."""
+    m_local = Matrix.Translation(Vector((-56.996, 612.358, 0.0))) @ Matrix.Rotation(-math.atan(1.0 / 3.0), 4, "Z")
+    candidates: list[tuple[tuple[tuple[float, float, float], ...], Vector, float, bpy.types.Material | None]] = []
+    for name in ("Main_Infrustructure_1st_floor", "Main_Infrustructure_Building", "Sciene_A_Floor_plan_2_obj"):
+        src = bpy.data.objects.get(name)
+        if src is None or src.type != "MESH":
+            continue
+        src_mats = list(src.data.materials)
+        w2l_s = m_local @ src.matrix_world
+        sbm = bmesh.new()
+        sbm.from_mesh(src.data)
+        for v in sbm.verts:
+            v.co = w2l_s @ v.co
+        sbm.normal_update()
+
+        bmesh.ops.bisect_plane(
+            sbm,
+            geom=list(sbm.faces) + list(sbm.edges) + list(sbm.verts),
+            plane_co=Vector((-180.0, 75.0, 40.645)),
+            plane_no=Vector((0.0, 0.0, 1.0)),
+            clear_outer=True,
+            dist=0.001,
+        )
+        bmesh.ops.bisect_plane(
+            sbm,
+            geom=list(sbm.faces) + list(sbm.edges) + list(sbm.verts),
+            plane_co=Vector((-180.0, 75.0, 35.200)),
+            plane_no=Vector((0.0, 0.0, 1.0)),
+            clear_outer=False,
+            clear_inner=False,
+            dist=0.001,
+        )
+        bmesh.ops.bisect_plane(
+            sbm,
+            geom=list(sbm.faces) + list(sbm.edges) + list(sbm.verts),
+            plane_co=Vector((-180.0, 75.0, 36.200)),
+            plane_no=Vector((0.0, 0.0, 1.0)),
+            clear_outer=False,
+            clear_inner=False,
+            dist=0.001,
+        )
+        bmesh.ops.bisect_plane(
+            sbm,
+            geom=list(sbm.faces) + list(sbm.edges) + list(sbm.verts),
+            plane_co=Vector((-180.0, 75.0, 36.850)),
+            plane_no=Vector((0.0, 0.0, 1.0)),
+            clear_outer=False,
+            clear_inner=False,
+            dist=0.001,
+        )
+        sbm.normal_update()
+
+        for f in sbm.faces:
+            if not f.is_valid or f.calc_area() < 1e-4:
+                continue
+            if abs(f.normal.z) >= 0.65:
+                continue
+            c = f.calc_center_median()
+            if c.x < -197.95 or c.x > -158.0 or c.y < 49.0 or c.y > 93.75:
+                continue
+            if c.z < 30.15 or c.z > 40.645:
+                continue
+            if c.y >= 91.60 and c.z < 38.60:
+                continue
+            if -172.30 <= c.x <= -170.70 and 87.50 <= c.y <= 93.20 and 36.90 <= c.z <= 40.70:
+                continue
+            if any(math.hypot(c.x - px, c.y - py) <= rad + 0.25 for px, py, rad, _ in _HARRISON_COLONNADE_PILLARS):
+                continue
+            pts_l = tuple((v.co.x, v.co.y, v.co.z) for v in f.verts)
+            src_mat = src_mats[f.material_index] if f.material_index < len(src_mats) else None
+            candidates.append((pts_l, c.copy(), f.normal.copy(), src_mat))
+        sbm.free()
+    return candidates
+
+
+def _restore_main_infra_missing_baseline_walls(
+    scene: bpy.types.Scene,
+    candidates: list[tuple[tuple[tuple[float, float, float], ...], Vector, Vector, bpy.types.Material | None]],
+) -> None:
+    """Restore solid BASELINE_BLEND wall faces (<40.645m) deleted by Studio/EngineV2 1F-2F cutout passes (zero z-fight)."""
+    from mathutils.bvhtree import BVHTree
+
+    f1 = bpy.data.objects.get("Main_Infrustructure_1st_floor")
+    f2 = bpy.data.objects.get("Main_Infrustructure_2nd_floor")
+    if f1 is None or f2 is None or not candidates:
+        return
+
+    m_local = Matrix.Translation(Vector((-56.996, 612.358, 0.0))) @ Matrix.Rotation(-math.atan(1.0 / 3.0), 4, "Z")
+    m_inv = m_local.inverted()
+
+    # Clear jagged EngineV2 stepped/diagonal cutouts on the East stairwell -169.201 (+X) wall
+    # (35.15..40.645m, y=75.8..85.8m) so BASELINE's watertight faces restore without 1mm seams or gaps.
+    removed_ev2_stair = 0
+    for o_clr in (f1, f2):
+        bm_clr = bmesh.new()
+        bm_clr.from_mesh(o_clr.data)
+        w2l_clr = m_local @ o_clr.matrix_world
+        n2l_clr = w2l_clr.to_3x3()
+        l2o_inv = o_clr.matrix_world.inverted() @ m_inv
+        plane_co_o = l2o_inv @ Vector((-180.0, 75.0, 40.645))
+        plane_no_o = (l2o_inv.to_3x3() @ Vector((0.0, 0.0, 1.0))).normalized()
+        to_cut = []
+        for f in bm_clr.faces:
+            n_l = n2l_clr @ f.normal
+            if n_l.length < 1e-6 or n_l.normalized().x < 0.70:
+                continue
+            vz = [(w2l_clr @ v.co).z for v in f.verts]
+            vy = [(w2l_clr @ v.co).y for v in f.verts]
+            vx = [(w2l_clr @ v.co).x for v in f.verts]
+            if (
+                min(vx) >= -169.23 and max(vx) <= -169.17
+                and max(vy) >= 75.80 and min(vy) <= 85.80
+                and min(vz) < 40.645 and max(vz) > 40.645
+            ):
+                to_cut.append(f)
+        if to_cut:
+            cut_geom = list(
+                set(to_cut)
+                | {e for f in to_cut for e in f.edges}
+                | {v for f in to_cut for v in f.verts}
+            )
+            bmesh.ops.bisect_plane(
+                bm_clr,
+                geom=cut_geom,
+                plane_co=plane_co_o,
+                plane_no=plane_no_o,
+                clear_inner=False,
+                clear_outer=False,
+                dist=0.001,
+            )
+            bm_clr.normal_update()
+        to_del_clr = []
+        for f in bm_clr.faces:
+            if not f.is_valid:
+                continue
+            n_l = n2l_clr @ f.normal
+            if n_l.length < 1e-6 or n_l.normalized().x < 0.70:
+                continue
+            c = w2l_clr @ f.calc_center_median()
+            if not (-169.225 <= c.x <= -169.175 and 75.80 <= c.y <= 85.80 and 35.15 <= c.z <= 40.645):
+                continue
+            vz = [(w2l_clr @ v.co).z for v in f.verts]
+            if min(vz) >= 35.10 and max(vz) <= 40.655:
+                to_del_clr.append(f)
+        if to_del_clr:
+            bmesh.ops.delete(bm_clr, geom=to_del_clr, context="FACES")
+            bm_clr.normal_update()
+            bm_clr.to_mesh(o_clr.data)
+            o_clr.data.update()
+            removed_ev2_stair += len(to_del_clr)
+        bm_clr.free()
+
+    b_verts: list[Vector] = []
+    b_polys: list[tuple[int, int, int]] = []
+    for o in scene.collection.objects:
+        if o.type != "MESH":
+            continue
+        if o.name not in (
+            "Main_Infrustructure_1st_floor",
+            "Main_Infrustructure_2nd_floor",
+            "Main_Infrustructure_Building",
+            "Sciene_A_Floor_plan_2_obj",
+            "Sciene_A_Floor_plan_3_obj",
+        ):
+            continue
+        me = o.data
+        me.calc_loop_triangles()
+        w2l = m_local @ o.matrix_world
+        off = len(b_verts)
+        for v in me.vertices:
+            b_verts.append(w2l @ v.co)
+        for tri in me.loop_triangles:
+            b_polys.append((off + tri.vertices[0], off + tri.vertices[1], off + tri.vertices[2]))
+    bvh_cur = BVHTree.FromPolygons(b_verts, b_polys)
+
+    bm1 = bmesh.new()
+    bm1.from_mesh(f1.data)
+    bm2 = bmesh.new()
+    bm2.from_mesh(f2.data)
+    mats1 = list(f1.data.materials)
+    mats2 = list(f2.data.materials)
+    mw1_inv = f1.matrix_world.inverted()
+    mw2_inv = f2.matrix_world.inverted()
+
+    def _mat_slot(target_obj: bpy.types.Object, mat_list: list, mat: bpy.types.Material | None) -> int:
+        if mat is None:
+            return 0
+        if mat not in mat_list:
+            target_obj.data.materials.append(mat)
+            mat_list.append(mat)
+        return mat_list.index(mat)
+
+    def _has_coplanar_wall(pt: Vector, n_dir: Vector, radius: float) -> bool:
+        for _, n_hit, _, _ in bvh_cur.find_nearest_range(pt, radius):
+            if n_hit.length > 1e-6 and n_hit.normalized().dot(n_dir) >= 0.75:
+                return True
+        return False
+
+    restored_1f = 0
+    restored_2f = 0
+    seen_keys: set[tuple[int, int, int, int, int]] = set()
+    for pts_l, c, n_l, src_mat in candidates:
+        n_dir = n_l.normalized() if n_l.length > 1e-6 else Vector((1.0, 0.0, 0.0))
+        ck = (round(c.x * 20), round(c.y * 20), round(c.z * 20), round(n_dir.x * 2), round(n_dir.y * 2))
+        if ck in seen_keys:
+            continue
+        if _has_coplanar_wall(c, n_dir, 0.008):
+            continue
+        pts_v = [Vector(p) for p in pts_l]
+        far_samples = sum(
+            1 for p in pts_v if not _has_coplanar_wall((c * 0.65) + (p * 0.35), n_dir, 0.008)
+        )
+        if far_samples < 1:
+            continue
+        seen_keys.add(ck)
+
+        if c.z < 35.200:
+            bvs = [bm1.verts.new(mw1_inv @ (m_inv @ p)) for p in pts_v]
+            try:
+                nf = bm1.faces.new(bvs)
+            except ValueError:
+                continue
+            nf.material_index = _mat_slot(f1, mats1, src_mat)
+            restored_1f += 1
+        else:
+            bvs = [bm2.verts.new(mw2_inv @ (m_inv @ p)) for p in pts_v]
+            try:
+                nf = bm2.faces.new(bvs)
+            except ValueError:
+                continue
+            nf.material_index = _mat_slot(f2, mats2, src_mat)
+            restored_2f += 1
+
+    for bm_dst, obj_dst in ((bm1, f1), (bm2, f2)):
+        bm_dst.normal_update()
+        bm_dst.to_mesh(obj_dst.data)
+        obj_dst.data.update()
+        bm_dst.free()
+        if len(obj_dst.data.polygons) > 0:
+            obj_dst.data.polygons.foreach_set("use_smooth", [False] * len(obj_dst.data.polygons))
+
+    print(f"MAIN_INFRA_BASELINE_WALLS_RESTORED: f1={restored_1f} f2={restored_2f}", flush=True)
+
+
 def _load_main_infra_studio_fixed_assembly(scene: bpy.types.Scene) -> None:
     """Assemble Studio fixed 1F-2F (MAIN_INFRA_EngineV2) + Baseline 2F-cap/3F-6F/Balcony & Cols + v2.1 Shield/Roof/West + Courtyard."""
     assert MAIN_INFRA_ENGINEV2_BLEND.is_file(), f"Missing Studio EngineV2 blend: {MAIN_INFRA_ENGINEV2_BLEND}"
     assert INDOORNAV_V21_BLEND.is_file(), f"Missing IndoorNav v2.1 blend: {INDOORNAV_V21_BLEND}"
     assert MERGED_V3_BLEND.is_file(), f"Missing Merged-v3 blend: {MERGED_V3_BLEND}"
+
+    wall_candidates = _snapshot_baseline_wall_candidates()
 
     # Remove ONLY Baseline objects superseded by Studio 1F + degenerate 3_obj1 scraps; keep Sciene_A_2_obj cap & Building
     for o in list(bpy.data.objects):
@@ -618,6 +865,8 @@ def _load_main_infra_studio_fixed_assembly(scene: bpy.types.Scene) -> None:
     plat_obj = dt.objects[0]
     if plat_obj is not None and plat_obj.name not in scene.collection.objects:
         scene.collection.objects.link(plat_obj)
+
+    _restore_main_infra_missing_baseline_walls(scene, wall_candidates)
 
     print(
         f"MAIN_INFRA_HYBRID_ASSEMBLY: objects={sorted(o.name for o in scene.collection.objects if o.type == 'MESH')}",
@@ -823,16 +1072,25 @@ def _strip_west_connector_outside_orange_outline(obj: bpy.types.Object, pbr_mats
         if not in_p1 and -203.00 <= lc.x <= -201.945 and 92.09 <= lc.y <= 92.86 and 38.68 <= lc.z <= 38.72:
             del_faces.append(f)
             continue
-        # Strip overlapping white/amber curb & wall scraps along outer perimeter (preserving white stair guardrails & column plinth)
+        # Strip overlapping white/amber curb, granite ramp-edge & wall scraps along outer perimeter & BOTH ramp rails y=91.85..93.85
         if -210.02 <= lc.x <= -204.955 and lc.y >= 92.595 and 38.17 <= lc.z <= 39.22:
             del_faces.append(f)
         elif -210.02 <= lc.x <= -209.90 and 92.09 <= lc.y <= 92.86 and 38.17 <= lc.z <= 38.83:
             del_faces.append(f)
-        elif -204.960 <= lc.x <= -204.820 and 92.595 <= lc.y <= 93.850 and 38.17 <= lc.z <= _sloped_curb_top(lc.y) + 0.010 and max_vz <= 39.210:
+        elif -204.960 <= lc.x <= -204.818 and 91.845 <= lc.y <= 93.855 and 38.17 <= lc.z <= 39.210 and max_vz <= 39.210:
             del_faces.append(f)
-        elif -204.962 <= lc.x <= -204.935 and 92.05 <= lc.y <= 93.15 and 38.45 <= lc.z <= 39.205 and max(p.y for p in pts_l) > 92.855 and max_vz <= 39.210:
+        elif -203.332 <= lc.x <= -203.195 and 91.845 <= lc.y <= 93.855 and 38.17 <= lc.z <= 39.210 and max_vz <= 39.210:
             del_faces.append(f)
-        elif -203.332 <= lc.x <= -203.196 and 92.595 <= lc.y <= 93.850 and 38.63 <= lc.z <= _sloped_curb_top(lc.y) + 0.010 and max_vz <= 39.210:
+        elif (
+            -204.826 <= lc.x <= -203.324
+            and 91.845 <= lc.y <= 93.725
+            and 38.60 <= lc.z <= 39.18
+            and "granite" in mat_name
+        ):
+            del_faces.append(f)
+        elif -203.205 <= lc.x <= -202.945 and 91.850 <= lc.y <= 92.605 and 38.940 <= lc.z <= 39.205 and not is_top_deck:
+            del_faces.append(f)
+        elif -203.205 <= lc.x <= -202.900 and 92.10 <= lc.y <= 93.730 and 38.55 <= lc.z <= 38.708 and not is_top_deck:
             del_faces.append(f)
         elif -204.96 <= lc.x <= -203.195 and lc.y >= 93.72 and 38.17 <= lc.z <= 38.895:
             del_faces.append(f)
@@ -901,13 +1159,14 @@ def _strip_west_connector_outside_orange_outline(obj: bpy.types.Object, pbr_mats
     _add_quad([(-209.950, 92.102, 38.18), (-209.950, 92.85, 38.18), (-209.950, 92.102, 37.20)], (-1.0, 0.0, 0.0))
     _add_box(-209.950, -204.95, 92.60, 92.85, 38.825, 39.20, amber_idx)
 
-    # Left & right ramp sloped orange curb walls (follow exact ramp slope down to front horizontal curb)
-    _add_box(-204.95, -204.825, 92.60, 92.85, 38.825, 39.20, amber_idx)
+    # Left & right ramp curb walls: solid 91.85..92.85 block flush with 39.200 curb, then smooth slope 92.85..93.727
+    _add_box(-204.950, -204.825, 91.850, 92.850, 38.825, 39.200, amber_idx)
     _add_quad([(-204.95, 92.85, 38.18), (-204.95, 93.727, 38.18), (-204.95, 93.727, 38.70), (-204.95, 92.85, 38.825)], (-1.0, 0.0, 0.0))
     _add_quad([(-204.95, 93.727, 38.18), (-204.95, 93.98, 38.18), (-204.95, 93.98, 38.70), (-204.95, 93.727, 38.70)], (-1.0, 0.0, 0.0))
     _add_sloped_curb(-204.95, -204.825, 92.850, 93.727, 38.825, 39.200, 38.700, 38.887, amber_idx)
 
-    _add_box(-203.326, -203.200, 92.60, 92.85, 38.670, 39.200, amber_idx)
+    _add_box(-203.326, -203.200, 91.850, 92.850, 38.670, 39.200, amber_idx)
+    _add_box(-203.200, -202.950, 91.850, 92.600, 38.946, 39.200, amber_idx)
     _add_sloped_curb(-203.326, -203.200, 92.850, 93.727, 38.670, 39.200, 38.670, 38.887, amber_idx)
 
     _add_quad([(-204.95, 93.98, 38.18), (-203.326, 93.98, 38.18), (-203.326, 93.98, 38.45), (-204.95, 93.98, 38.45)], (0.0, 1.0, 0.0))
@@ -941,6 +1200,12 @@ def _strip_west_connector_outside_orange_outline(obj: bpy.types.Object, pbr_mats
             v.co = mw_inv @ (m_inv @ Vector((lv.x, lv.y, 38.700)))
         if -204.950 <= lv.x <= -197.950 and 93.970 <= lv.y <= 93.990 and lv.z <= 38.890:
             v.co = mw_inv @ (m_inv @ Vector((lv.x, 93.980, lv.z)))
+        if (
+            ((-204.955 <= lv.x <= -204.820) or (-203.332 <= lv.x <= -203.195))
+            and 91.845 <= lv.y <= 91.985
+            and 39.050 <= lv.z < 39.200
+        ):
+            v.co = mw_inv @ (m_inv @ Vector((lv.x, lv.y, 39.200)))
     bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=1e-4)
 
     for v in list(bm.verts):
@@ -1021,7 +1286,10 @@ def _clean_main_infra_2nd_floor_corner_and_pillars(pbr_mats: dict[str, bpy.types
             mats = list(me.materials)
         w_idx = mats.index(white_mat)
         g_idx = mats.index(granite_mat) if granite_mat in mats else -1
+        dg_mat = pbr_mats["PBR_ARCH_uc_plinth_uc_darkgreen"]
+        dg_idx = mats.index(dg_mat) if dg_mat in mats else -1
         wt = m_local @ f2_obj.matrix_world
+        rn = m_local.to_3x3() @ f2_obj.matrix_world.to_3x3().inverted_safe().transposed()
         fixed = 0
         for p in me.polygons:
             if p.material_index == g_idx:
@@ -1029,6 +1297,13 @@ def _clean_main_infra_2nd_floor_corner_and_pillars(pbr_mats: dict[str, bpy.types
                 if -197.96 <= lc.x <= -197.68 and 92.84 <= lc.y <= 93.12 and 38.68 <= lc.z <= 39.22:
                     p.material_index = w_idx
                     fixed += 1
+            elif p.material_index == dg_idx:
+                lc = wt @ p.center
+                if -169.210 <= lc.x <= -169.192 and 75.8 <= lc.y <= 81.55 and 36.2 <= lc.z <= 39.00:
+                    ln = (rn @ p.normal).normalized() if p.normal.length > 1e-8 else Vector((0, 0, 1))
+                    if ln.x >= 0.70:
+                        p.material_index = w_idx
+                        fixed += 1
         if fixed:
             me.update()
         print(f"MAIN_INFRA_2ND_FLOOR_CORNER_CLEAN: remapped_granite_to_white={fixed}", flush=True)

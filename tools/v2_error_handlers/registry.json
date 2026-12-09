@@ -52,8 +52,8 @@
       ],
       "areaRegressionLimit": 0.25,
       "defaultInputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-Campus-Buildings-Only-IndoorNav-v1.0.0-Baseline-20261207.blend",
-      "defaultOutputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-MainInfra-Full-StudioFixed-CleanPBR-v2.9.0-20261208.blend",
-      "defaultQaDir": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\temp\\main_infra_v29\\qa"
+      "defaultOutputBlend": "D:\\PROJECTS\\06-Environment-Authoring\\BLENDER\\UC-MainInfra-Full-StudioFixed-CleanPBR-v2.10.0-20261209.blend",
+      "defaultQaDir": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\temp\\main_infra_v210\\qa"
     },
     "PE": {
       "objectPrefixes": ["PE_", "PE "],
