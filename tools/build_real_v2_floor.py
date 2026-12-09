@@ -31,7 +31,7 @@ from shapely.geometry import Polygon  # noqa: E402
 from shapely.ops import unary_union  # noqa: E402
 import trimesh  # noqa: E402
 
-from engine.detectors.errors import find_errors  # noqa: E402
+from engine.detectors.errors import _face_group_spots, find_errors  # noqa: E402
 from engine.fixes.building_repair import (  # noqa: E402
     REPAIR_STAGE_ORDER,
     _PolyCoverageIndex,
@@ -50,6 +50,7 @@ from engine.fixes.solid_wall_groups import (  # noqa: E402
     INCH_TO_METRE,
     convert_unity_to_ckpt17_coords,
 )
+from engine.fixes.whole_building_cavity import compute_whole_building_visibility  # noqa: E402
 from engine.guard.views import VIEWS_26  # noqa: E402
 from engine.io.mtl import parse_mtl  # noqa: E402
 from engine.io.obj_reader import read_obj  # noqa: E402
@@ -1326,6 +1327,24 @@ def _summarize_audit_full(
     rebuild_exclusion_mask_fn: Any = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
     errs = find_errors(candidate_ckpt)
+    if candidate_ckpt.n_faces > 0:
+        z_span_m = float(candidate_ckpt.positions[:, 2].max() - candidate_ckpt.positions[:, 2].min()) * INCH_TO_METRE
+        if z_span_m > 12.0:
+            vis = compute_whole_building_visibility(candidate_ckpt)
+            buried_ids = np.flatnonzero(vis["buried_cavity"])
+            tri = candidate_ckpt.positions[candidate_ckpt.face_v]
+            area = 0.5 * np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
+            topo = analyse_topology(candidate_ckpt, frozenset())
+            errs["counts"]["hidden"] = int(len(buried_ids))
+            errs["faces"]["hidden"] = [int(f) for f in buried_ids.tolist()]
+            errs["spots"]["hidden"] = _face_group_spots(
+                "hidden",
+                candidate_ckpt.positions,
+                candidate_ckpt.face_v,
+                buried_ids.astype(np.int64),
+                topo.face_region,
+                area,
+            )
     fi = verify_facade_and_mesh_integrity(
         before_ckpt,
         candidate_ckpt,

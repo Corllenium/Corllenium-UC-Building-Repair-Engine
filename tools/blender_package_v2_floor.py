@@ -314,6 +314,24 @@ def package_floor_blend_and_glb(
         "checked_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     report["blender_topology"] = blender_topo
+    real_v2 = report.get("audits", {}).get("real_v2")
+    if isinstance(real_v2, dict):
+        checks = real_v2.get("checks")
+        if isinstance(checks, dict) and isinstance(checks.get("blender_mesh_topology_valid"), dict):
+            checks["blender_mesh_topology_valid"]["status"] = "pass" if not invalid else "fail"
+            checks["blender_mesh_topology_valid"]["measured"] = (
+                "invalid=False (clean)" if not invalid else "invalid=True (corrupt topology)"
+            )
+            failed = [
+                cid for cid, c in checks.items()
+                if isinstance(c, dict) and c.get("status") == "fail"
+            ]
+            real_v2["failed_checks"] = failed
+            real_v2["automated_passed"] = all(
+                c.get("status") == "pass"
+                for cid, c in checks.items()
+                if isinstance(c, dict) and cid not in ("blender_mesh_topology_valid", "ai_visual_defect_inspector")
+            )
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
     rendered_proofs: list[str] = []
