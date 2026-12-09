@@ -33,14 +33,14 @@ BUILDING_SOURCES: list[tuple[str, pathlib.Path, tuple[str, ...]]] = [
     (
         "BLD_MAIN_INFRA",
         pathlib.Path(
-            r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Full-StudioFixed-CleanPBR-v2.10.0-20261209.blend"
+            r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Full-StudioFixed-CleanPBR-v2.11.0-20261209.blend"
         ),
         ("Main_Infrustructure_", "Main_Infra_", "Sciene_A_"),
     ),
     (
         "BLD_BRIDGE_PLATFORM",
         pathlib.Path(
-            r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Full-StudioFixed-CleanPBR-v2.10.0-20261209.blend"
+            r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Full-StudioFixed-CleanPBR-v2.11.0-20261209.blend"
         ),
         ("SKP_Bridge_", "Courtyard_Center_Ground_Tiles"),
     ),
@@ -82,9 +82,9 @@ BUILDING_SOURCES: list[tuple[str, pathlib.Path, tuple[str, ...]]] = [
 ]
 
 OUT_BLEND = pathlib.Path(
-    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v1.8.0-20261209.blend"
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v1.9.0-20261209.blend"
 )
-QA_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\campus_combined_all8_v18\qa")
+QA_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\campus_combined_all8_v19\qa")
 DUP_SUFFIX_RE = re.compile(r"\.\d{3}$")
 
 

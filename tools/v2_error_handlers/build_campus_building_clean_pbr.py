@@ -402,13 +402,17 @@ def _trim_main_infra_baseline_shell(scene: bpy.types.Scene) -> None:
             continue
         c = w2l @ f.calc_center_median()
         in_harrison_stairs = -172.20 <= c.x <= -170.75 and 87.60 <= c.y <= 93.10 and 37.00 <= c.z <= 40.70
-        if c.z < 40.645 and not in_harrison_stairs:
+        in_ev2_or_wc = (
+            (-197.96 <= c.x <= -162.94 and 52.08 <= c.y <= 94.12)
+            or (-209.96 <= c.x <= -197.96 and 84.10 <= c.y <= 96.10)
+        )
+        if c.z < 40.645 and in_ev2_or_wc and not in_harrison_stairs:
             del_f.append(f)
             continue
         if c.z >= 65.78:
             del_f.append(f)
             continue
-        if -195.701 <= c.x <= -173.450 and c.y >= 88.80 and c.z >= 44.20:
+        if -195.701 <= c.x <= -173.450 and c.y >= 88.80 and c.z >= 44.24 and not (c.y >= 94.75 and c.z <= 45.25):
             del_f.append(f)
             continue
         if -203.15 <= c.x <= -201.75 and c.y >= 91.50 and c.z < 40.695:
@@ -1192,6 +1196,11 @@ def _strip_west_connector_outside_orange_outline(obj: bpy.types.Object, pbr_mats
         (0.0, 0.0, 1.0),
         ceramic_idx,
     )
+    _add_quad(
+        [(-203.200, 93.102, 38.700), (-202.950, 93.102, 38.700), (-202.950, 93.727, 38.700), (-203.200, 93.727, 38.700)],
+        (0.0, 0.0, 1.0),
+        ceramic_idx,
+    )
     for v in bm.verts:
         if not v.is_valid:
             continue
@@ -1297,13 +1306,6 @@ def _clean_main_infra_2nd_floor_corner_and_pillars(pbr_mats: dict[str, bpy.types
                 if -197.96 <= lc.x <= -197.68 and 92.84 <= lc.y <= 93.12 and 38.68 <= lc.z <= 39.22:
                     p.material_index = w_idx
                     fixed += 1
-            elif p.material_index == dg_idx:
-                lc = wt @ p.center
-                if -169.210 <= lc.x <= -169.192 and 75.8 <= lc.y <= 81.55 and 36.2 <= lc.z <= 39.00:
-                    ln = (rn @ p.normal).normalized() if p.normal.length > 1e-8 else Vector((0, 0, 1))
-                    if ln.x >= 0.70:
-                        p.material_index = w_idx
-                        fixed += 1
         if fixed:
             me.update()
         print(f"MAIN_INFRA_2ND_FLOOR_CORNER_CLEAN: remapped_granite_to_white={fixed}", flush=True)
@@ -1385,6 +1387,145 @@ def _clean_main_infra_2nd_floor_corner_and_pillars(pbr_mats: dict[str, bpy.types
         me.update()
         bm.free()
     print(f"HARRISON_SMOOTH_PILLARS_REBUILT: count={rebuilt} segs={segs}", flush=True)
+
+
+def _restore_stairwell_169_diagonal_plinth_and_clean_slivers(
+    objs: list[bpy.types.Object],
+    pbr_mats: dict[str, bpy.types.Material],
+) -> None:
+    """Restore diagonal dark-green skirting plinth on Harrison East stairwell -169.201 wall
+    following the 2F stair slope, and remove hairline sliver triangles from 40.645m bisect cuts."""
+    m_local = Matrix.Translation(Vector((-56.996, 612.358, 0.0))) @ Matrix.Rotation(-math.atan(1.0 / 3.0), 4, "Z")
+    m_inv = m_local.inverted()
+    dg_mat = pbr_mats["PBR_ARCH_uc_plinth_uc_darkgreen"]
+    w_mat = pbr_mats["PBR_ARCH_uc_ext_harrison_white"]
+    slope = (39.70 - 37.20) / (81.60 - 77.10)
+
+    def _plinth_top_z(y: float) -> float:
+        if y <= 77.10:
+            return 37.20
+        if y >= 81.60:
+            return 39.70
+        return 37.20 + (y - 77.10) * slope
+
+    slivers_removed = 0
+    plinth_painted = 0
+    targets = {"Main_Infrustructure_Building", "Main_Infrustructure_2nd_floor", "Sciene_A_Floor_plan_2_obj"}
+    for obj in objs:
+        if obj.name not in targets or obj.type != "MESH":
+            continue
+        me = obj.data
+        mats = list(me.materials)
+        for m in (dg_mat, w_mat):
+            if m not in mats:
+                me.materials.append(m)
+                mats = list(me.materials)
+        dg_idx = mats.index(dg_mat)
+        w_idx = mats.index(w_mat)
+
+        w2l = m_local @ obj.matrix_world
+        l2o = obj.matrix_world.inverted() @ m_inv
+        rn = m_local.to_3x3() @ obj.matrix_world.to_3x3().inverted_safe().transposed()
+        o2w_r = l2o.to_3x3()
+
+        bm = bmesh.new()
+        bm.from_mesh(me)
+        bm.faces.ensure_lookup_table()
+        bm.edges.ensure_lookup_table()
+
+        # 1. Remove hairline needle/sliver triangles in the East stairwell
+        del_slivers = []
+        for f in bm.faces:
+            if not f.is_valid:
+                continue
+            c = w2l @ f.calc_center_median()
+            if -171.0 <= c.x <= -162.5 and 74.5 <= c.y <= 87.5 and 35.0 <= c.z <= 52.0:
+                area = f.calc_area()
+                elen = max((e.calc_length() for e in f.edges), default=0.0)
+                h = (2.0 * area / elen) if elen > 1e-8 else 0.0
+                if area < 0.05 and (h < 0.025 or area < 1e-4):
+                    del_slivers.append(f)
+        if del_slivers:
+            bmesh.ops.delete(bm, geom=del_slivers, context="FACES")
+            slivers_removed += len(del_slivers)
+
+        # 2. Bisect & paint diagonal dark-green plinth on East stairwell -169.201 (+X) wall
+        if obj.name in ("Main_Infrustructure_Building", "Main_Infrustructure_2nd_floor"):
+            def _wall_169_faces() -> list[bmesh.types.BMFace]:
+                out = []
+                for f in bm.faces:
+                    if not f.is_valid or f.normal.length < 1e-8:
+                        continue
+                    ln = (rn @ f.normal).normalized()
+                    if ln.x < 0.70:
+                        continue
+                    c = w2l @ f.calc_center_median()
+                    if -169.215 <= c.x <= -169.185 and 75.8 <= c.y <= 81.8 and 36.15 <= c.z <= 40.5:
+                        out.append(f)
+                return out
+
+            for cut_co, cut_no in (
+                (Vector((-169.201, 77.10, 37.20)), Vector((0.0, 1.0, 0.0))),
+                (Vector((-169.201, 81.60, 39.70)), Vector((0.0, 1.0, 0.0))),
+            ):
+                wf = _wall_169_faces()
+                if wf:
+                    geom = list({g for f in wf for g in ([f] + list(f.edges) + list(f.verts))})
+                    bmesh.ops.bisect_plane(
+                        bm,
+                        geom=geom,
+                        plane_co=l2o @ cut_co,
+                        plane_no=(o2w_r @ cut_no).normalized(),
+                    )
+            # Bisect diagonal plinth plane across y in [77.10, 81.60]
+            mid_wf = [
+                f for f in _wall_169_faces()
+                if 77.08 <= (w2l @ f.calc_center_median()).y <= 81.62
+            ]
+            if mid_wf:
+                geom = list({g for f in mid_wf for g in ([f] + list(f.edges) + list(f.verts))})
+                bmesh.ops.bisect_plane(
+                    bm,
+                    geom=geom,
+                    plane_co=l2o @ Vector((-169.201, 77.10, 37.20)),
+                    plane_no=(o2w_r @ Vector((0.0, -slope, 1.0))).normalized(),
+                )
+            # Bisect horizontal 37.20m landing plinth at y <= 77.10
+            low_wf = [
+                f for f in _wall_169_faces()
+                if (w2l @ f.calc_center_median()).y <= 77.12
+            ]
+            if low_wf:
+                geom = list({g for f in low_wf for g in ([f] + list(f.edges) + list(f.verts))})
+                bmesh.ops.bisect_plane(
+                    bm,
+                    geom=geom,
+                    plane_co=l2o @ Vector((-169.201, 76.50, 37.20)),
+                    plane_no=(o2w_r @ Vector((0.0, 0.0, 1.0))).normalized(),
+                )
+
+            bm.normal_update()
+            for f in _wall_169_faces():
+                c = w2l @ f.calc_center_median()
+                z_top = _plinth_top_z(c.y)
+                if 36.15 <= c.z <= z_top + 0.005:
+                    f.material_index = dg_idx
+                    plinth_painted += 1
+                else:
+                    f.material_index = w_idx
+
+        for v in list(bm.verts):
+            if v.is_valid and not v.link_faces:
+                bm.verts.remove(v)
+        bm.normal_update()
+        bm.to_mesh(me)
+        me.update()
+        bm.free()
+
+    print(
+        f"STAIR_169_PLINTH_AND_SLIVERS: slivers_removed={slivers_removed} plinth_faces_green={plinth_painted}",
+        flush=True,
+    )
 
 
 def _apply_curved_pillar_smooth_shading(obj: bpy.types.Object) -> int:
@@ -1993,6 +2134,7 @@ def main() -> int:
         if wc_obj is not None:
             _strip_west_connector_outside_orange_outline(wc_obj, pbr_mats)
         _clean_main_infra_2nd_floor_corner_and_pillars(pbr_mats)
+        _restore_stairwell_169_diagonal_plinth_and_clean_slivers(objs, pbr_mats)
         bld_obj = bpy.data.objects.get("Main_Infrustructure_Building")
         if bld_obj is not None:
             _add_clean_harrison_lower_retaining_wall(bld_obj, pbr_mats)
