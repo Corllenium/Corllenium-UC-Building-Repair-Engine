@@ -137,24 +137,83 @@ def detect_floating_detached_faces(
     if len(uniq) <= 1:
         return np.zeros(n_faces, dtype=bool), []
 
-    comp_areas = {int(r): float(areas[roots == r].sum()) for r in uniq}
-    main_r = max(comp_areas, key=comp_areas.get)
-    main_tris = tris[roots == main_r]
+    # Group faces by component root in O(N) instead of O(U * N)
+    inv_roots = np.searchsorted(uniq, roots)
+    comp_area_arr = np.bincount(inv_roots, weights=areas, minlength=len(uniq))
+    main_idx = int(np.argmax(comp_area_arr))
+    main_r = int(uniq[main_idx])
+    main_tris = tris[inv_roots == main_idx]
     t_min = main_tris.min(axis=1)
     t_max = main_tris.max(axis=1)
+
+    # Build O(1) 3D spatial grid over main_tris (1.0m cells, large tris > 64 cells in overflow)
+    cell_m = 1.0
+    c0 = np.floor(t_min / cell_m).astype(np.int64)
+    c1 = np.floor(t_max / cell_m).astype(np.int64)
+    span_c = (c1[:, 0] - c0[:, 0] + 1) * (c1[:, 1] - c0[:, 1] + 1) * (c1[:, 2] - c0[:, 2] + 1)
+    main_grid: dict[tuple[int, int, int], list[int]] = {}
+    main_large: list[int] = []
+    for ti in range(len(main_tris)):
+        if int(span_c[ti]) > 64:
+            main_large.append(ti)
+            continue
+        x0, y0, z0 = int(c0[ti, 0]), int(c0[ti, 1]), int(c0[ti, 2])
+        x1, y1, z1 = int(c1[ti, 0]), int(c1[ti, 1]), int(c1[ti, 2])
+        for gx in range(x0, x1 + 1):
+            for gy in range(y0, y1 + 1):
+                for gz in range(z0, z1 + 1):
+                    key = (gx, gy, gz)
+                    b = main_grid.get(key)
+                    if b is None:
+                        main_grid[key] = [ti]
+                    else:
+                        b.append(ti)
+    main_large_arr = np.asarray(main_large, dtype=np.int64)
+
+    def _query_main_tris(pt: np.ndarray, pad: float) -> np.ndarray:
+        gx0 = int(np.floor((pt[0] - pad) / cell_m))
+        gy0 = int(np.floor((pt[1] - pad) / cell_m))
+        gz0 = int(np.floor((pt[2] - pad) / cell_m))
+        gx1 = int(np.floor((pt[0] + pad) / cell_m))
+        gy1 = int(np.floor((pt[1] + pad) / cell_m))
+        gz1 = int(np.floor((pt[2] + pad) / cell_m))
+        cand_set: set[int] = set()
+        for gx in range(gx0, gx1 + 1):
+            for gy in range(gy0, gy1 + 1):
+                for gz in range(gz0, gz1 + 1):
+                    b = main_grid.get((gx, gy, gz))
+                    if b:
+                        cand_set.update(b)
+        if len(main_large_arr):
+            cand_set.update(main_large_arr.tolist())
+        if not cand_set:
+            return np.empty(0, dtype=np.int64)
+        cand_arr = np.fromiter(cand_set, dtype=np.int64, count=len(cand_set))
+        ok = (
+            (t_max[cand_arr, 0] >= pt[0] - pad) & (t_min[cand_arr, 0] <= pt[0] + pad)
+            & (t_max[cand_arr, 1] >= pt[1] - pad) & (t_min[cand_arr, 1] <= pt[1] + pad)
+            & (t_max[cand_arr, 2] >= pt[2] - pad) & (t_min[cand_arr, 2] <= pt[2] + pad)
+        )
+        return cand_arr[ok]
+
+    # Pre-split face indices per component in O(N)
+    order_r = np.argsort(inv_roots, kind="stable")
+    split_pts = np.searchsorted(inv_roots[order_r], np.arange(len(uniq) + 1))
 
     keep_boxes = [tuple(float(v) for v in b[:6]) for b in (keep_bboxes or ()) if len(b) >= 6]
     flag_mask = np.zeros(n_faces, dtype=bool)
     items: list[dict[str, Any]] = []
 
-    for r in uniq:
-        r_i = int(r)
-        if r_i == main_r:
+    for ci in range(len(uniq)):
+        if ci == main_idx:
             continue
-        fm = roots == r_i
-        comp_area = comp_areas[r_i]
-        comp_tris = int(fm.sum())
-        pts = tris[fm].reshape(-1, 3)
+        fids_c = order_r[split_pts[ci] : split_pts[ci + 1]]
+        comp_area = float(comp_area_arr[ci])
+        comp_tris = int(len(fids_c))
+        # Early skip: huge components can never be detached (area > max_component_area_m2) or cantilever (tris > cantilever_max_tris)
+        if comp_area > max_component_area_m2 and (comp_tris > cantilever_max_tris or comp_area > cantilever_max_area_m2):
+            continue
+        pts = tris[fids_c].reshape(-1, 3)
         cmin = pts.min(axis=0)
         cmax = pts.max(axis=0)
         cen = 0.5 * (cmin + cmax)
@@ -177,11 +236,7 @@ def detect_floating_detached_faces(
         for pt in sample:
             d_pt = 99.0
             for pad in (0.25, 1.0, 4.0):
-                sub = np.flatnonzero(
-                    (t_max[:, 0] >= pt[0] - pad) & (t_min[:, 0] <= pt[0] + pad)
-                    & (t_max[:, 1] >= pt[1] - pad) & (t_min[:, 1] <= pt[1] + pad)
-                    & (t_max[:, 2] >= pt[2] - pad) & (t_min[:, 2] <= pt[2] + pad)
-                )
+                sub = _query_main_tris(pt, pad)
                 if len(sub) > 0:
                     cp = trimesh.triangles.closest_point(main_tris[sub], np.broadcast_to(pt, (len(sub), 3)))
                     d_pt = float(np.linalg.norm(cp - pt, axis=1).min())
@@ -199,7 +254,7 @@ def detect_floating_detached_faces(
             and (comp_area <= cantilever_max_area_m2)
         )
         if is_detached or is_cantilever:
-            flag_mask |= fm
+            flag_mask[fids_c] = True
             items.append({
                 "tris": comp_tris,
                 "area_m2": round(comp_area, 3),

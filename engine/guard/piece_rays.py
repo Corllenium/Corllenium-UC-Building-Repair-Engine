@@ -150,13 +150,20 @@ def _near_first_hits(tri: np.ndarray, face_ids: np.ndarray, near: np.ndarray, po
                      ray_point: np.ndarray, ray_dir: np.ndarray, t_lo: float, t_hi: float):
     """In float64: for each ray `points[ray_point[r]] + t * ray_dir[r]`, the first of the
     triangles `tri` (`(M, 3, 3)`, ids `face_ids`) it meets with `t_lo < t <= t_hi`, testing only
-    the triangles `near[ray_point[r]]` marks (`(P, M)` bool). Returns `(face id or -1, t)`."""
+    the triangles `near[ray_point[r]]` marks (`(P, M)` bool). Returns `(face id or -1, t)`.
+
+    Uses the scalar triple product identity `a . (d x b) == d . (b x a)` so all (R, C) tests
+    reduce to 2D BLAS matrix multiplies with zero (R, C, 3) allocations while staying exact float64.
+    """
     n_rays = len(ray_point)
     face = np.full(n_rays, -1, np.int64)
     best = np.full(n_rays, np.inf)
     if not n_rays or not len(tri):
         return face, best
-    v0, e1, e2 = tri[:, 0], tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]
+    v0 = tri[:, 0]
+    e1 = tri[:, 1] - v0
+    e2 = tri[:, 2] - v0
+    e2_x_e1 = np.cross(e2, e1)                                           # (M, 3)
     order = np.argsort(ray_point, kind="stable")
     starts = np.searchsorted(ray_point[order], np.arange(len(points) + 1))
     for p in range(len(points)):
@@ -164,18 +171,23 @@ def _near_first_hits(tri: np.ndarray, face_ids: np.ndarray, near: np.ndarray, po
         cols = np.nonzero(near[p])[0]
         if not len(rays) or not len(cols):
             continue
-        for lo in range(0, len(rays), max(1, _PAIR_BLOCK // len(cols))):
-            r = rays[lo:lo + max(1, _PAIR_BLOCK // len(cols))]
+        e1_c = e1[cols]                                                  # (C, 3)
+        e2_c = e2[cols]                                                  # (C, 3)
+        n_c = e2_x_e1[cols]                                              # (C, 3)
+        s = points[p][None, :] - v0[cols]                                # (C, 3)
+        q = np.cross(s, e1_c)                                            # (C, 3)
+        ce2s = np.cross(e2_c, s)                                         # (C, 3)
+        t_num = np.einsum("ck,ck->c", q, e2_c)                           # (C,)
+        step = max(1, _PAIR_BLOCK // len(cols))
+        for lo in range(0, len(rays), step):
+            r = rays[lo:lo + step]
             d = ray_dir[r]                                               # (R, 3)
-            s = points[p][None, :] - v0[cols]                           # (C, 3)
-            q = np.cross(s, e1[cols])                                    # (C, 3)
-            h = np.cross(d[:, None, :], e2[cols][None, :, :])            # (R, C, 3)
-            det = np.einsum("ck,rck->rc", e1[cols], h)
+            det = d @ n_c.T                                              # (R, C)
             ok = det != 0.0
             inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
-            u = np.einsum("ck,rck->rc", s, h) * inv
+            u = (d @ ce2s.T) * inv
             v = (d @ q.T) * inv
-            t = np.einsum("ck,ck->c", q, e2[cols])[None, :] * inv
+            t = t_num[None, :] * inv
             hit = (ok & (u >= -_BARY_TOL) & (v >= -_BARY_TOL) & (u + v <= 1.0 + _BARY_TOL)
                    & (t > t_lo) & (t <= t_hi))
             t = np.where(hit, t, np.inf)
@@ -187,23 +199,61 @@ def _near_first_hits(tri: np.ndarray, face_ids: np.ndarray, near: np.ndarray, po
     return face, best
 
 
+class _MeshPrecomp:
+    """Precomputed triangle boxes & shared Embree reference caster across all units in one call."""
+
+    def __init__(self, positions_c: np.ndarray, faces: np.ndarray, caster_factory):
+        self.tri = positions_c[faces]
+        self.lo = self.tri.min(axis=1)
+        self.hi = self.tri.max(axis=1)
+        # Sort by lo[:, 0] for O(log N) X-interval pruning before Y/Z checks
+        self.x_order = np.argsort(self.lo[:, 0], kind="stable")
+        self.lo_x_sorted = self.lo[self.x_order, 0]
+        # Prefix max of hi[:, 0] in x_order lets us prune both sides of X cleanly
+        self.hi_x_prefix_max = np.maximum.accumulate(self.hi[self.x_order, 0])
+        self.far_ref = caster_factory(positions_c, faces) if len(faces) else None
+
+    def query_box(self, bmin: np.ndarray, bmax: np.ndarray) -> np.ndarray:
+        hi_idx = int(np.searchsorted(self.lo_x_sorted, bmax[0], side="right"))
+        if hi_idx == 0:
+            return np.empty(0, dtype=np.int64)
+        lo_idx = int(np.searchsorted(self.hi_x_prefix_max[:hi_idx], bmin[0], side="left"))
+        if lo_idx >= hi_idx:
+            return np.empty(0, dtype=np.int64)
+        cand = self.x_order[lo_idx:hi_idx]
+        ok = (
+            (self.hi[cand, 0] >= bmin[0])
+            & (self.hi[cand, 1] >= bmin[1]) & (self.lo[cand, 1] <= bmax[1])
+            & (self.hi[cand, 2] >= bmin[2]) & (self.lo[cand, 2] <= bmax[2])
+        )
+        out = cand[ok]
+        out.sort()
+        return out
+
+
 class _Unit:
     """One unit's points, its lines on the reference, and what it needs to follow them on."""
 
     def __init__(self, faces_ref: np.ndarray, positions_c: np.ndarray, faces: np.ndarray,
-                 directions: np.ndarray, n_points: int, caster_factory):
+                 directions: np.ndarray, n_points: int, caster_factory,
+                 *, precomp: _MeshPrecomp | None = None):
         self.faces = np.asarray(faces_ref, dtype=np.int64)
         self.points = np.concatenate([strata_points(positions_c[faces[f]], n_points)
                                       for f in self.faces.tolist()])
         corners = positions_c[faces[self.faces]].reshape(-1, 3)
         self.origin = corners.mean(axis=0)            # recentred here for embree (float32)
         reach = REACH + TIE + 1e-9
-        tri = positions_c[faces]
-        lo, hi = tri.min(axis=1), tri.max(axis=1)
-        around = ((hi >= corners.min(axis=0) - reach) & (lo <= corners.max(axis=0) + reach)).all(axis=1)
-        self.near_ids = np.nonzero(around)[0]
-        self.near_tri = tri[self.near_ids]
-        near_lo, near_hi = lo[self.near_ids], hi[self.near_ids]
+        if precomp is not None:
+            self.near_ids = precomp.query_box(corners.min(axis=0) - reach, corners.max(axis=0) + reach)
+            self.near_tri = precomp.tri[self.near_ids]
+            near_lo, near_hi = precomp.lo[self.near_ids], precomp.hi[self.near_ids]
+        else:
+            tri = positions_c[faces]
+            lo, hi = tri.min(axis=1), tri.max(axis=1)
+            around = ((hi >= corners.min(axis=0) - reach) & (lo <= corners.max(axis=0) + reach)).all(axis=1)
+            self.near_ids = np.nonzero(around)[0]
+            self.near_tri = tri[self.near_ids]
+            near_lo, near_hi = lo[self.near_ids], hi[self.near_ids]
         self.near = ((near_hi[None] >= self.points[:, None] - reach)
                      & (near_lo[None] <= self.points[:, None] + reach)).all(axis=2)
         self.caster_factory = caster_factory
@@ -219,13 +269,17 @@ class _Unit:
                                    self.ray_point, self.ray_dir, TIE, REACH)
         clear = hit < 0
         if clear.any():
-            far = caster_factory(positions_c - self.origin, faces)
-            start = self.points[self.ray_point[clear]] + REACH * self.ray_dir[clear] - self.origin
-            clear[np.nonzero(clear)[0][far.any_hit(start, self.ray_dir[clear])]] = False
+            if precomp is not None and precomp.far_ref is not None:
+                start = self.points[self.ray_point[clear]] + REACH * self.ray_dir[clear]
+                clear[np.nonzero(clear)[0][precomp.far_ref.any_hit(start, self.ray_dir[clear])]] = False
+            else:
+                far = caster_factory(positions_c - self.origin, faces)
+                start = self.points[self.ray_point[clear]] + REACH * self.ray_dir[clear] - self.origin
+                clear[np.nonzero(clear)[0][far.any_hit(start, self.ray_dir[clear])]] = False
         self.line = clear
 
     def follow(self, keep: np.ndarray, normals: np.ndarray, side_exposure: np.ndarray,
-               covered: bool = False) -> dict:
+               covered: bool = False, *, shared_far=None, shared_after_ids: np.ndarray | None = None) -> dict:
         """Follow every line on, from the viewer through p, in the faces `keep` marks (bool over
         the reference): what each meets first, whether that side was exposed, and whether it lies
         level with p. `covered`: the unit must stay covered, so it is refused unless every line
@@ -238,13 +292,36 @@ class _Unit:
         face, t = _near_first_hits(self.near_tri, self.near_ids, self.near & near_keep[None, :],
                                    self.points, rp, rd, -TIE, REACH)
         rest = np.nonzero(face < 0)[0]
-        after_ids = np.nonzero(keep)[0]
-        if len(rest) and len(after_ids):
-            far = self.caster_factory(self.positions_c - self.origin, self.faces_all[after_ids])
-            start = self.points[rp[rest]] + REACH * rd[rest] - self.origin
-            tri, _tt = far.first_hit(start, rd[rest])
-            met = tri >= 0
-            face[rest[met]] = after_ids[tri[met]]
+        if len(rest):
+            if shared_far is not None and shared_after_ids is not None:
+                start = self.points[rp[rest]] + REACH * rd[rest]
+                tri, _tt = shared_far.first_hit(start, rd[rest])
+                met = tri >= 0
+                hit_ids = np.where(met, shared_after_ids[np.maximum(tri, 0)], -1)
+                # Guard: if shared_far includes faces not in `keep` (e.g. unit's own faces in judge_alone),
+                # re-cast ONLY those rare self-hit rays against exact `keep`.
+                bad_self = met & (~keep[np.maximum(hit_ids, 0)])
+                if bad_self.any():
+                    after_ids = np.nonzero(keep)[0]
+                    if len(after_ids):
+                        far = self.caster_factory(self.positions_c - self.origin, self.faces_all[after_ids])
+                        b_rest = rest[bad_self]
+                        b_start = self.points[rp[b_rest]] + REACH * rd[b_rest] - self.origin
+                        btri, _btt = far.first_hit(b_start, rd[b_rest])
+                        bmet = btri >= 0
+                        hit_ids[bad_self] = np.where(bmet, after_ids[np.maximum(btri, 0)], -1)
+                    else:
+                        hit_ids[bad_self] = -1
+                good_met = hit_ids >= 0
+                face[rest[good_met]] = hit_ids[good_met]
+            else:
+                after_ids = np.nonzero(keep)[0]
+                if len(after_ids):
+                    far = self.caster_factory(self.positions_c - self.origin, self.faces_all[after_ids])
+                    start = self.points[rp[rest]] + REACH * rd[rest] - self.origin
+                    tri, _tt = far.first_hit(start, rd[rest])
+                    met = tri >= 0
+                    face[rest[met]] = after_ids[tri[met]]
         hit = face >= 0
         g = np.where(hit, face, 0)
         facing = np.einsum("ij,ij->i", normals[g], rd)
@@ -276,12 +353,17 @@ def judge_alone(units, positions_c: np.ndarray, faces: np.ndarray, side_exposure
     gone_before = (np.zeros(len(faces), dtype=bool) if already_removed is None
                    else np.asarray(already_removed, dtype=bool))
     normals = _unit_normals(positions_c[faces])
+    if not len(units):
+        return []
+    precomp = _MeshPrecomp(positions_c, faces, caster_factory)
+    base_after_ids = np.nonzero(~gone_before)[0]
+    shared_far = caster_factory(positions_c, faces[base_after_ids]) if len(base_after_ids) else None
     out = []
     for ids in units:
-        unit = _Unit(ids, positions_c, faces, directions, n_points, caster_factory)
+        unit = _Unit(ids, positions_c, faces, directions, n_points, caster_factory, precomp=precomp)
         keep = ~gone_before
         keep[unit.faces] = False
-        out.append(unit.follow(keep, normals, exposure))
+        out.append(unit.follow(keep, normals, exposure, shared_far=shared_far, shared_after_ids=base_after_ids))
     return out
 
 
@@ -310,34 +392,76 @@ def piece_ray_check(units, positions_c: np.ndarray, faces: np.ndarray, side_expo
     covered = (np.zeros(len(units), dtype=bool) if covered is None
                else np.asarray(covered, dtype=bool).reshape(len(units)))
     normals = _unit_normals(positions_c[faces])
-    judged = {i: _Unit(units[i], positions_c, faces, directions, n_points, caster_factory)
+    precomp = _MeshPrecomp(positions_c, faces, caster_factory) if marked.any() else None
+    judged = {i: _Unit(units[i], positions_c, faces, directions, n_points, caster_factory, precomp=precomp)
               for i in np.nonzero(marked)[0].tolist()}
+    # Cache each unit's near_ids as a set and its far-ray starts/dirs for O(1) incremental round invalidation
+    unit_near_sets = {i: set(u.near_ids.tolist()) for i, u in judged.items()}
+    unit_far_rays = {}
+    for i, u in judged.items():
+        rp_u = u.ray_point[u.line]
+        rd_u = -u.ray_dir[u.line]
+        unit_far_rays[i] = (u.points[rp_u] + REACH * rd_u, rd_u) if len(rp_u) else None
+    base_after_ids = np.nonzero(~gone_before)[0]
+    base_far = caster_factory(positions_c, faces[base_after_ids]) if (marked.any() and len(base_after_ids)) else None
     verdicts: list = [None] * len(units)
     history: list[dict] = []
     fails_alone: dict[int, bool] = {}             # judged with only itself gone, when it failed
+    dirty: set[int] = set(judged.keys())
     for rnd in range(len(units) + 1):             # every round but the last refuses a unit
         keep = ~gone_before
-        for i in np.nonzero(marked)[0].tolist():
+        active_ids = np.nonzero(marked)[0].tolist()
+        for i in active_ids:
             keep[judged[i].faces] = False
+        need_eval = [i for i in active_ids if i in dirty]
+        round_after_ids = np.nonzero(keep)[0]
+        round_far = caster_factory(positions_c, faces[round_after_ids]) if (need_eval and len(round_after_ids)) else None
+        for i in need_eval:
+            verdicts[i] = judged[i].follow(
+                keep, normals, exposure, covered=bool(covered[i]),
+                shared_far=round_far, shared_after_ids=round_after_ids,
+            )
         failing = []
-        for i in np.nonzero(marked)[0].tolist():
-            verdicts[i] = judged[i].follow(keep, normals, exposure, covered=bool(covered[i]))
+        for i in active_ids:
             if verdicts[i]["refused"]:
                 if i not in fails_alone:
                     solo = ~gone_before
                     solo[judged[i].faces] = False
-                    fails_alone[i] = judged[i].follow(solo, normals, exposure,
-                                                      covered=bool(covered[i]))["refused"]
+                    fails_alone[i] = judged[i].follow(
+                        solo, normals, exposure, covered=bool(covered[i]),
+                        shared_far=base_far, shared_after_ids=base_after_ids,
+                    )["refused"]
                 failing.append((not fails_alone[i], i))
+        # Every unit that fails even judged ALONE can never be removed regardless of what else is
+        # put back, so refusing all solo-failing units together in one round produces the exact
+        # same final confirmed set while avoiding O(U^2) redundant rounds on dense buildings.
+        # Units that fail only mutually (because each covers the other) are still refused one per
+        # round (lowest index first) so exactly one stays and the other goes.
+        solo_fail = [i for not_alone, i in failing if not not_alone]
+        to_refuse = solo_fail if solo_fail else ([min(failing)[1]] if failing else [])
         history.append({"round": rnd, "units": int(marked.sum()),
-                        "lines": sum(verdicts[i]["lines"] for i in np.nonzero(marked)[0]),
-                        "lines_inside": sum(verdicts[i]["lines_inside"] for i in np.nonzero(marked)[0]),
-                        "refused": int(bool(failing))})
-        if not failing:
+                        "lines": sum(verdicts[i]["lines"] for i in active_ids),
+                        "lines_inside": sum(verdicts[i]["lines_inside"] for i in active_ids),
+                        "refused": len(to_refuse)})
+        if not to_refuse:
             break
-        # ONE per round, because putting a piece back may cover what the others' lines saw: first
-        # a unit that fails even judged alone (it can never go), else -- pieces failing only
-        # because they cover each other -- the lowest; of two pieces covering each other, one
-        # stays and the other, judged again, goes
-        marked[min(failing)[1]] = False
+        restored_faces_list: list[int] = []
+        for r_idx in to_refuse:
+            marked[r_idx] = False
+            restored_faces_list.extend(judged[r_idx].faces.tolist())
+        # Only active units whose near box or far rays actually meet the newly restored face(s)
+        # can possibly change their verdict in the next round.
+        restored_set = set(restored_faces_list)
+        restored_arr = np.asarray(sorted(restored_set), dtype=np.int64)
+        delta_far = caster_factory(positions_c, faces[restored_arr]) if len(restored_arr) else None
+        dirty = set()
+        for i in active_ids:
+            if not marked[i]:
+                continue
+            if not unit_near_sets[i].isdisjoint(restored_set):
+                dirty.add(i)
+                continue
+            fr = unit_far_rays[i]
+            if fr is not None and delta_far is not None and delta_far.any_hit(fr[0], fr[1]).any():
+                dirty.add(i)
     return PieceRayCheck(confirmed=marked, verdicts=verdicts, history=history)

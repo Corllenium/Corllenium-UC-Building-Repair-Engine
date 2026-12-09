@@ -151,6 +151,21 @@ def overlap_excluded(polys: np.ndarray, areas: np.ndarray) -> np.ndarray:
     return excluded
 
 
+def _region_members_map(face_region: np.ndarray) -> dict[int, np.ndarray]:
+    """Group non-negative `face_region` entries into `{region_id: sorted_face_ids}` in O(N log N)."""
+    valid_f = np.flatnonzero(face_region >= 0)
+    if len(valid_f) == 0:
+        return {}
+    valid_r = face_region[valid_f]
+    order = np.argsort(valid_r, kind="mergesort")
+    sr = valid_r[order]
+    sf = valid_f[order]
+    splits = np.flatnonzero(sr[1:] != sr[:-1]) + 1
+    starts = np.r_[0, splits]
+    ends = np.r_[splits, len(sr)]
+    return {int(sr[s]): sf[s:e] for s, e in zip(starts, ends)}
+
+
 def plane_groups(topo: Topology, plane_tol: float) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
     """`[(faces, normal, origin), ...]`: the regions of `topo`, gathered into the planes they
     share. A region joins the first existing group (in ascending region id, so the result does
@@ -160,19 +175,49 @@ def plane_groups(topo: Topology, plane_tol: float) -> list[tuple[np.ndarray, np.
     Ignoring sign matters: a double face is usually the same outline wound both ways, which is
     exactly the pair that has to end up in one group."""
     groups: list[dict] = []
-    for region in np.unique(topo.face_region[topo.face_region >= 0]):
-        members = np.nonzero(topo.face_region == region)[0]
+    # Strictly axis-aligned groups (|n[ax]| >= 1 - 1e-9) are indexed by (axis, bucket) so
+    # orthogonal buildings with tens of thousands of regions group in O(R) instead of O(R^2)
+    # while preserving exact ascending-gid first-match semantics with tilted groups.
+    bucket_w = max(float(plane_tol), 1e-3)
+    axis_buckets: dict[tuple[int, int], list[int]] = {}
+    tilted_gids: list[int] = []
+    region_map = _region_members_map(topo.face_region)
+    for region, members in region_map.items():
         frame = region_frame(topo.positions_w, topo.face_w, members)
         if frame is None:
             continue
         normal, origin, _basis = frame
-        for group in groups:
+        abs_n = np.abs(normal)
+        ax = int(np.argmax(abs_n))
+        strict_axis = bool(abs_n[ax] >= 1.0 - 1e-9)
+        if strict_axis:
+            cell = int(np.floor(float(origin[ax]) / bucket_w))
+            cand_gids: list[int] = list(tilted_gids)
+            for dc in (-1, 0, 1):
+                b = axis_buckets.get((ax, cell + dc))
+                if b:
+                    cand_gids.extend(b)
+            if len(cand_gids) > 1:
+                cand_gids.sort()
+        else:
+            cand_gids = range(len(groups))  # type: ignore[assignment]
+
+        matched = False
+        for gid in cand_gids:
+            group = groups[gid]
             if (abs(float(normal @ group["normal"])) > PLANE_PARALLEL_DOT
                     and abs(float((origin - group["origin"]) @ group["normal"])) <= plane_tol):
                 group["faces"].append(members)
+                matched = True
                 break
-        else:
+        if not matched:
+            new_gid = len(groups)
             groups.append({"normal": normal, "origin": origin, "faces": [members]})
+            if strict_axis:
+                cell = int(np.floor(float(origin[ax]) / bucket_w))
+                axis_buckets.setdefault((ax, cell), []).append(new_gid)
+            else:
+                tilted_gids.append(new_gid)
     return [(np.sort(np.concatenate(g["faces"])), g["normal"], g["origin"]) for g in groups]
 
 
@@ -206,8 +251,8 @@ class _RegionCover:
     again. Only the region-mates that actually intersect `f` take part in the union, which is
     what keeps this affordable on a 500-triangle region."""
 
-    def __init__(self, topo: Topology, region: int):
-        self.members = np.nonzero(topo.face_region == region)[0]
+    def __init__(self, topo: Topology, region: int, members: np.ndarray | None = None):
+        self.members = members if members is not None else np.nonzero(topo.face_region == region)[0]
         self.polys = None
         frame = region_frame(topo.positions_w, topo.face_w, self.members)
         if frame is None:
@@ -251,8 +296,9 @@ def covered_fractions(topo: Topology, faces) -> dict[int, float]:
             by_region.setdefault(region, []).append(int(face))
         else:
             out[int(face)] = 0.0
+    region_map = _region_members_map(topo.face_region) if len(by_region) > 4 else None
     for region in sorted(by_region):
-        cover = _RegionCover(topo, region)
+        cover = _RegionCover(topo, region, members=region_map.get(region) if region_map is not None else None)
         for face in sorted(by_region[region]):
             out[face] = cover.covered(face)
     return out
