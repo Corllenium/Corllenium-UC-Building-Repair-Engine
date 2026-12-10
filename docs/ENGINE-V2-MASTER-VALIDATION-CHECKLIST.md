@@ -81,17 +81,17 @@ Before marking ANY floor ready for Jev or production:
 
 ---
 
-## 4B. Whole-Building Clean Planar Rebuild (`v1.3.0`, Blender Staging & Mesh Baker Handoff)
+## 4B. Whole-Building Clean Planar Rebuild (`v1.4.0`, Campus PBR & `ALL8` Handoff)
 
-Full reference record: `docs/reports/MAIN-INFRA-WHOLE-V1.3.0-ENGINE-V2-RECORD.md`.
+Full reference records: `docs/reports/MAIN-INFRA-WHOLE-V1.4.0-ENGINE-V2-RECORD.md` (`v1.4.0`) and `docs/reports/MAIN-INFRA-WHOLE-V1.3.0-ENGINE-V2-RECORD.md` (`v1.3.0`).
 
 1. **Core Kernels (`engine/fixes/planar_architectural_clean.py`):**
-   - `purge_raw_buried_and_cavity_faces`: `whole_vis`-first ordering + `_ChunkedEmbreeCaster` (`131072` chunk size), 128-dir `EXP_OUTSIDE` lock, and `_protect_axis_quad_pairs` (prevents deleting half of axis-aligned 2-triangle quads sharing non-axis diagonal edges; guarantees `east_tower_x49_diag_edges == 0`).
-   - `rebuild_clean_planar_boolean`: `_safe_snap_close(..., mitre_limit=5.0)` (retains `closed_area >= 0.95 * comp.area`, preventing thin iron railing/lattice drops on `x=6.25` and 45° bevel gaps on `x=7.625`) without re-simplifying pieces independently after `_slice_polygon_hole_free`.
-   - `smooth_circular_pillars(..., segments=32)`: upgrades ragged 16-gon concrete pillars under `g SMOOTH_PILLARS` (`use_smooth=True` strictly on pillars, `False` on `ARCH_FLAT`).
-   - `finalize_planar_parity_and_heal`: `-0.0002 m` ring inset in `_heal_walkable_floor_cracks_dual` + 4-iteration `remove_coplanar_overlaps(overlap_ratio=0.05, dist_tol=0.12, rebuild=True, allow_same_plane_back_to_back=False)` & `flicker_pairs` victim resolver (`0` diff / `0` same, `0` reversed, `0` slivers, `0` floor cracks).
-2. **Tooling, Addons & Harness² Gates:**
-   - Verified with **`google-research/harness2`** (`measure_clean_poly_edit_mode_probes`), **`EL4CTEO/rust-blender-mcp` (`v0.5.5`, `bmcp_bridge.dll`)**, **`blender_fix_monitor_addon.py` (`:9877`)**, **`icm-architect`** workspace contracts, and 6-view Blender 5.1 wireframe overlay QA (`0.008 m` `WIREFRAME` modifier) inspected via `read_file`.
+   - `purge_raw_buried_and_cavity_faces(..., include_all_whole_buried=True)`: strips internal block-stack wall cavities (`-28,168` tris in `v1.4.0`) while locking `EXP_OUTSIDE` (128-dir), 3-height interior `viewpoints.interior_probes` (256-dir), `_protect_axis_quad_pairs`, and ray guards.
+   - `rebuild_clean_planar_boolean`: exact 3D centroid sum `c_sum` (`0.00 mm` lever-arm drift), `plane_tol_m=0.0011` + exact merged vertex deviation guard (`<= 1.35 mm` tilted / `<= 1.505 mm` parallel), minimal binary hole-splitting `_split_binary_hole_free` + `_greedy_merge_hole_free_polys`, and `_safe_snap_close(..., mitre_limit=5.0)`.
+   - `strip_redundant_grid_cladding_panels`: strips detached `3.125 cm` LittleTiles panel cladding sitting over intact backing walls (`10` layers, `-1,490` polys / `east_tower_x49_diag_edges == 0`).
+   - `smooth_circular_pillars(..., segments=32)` + `finalize_planar_parity_and_heal`: recursive `_geom_to_polys` and multi-pass `[heal_walkable_floor_cracks_dual -> overlap/sliver/reversed cleanup]` convergence (`0` diff / `0` same, `0` reversed, `0` slivers, `0` floor cracks).
+2. **Tooling, PBR & Campus Integration (`v1.4.0`):**
+   - Verified with **`google-research/harness2`**, **`EL4CTEO/rust-blender-mcp` (`v0.5.5`, `bmcp_bridge.dll`)**, **`@clipy/mcp` (`0.24.0`)**, `blender_fix_monitor_addon.py`, `icm-architect`, `apply_main_infra_whole_pbr_and_combine.py` (`25 -> 12` Campus Studio `PBR_ARCH_*`/`PBR_GYM_*` materials, `ALL8 v2.0.0` at `rot_z=108.4349°`, `shield_err=0.0000m`, `roof_z_err=0.0034m`), and 6-view wireframe + 6-view PBR QA PNGs inspected via `read_file`.
 3. **Post-Blender → Unity 6 URP Gate (**Mesh Baker 3.40.2 Paid Only**):**
    - Export native `.blend` + `.glb` (`pack_all()`, `"sharp_edge"` attribute stripped, `mesh.validate() -> invalid=False`), normalize integer UVs, prune unused material slots, and bake Opaque submeshes with **`Consider Mesh UVs = ON` + `Generate Lightmap UVs = ON`** into **1 Opaque URP Atlas + 1 Transparent Glass material (`<= 2` draw calls)**.
 

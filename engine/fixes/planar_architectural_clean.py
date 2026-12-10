@@ -990,61 +990,126 @@ def _clean_ring_coords(coords: list[tuple[float, float]], tol_cos: float = 0.999
     return cur if len(cur) >= 3 else []
 
 
+def _greedy_merge_hole_free_polys(polys: list[Polygon], max_n: int = 64) -> list[Polygon]:
+    """Re-merge adjacent hole-free polygons on the same plane when their union stays hole-free."""
+    cur = [p for p in polys if (not p.is_empty) and p.area >= 1e-6 and len(p.interiors) == 0]
+    if len(cur) < 2 or len(cur) > max_n:
+        return list(polys)
+    changed = True
+    while changed and len(cur) >= 2:
+        changed = False
+        for i in range(len(cur)):
+            pi = cur[i]
+            bi = pi.bounds
+            merged_pair = False
+            for j in range(i + 1, len(cur)):
+                pj = cur[j]
+                bj = pj.bounds
+                if bj[2] < bi[0] - 1e-4 or bj[0] > bi[2] + 1e-4 or bj[3] < bi[1] - 1e-4 or bj[1] > bi[3] + 1e-4:
+                    continue
+                if not pi.intersects(pj.buffer(5e-4, join_style=2)):
+                    continue
+                u = unary_union([pi, pj])
+                if not u.is_valid:
+                    u = u.buffer(0)
+                if isinstance(u, Polygon) and (not u.is_empty) and len(u.interiors) == 0 and u.area >= 1e-6:
+                    u_clean = u.simplify(1e-4, preserve_topology=True)
+                    if isinstance(u_clean, Polygon) and len(u_clean.interiors) == 0:
+                        u = u_clean
+                    cur[i] = u
+                    cur.pop(j)
+                    changed = True
+                    merged_pair = True
+                    break
+            if merged_pair:
+                break
+    return cur
+
+
+def _split_binary_hole_free(cur: Polygon, depth: int = 0) -> list[Polygon]:
+    """Recursively split a polygon at ONE hole boundary axis at a time until 0 interiors remain."""
+    if cur.is_empty or cur.area < 1e-6:
+        return []
+    if len(cur.interiors) == 0:
+        return [cur]
+    if depth >= 28:
+        return [cur]
+
+    minx, miny, maxx, maxy = cur.bounds
+    pad = 0.5
+    hole = max(cur.interiors, key=lambda r: Polygon(r).area)
+    hx0, hy0, hx1, hy1 = hole.bounds
+
+    cand_cuts: list[tuple[Polygon, Polygon]] = []
+    for cx in (hx0, hx1):
+        if minx + 1e-5 < cx < maxx - 1e-5:
+            cand_cuts.append((
+                shapely_box(minx - pad, miny - pad, cx, maxy + pad),
+                shapely_box(cx, miny - pad, maxx + pad, maxy + pad),
+            ))
+    for cy in (hy0, hy1):
+        if miny + 1e-5 < cy < maxy - 1e-5:
+            cand_cuts.append((
+                shapely_box(minx - pad, miny - pad, maxx + pad, cy),
+                shapely_box(minx - pad, cy, maxx + pad, maxy + pad),
+            ))
+
+    best_score: tuple[int, int, int] | None = None
+    best_parts: list[Polygon] | None = None
+    orig_holes = len(cur.interiors)
+    for box_a, box_b in cand_cuts:
+        parts: list[Polygon] = []
+        for bx in (box_a, box_b):
+            part = cur.intersection(bx)
+            for p in _geom_to_polys(part, min_area=1e-6):
+                parts.append(p)
+        if not parts:
+            continue
+        tot_holes = sum(len(p.interiors) for p in parts)
+        if len(parts) < 2 and tot_holes >= orig_holes:
+            continue
+        score = (tot_holes, len(parts), sum(len(p.exterior.coords) for p in parts))
+        if best_score is None or score < best_score:
+            best_score = score
+            best_parts = parts
+
+    if best_parts is None:
+        mx, my = 0.5 * (hx0 + hx1), 0.5 * (hy0 + hy1)
+        for bx_pair in (
+            (shapely_box(minx - pad, miny - pad, mx, maxy + pad), shapely_box(mx, miny - pad, maxx + pad, maxy + pad)),
+            (shapely_box(minx - pad, miny - pad, maxx + pad, my), shapely_box(minx - pad, my, maxx + pad, maxy + pad)),
+        ):
+            parts = []
+            for bx in bx_pair:
+                parts.extend(_geom_to_polys(cur.intersection(bx), min_area=1e-6))
+            tot_holes = sum(len(p.interiors) for p in parts)
+            if parts and (len(parts) >= 2 or tot_holes < orig_holes):
+                best_parts = parts
+                break
+
+    if best_parts is None:
+        return [cur]
+
+    out: list[Polygon] = []
+    for p in best_parts:
+        if len(p.interiors) == 0:
+            out.append(p)
+        else:
+            out.extend(_split_binary_hole_free(p, depth + 1))
+    return out
+
+
 def _slice_polygon_hole_free(poly: Polygon) -> list[Polygon]:
-    """Decompose a 2D polygon with holes into clean rectilinear-cut hole-free polygons (0 diagonals)."""
+    """Decompose a 2D polygon with holes via minimal binary splitting + adjacent re-merge (0 diagonals)."""
     if poly.is_empty or poly.area < 1e-6:
         return []
     if len(poly.interiors) == 0:
         return [poly]
 
-    queue: list[Polygon] = [poly]
-    out: list[Polygon] = []
-    for _pass in range(4):
-        if not queue:
-            break
-        next_queue: list[Polygon] = []
-        for cur in queue:
-            if cur.is_empty or cur.area < 1e-6:
-                continue
-            if len(cur.interiors) == 0:
-                out.append(cur)
-                continue
-            minx, miny, maxx, maxy = cur.bounds
-            pad = 0.5
-            # Alternate horizontal V-cuts -> vertical U-cuts -> centroid cuts
-            if _pass % 2 == 0:
-                v_cuts = sorted({miny - pad, maxy + pad} | {
-                    b for h in cur.interiors for b in (h.bounds[1], h.bounds[3]) if miny + 1e-5 < b < maxy - 1e-5
-                })
-                if len(v_cuts) <= 2:
-                    v_cuts = [miny - pad, 0.5 * (miny + maxy), maxy + pad]
-                boxes = [shapely_box(minx - pad, v_cuts[i], maxx + pad, v_cuts[i + 1]) for i in range(len(v_cuts) - 1)]
-            else:
-                u_cuts = sorted({minx - pad, maxx + pad} | {
-                    b for h in cur.interiors for b in (h.bounds[0], h.bounds[2]) if minx + 1e-5 < b < maxx - 1e-5
-                })
-                if len(u_cuts) <= 2:
-                    u_cuts = [minx - pad, 0.5 * (minx + maxx), maxx + pad]
-                boxes = [shapely_box(u_cuts[i], miny - pad, u_cuts[i + 1], maxy + pad) for i in range(len(u_cuts) - 1)]
-
-            for bx in boxes:
-                part = cur.intersection(bx)
-                plist = list(part.geoms) if hasattr(part, "geoms") else [part]
-                for p in plist:
-                    if p.is_empty or not isinstance(p, Polygon) or p.area < 1e-6:
-                        continue
-                    if len(p.interiors) == 0:
-                        out.append(p)
-                    else:
-                        next_queue.append(p)
-        queue = next_queue
-
-    # Any stubborn remaining piece falls back gracefully to triangulating via mapbox_earcut below
-    for rem in queue:
-        if rem.is_empty or rem.area < 1e-6:
-            continue
-        out.append(rem)
-    return out
+    parts = _split_binary_hole_free(poly, depth=0)
+    if all(len(p.interiors) == 0 for p in parts):
+        return _greedy_merge_hole_free_polys(parts)
+    return parts
 
 
 def _fit_planar_uv(
@@ -1437,6 +1502,7 @@ def purge_raw_buried_and_cavity_faces(
     unit_scale_m: float = 1.0,
     front_block_dist_m: float = 0.35,
     max_passes: int = 2,
+    include_all_whole_buried: bool = False,
 ) -> tuple[MeshData, dict[str, int]]:
     """Strip buried inner wall/column cavity faces and hidden block-stack plates from clean RAW."""
     cur = mesh
@@ -1451,7 +1517,7 @@ def purge_raw_buried_and_cavity_faces(
             floor_bands_m=floor_bands_m,
             unit_scale_m=unit_scale_m,
             front_block_dist_m=front_block_dist_m,
-            include_all_whole_buried=False,
+            include_all_whole_buried=bool(include_all_whole_buried),
         )
         # Purge faces that failed BOTH exterior sky exposure AND interior room probe exposure
         # and are occluded/buried inside walls, beams, columns, or closed louver stacks.
@@ -1482,6 +1548,39 @@ def purge_raw_buried_and_cavity_faces(
         )
         ext_class = classify_exposure(front_e + back_e, ok_e)
         drop[ext_class == EXP_OUTSIDE] = False
+        if include_all_whole_buried:
+            from engine.validate import sampling, viewpoints, visibility
+
+            cur_in = copy.deepcopy(cur)
+            cur_in.positions = np.asarray(cur.positions, dtype=np.float64) * float(unit_scale_m) / INCH_TO_METRE
+            cur_in.units = "inches"
+            m_r, _ = sampling.recentred(cur_in)
+            caster_v = visibility.build_caster(m_r)
+            probes_eye = viewpoints.interior_probes(
+                m_r, eye=63.0, headroom=80.0, grid=39.37, caster=caster_v
+            )
+            room_hits = np.zeros(cur.n_faces, dtype=np.int64)
+            if len(probes_eye) > 0:
+                probes_all = np.vstack([
+                    probes_eye,
+                    probes_eye + np.array([0.0, 0.0, -36.0]),
+                    probes_eye + np.array([0.0, 0.0, +30.0]),
+                ])
+                r_dirs = viewpoints.outside_directions(256)
+                cb_r = EmbreeCaster(m_r.positions, m_r.face_v)
+                for _rs in range(0, len(probes_all), 1500):
+                    pb = probes_all[_rs:_rs + 1500]
+                    hf, _ = cb_r.first_hit(
+                        np.repeat(pb, len(r_dirs), axis=0),
+                        np.tile(r_dirs, (len(pb), 1)),
+                    )
+                    vh = hf[hf >= 0]
+                    if len(vh):
+                        np.add.at(room_hits, vh, 1)
+                del cb_r, probes_all
+            del caster_v, m_r, probes_eye, cur_in
+            gc.collect()
+            drop[room_hits > 0] = False
         fmat_cur = np.asarray(cur.face_material, dtype=np.int64)
         _protect_axis_quad_pairs(pos_c, fv, fn, fmat_cur, drop)
         if not drop.any():
@@ -1551,7 +1650,9 @@ def _geom_to_polys(geom: Any, min_area: float = 1e-6) -> list[Polygon]:
         return out
     items = list(geom.geoms) if hasattr(geom, "geoms") else [geom]
     for g in items:
-        if isinstance(g, Polygon) and (not g.is_empty) and g.area >= min_area:
+        if hasattr(g, "geoms"):
+            out.extend(_geom_to_polys(g, min_area=min_area))
+        elif isinstance(g, Polygon) and (not g.is_empty) and g.area >= min_area:
             out.append(g)
     return out
 
@@ -1586,9 +1687,9 @@ def rebuild_clean_planar_boolean(
     *,
     raw_ref: MeshData | None = None,
     normal_tol_deg: float = 0.35,
-    louver_normal_tol_deg: float = 1.0,
-    plane_tol_m: float = 0.0020,
-    louver_plane_tol_m: float = 0.0015,
+    louver_normal_tol_deg: float = 0.5,
+    plane_tol_m: float = 0.0011,
+    louver_plane_tol_m: float = 0.0011,
     simplify_tol_m: float = 0.0004,
     snap_buffer_m: float = 0.0005,
     unit_scale_m: float = 1.0,
@@ -1661,7 +1762,7 @@ def rebuild_clean_planar_boolean(
     d_cell = max(0.015, float(louver_plane_tol_m) * 2.5)
 
     buckets: dict[tuple[int, int, int, int], list[int]] = {}
-    geom_planes: list[list[Any]] = []  # [n_sum, d_w, a_sum, is_angled_vert, entries[(fi, sign)]]
+    geom_planes: list[list[Any]] = []  # [n_sum, c_sum, a_sum, is_angled_vert, entries[(fi, sign)]]
 
     for fi in sorted(valid_ids.tolist(), key=lambda f: -float(areas[f])):
         n_raw = fn[fi]
@@ -1687,31 +1788,138 @@ def rebuild_clean_planar_boolean(
                 for dz in (-1, 0, 1):
                     for dd in (-1, 0, 1):
                         for pid in buckets.get((bx + dx, by + dy, bz + dz, bd + dd), ()):
-                            n_sum, d_w, a_sum, p_angled, _ = geom_planes[pid]
+                            n_sum, c_sum, a_sum, p_angled, p_entries = geom_planes[pid]
                             if p_angled != is_angled_vert:
                                 continue
                             n_cur = n_sum / np.linalg.norm(n_sum)
                             if float(np.dot(n_cur, canon_n)) < cos_req:
                                 continue
-                            d_cur = d_w / a_sum
+                            d_cur = float(np.dot(n_cur, c_sum / a_sum))
                             max_dev = float(np.max(np.abs(pts[fi] @ n_cur - d_cur)))
-                            if max_dev <= ptol_req * 1.5:
+                            if max_dev <= min(ptol_req * 1.25, 0.00135):
                                 off = abs(float(np.dot(n_cur, c_f)) - d_cur)
                                 if off <= ptol_req and off < best_dist:
+                                    n_next = n_sum + canon_n * a_f
+                                    n_next = n_next / np.linalg.norm(n_next)
+                                    d_next = float(np.dot(n_next, (c_sum + c_f * a_f) / (a_sum + a_f)))
+                                    if float(np.max(np.abs(pts[fi] @ n_next - d_next))) > 0.00135:
+                                        continue
+                                    if len(p_entries) <= 64:
+                                        prev_fids = [pf for pf, _ in p_entries]
+                                        if float(np.max(np.abs(pts[prev_fids] @ n_next - d_next))) > 0.00135:
+                                            continue
                                     best_dist = off
                                     best_pid = pid
 
         if best_pid >= 0:
             gp = geom_planes[best_pid]
-            n_cur = gp[0] / np.linalg.norm(gp[0])
             gp[0] = gp[0] + canon_n * a_f
-            gp[1] = gp[1] + float(np.dot(n_cur, c_f)) * a_f
+            gp[1] = gp[1] + c_f * a_f
             gp[2] = gp[2] + a_f
             gp[4].append((fi, 1 if sign > 0 else -1))
         else:
             pid = len(geom_planes)
-            geom_planes.append([canon_n * a_f, d_f * a_f, a_f, is_angled_vert, [(fi, 1 if sign > 0 else -1)]])
+            geom_planes.append([canon_n * a_f, c_f * a_f, a_f, is_angled_vert, [(fi, 1 if sign > 0 else -1)]])
             buckets.setdefault((bx, by, bz, bd), []).append(pid)
+
+    # Pass 2: Consolidate parallel same-side planes shattered by coordinate quantization (e.g. 1..8mm drift
+    # on long 35m diagonal facades or curved louver ribs) unless separated by an opposite-oriented face plane.
+    plane_meta: list[dict[str, Any]] = []
+    for pid, (n_sum, c_sum, a_sum, is_ang, entries) in enumerate(geom_planes):
+        cn = n_sum / np.linalg.norm(n_sum)
+        dc = float(np.dot(cn, c_sum / a_sum))
+        f_idx = [fi for fi, _ in entries]
+        p_all = pts[f_idx].reshape(-1, 3)
+        ext_xyz = p_all.max(axis=0) - p_all.min(axis=0)
+        span_xy = float(math.hypot(float(ext_xyz[0]), float(ext_xyz[1])))
+        sgn_pos = sum(float(areas[fi]) for fi, s in entries if s > 0)
+        sgn_neg = sum(float(areas[fi]) for fi, s in entries if s < 0)
+        dom_sgn = 1 if sgn_pos >= sgn_neg else -1
+        plane_meta.append({
+            "pid": pid,
+            "cn": cn,
+            "d": dc,
+            "area": float(a_sum),
+            "is_ang": bool(is_ang),
+            "span_xy": span_xy,
+            "dom_sgn": dom_sgn,
+            "bbox_min": p_all.min(axis=0),
+            "bbox_max": p_all.max(axis=0),
+        })
+
+    merged_into = list(range(len(geom_planes)))
+
+    def _find_p(x: int) -> int:
+        while merged_into[x] != x:
+            merged_into[x] = merged_into[merged_into[x]]
+            x = merged_into[x]
+        return x
+
+    cos_consol_ang = math.cos(math.radians(0.6))
+    cos_consol_ax = math.cos(math.radians(0.4))
+    by_area_order = sorted(range(len(geom_planes)), key=lambda i: -plane_meta[i]["area"])
+    for idx_i, pid_a in enumerate(by_area_order):
+        if _find_p(pid_a) != pid_a:
+            continue
+        ma = plane_meta[pid_a]
+        cos_req_c = cos_consol_ang if ma["is_ang"] else cos_consol_ax
+        for pid_b in by_area_order[idx_i + 1:]:
+            if _find_p(pid_b) != pid_b:
+                continue
+            mb = plane_meta[pid_b]
+            if ma["is_ang"] != mb["is_ang"]:
+                continue
+            cn_a = ma["cn"]
+            d_a = ma["d"]
+            d_tol = 0.0031 if ma["is_ang"] else 0.0015
+            if abs(mb["d"] - d_a) > d_tol:
+                continue
+            if float(np.dot(cn_a, mb["cn"])) < cos_req_c:
+                continue
+            gap_xyz = np.maximum(0.0, np.maximum(ma["bbox_min"] - mb["bbox_max"], mb["bbox_min"] - ma["bbox_max"]))
+            if float(np.linalg.norm(gap_xyz)) > 0.25:
+                continue
+            d_lo, d_hi = min(d_a, mb["d"]), max(d_a, mb["d"])
+            blocked = False
+            if d_hi - d_lo > 0.001:
+                for mc in plane_meta:
+                    if mc["pid"] in (pid_a, pid_b):
+                        continue
+                    if d_lo + 0.0005 < mc["d"] < d_hi - 0.0005 and float(np.dot(cn_a, mc["cn"])) > 0.99:
+                        if mc["dom_sgn"] != ma["dom_sgn"] and mc["area"] >= 0.5:
+                            blocked = True
+                            break
+            if blocked:
+                continue
+            ga = geom_planes[pid_a]
+            gb = geom_planes[pid_b]
+            n_comb = ga[0] + gb[0]
+            n_comb_len = float(np.linalg.norm(n_comb))
+            if n_comb_len < 1e-12:
+                continue
+            n_new = n_comb / n_comb_len
+            c_comb = ga[1] + gb[1]
+            a_comb = ga[2] + gb[2]
+            d_new = float(np.dot(n_new, c_comb / a_comb))
+            cand_fids = [fi for fi, _ in ga[4]] + [fi for fi, _ in gb[4]]
+            max_v_dev = float(np.max(np.abs(pts[cand_fids] @ n_new - d_new)))
+            # Exact-parallel faces tolerate up to 1.505 mm (< 1.524 mm _coverage_7pt half-corridor); tilted merges stay <= 1.35 mm
+            dev_limit = 0.001505 if float(np.dot(cn_a, mb["cn"])) >= 0.99999 else 0.00135
+            if max_v_dev > dev_limit:
+                continue
+            ga[0] = n_comb
+            ga[1] = c_comb
+            ga[2] = a_comb
+            ga[4].extend(gb[4])
+            ma["cn"] = n_new
+            ma["d"] = d_new
+            ma["area"] += mb["area"]
+            ma["span_xy"] = max(ma["span_xy"], mb["span_xy"])
+            ma["bbox_min"] = np.minimum(ma["bbox_min"], mb["bbox_min"])
+            ma["bbox_max"] = np.maximum(ma["bbox_max"], mb["bbox_max"])
+            merged_into[pid_b] = pid_a
+
+    geom_planes = [gp for pid, gp in enumerate(geom_planes) if merged_into[pid] == pid]
 
     # Pre-index raw_ref spatial hash on unoriented (canon_n, d_canon) for O(1) solid-hole check
     raw_by_plane: dict[tuple[int, int, int, int], list[int]] = {}
@@ -1791,11 +1999,17 @@ def rebuild_clean_planar_boolean(
     has_uvs = len(uvs_in) > 0
     holes_autofilled = 0
 
-    for n_sum, d_w, a_sum, is_angled_vert, entries in geom_planes:
+    for n_sum, c_sum, a_sum, is_angled_vert, entries in geom_planes:
         canon_n = n_sum / np.linalg.norm(n_sum)
-        d_canon = float(d_w / a_sum)
+        d_canon = float(np.dot(canon_n, c_sum / a_sum))
         u_ax, v_ax = _plane_basis(canon_n)
         is_axis = max(abs(canon_n[0]), abs(canon_n[1]), abs(canon_n[2])) > 0.999
+        is_large_angled_wall = bool(is_angled_vert) and float(a_sum) >= 12.0
+        is_thin_louver = bool(is_angled_vert) and (not is_large_angled_wall)
+        use_snap_close = is_axis or is_large_angled_wall
+        use_hole_autofill = is_axis or is_large_angled_wall
+        local_simplify_tol = float(simplify_tol_m)
+        local_ring_cos = 0.99998 if is_angled_vert else 0.999993
 
         # Build raw_plane_union on this geometric plane if raw_ref is supplied
         raw_plane_union = None
@@ -1856,8 +2070,8 @@ def rebuild_clean_planar_boolean(
             merged = unary_union(geoms)
             if not merged.is_valid:
                 merged = merged.buffer(0)
-            if is_axis and snap_buffer_m > 0:
-                merged = _safe_snap_close(merged, float(snap_buffer_m))
+            if use_snap_close and snap_buffer_m > 0:
+                merged = _safe_snap_close(merged, float(snap_buffer_m) * (2.0 if is_large_angled_wall else 1.0))
             if merged.is_empty:
                 continue
 
@@ -1896,7 +2110,7 @@ def rebuild_clean_planar_boolean(
 
             for gp in _geom_to_polys(rem_geom):
                 # Auto-fill spurious holes that were solid in RAW and not occupied by another finish material!
-                if len(gp.interiors) > 0 and raw_plane_union is not None and not is_angled_vert:
+                if len(gp.interiors) > 0 and raw_plane_union is not None and use_hole_autofill:
                     kept_holes = []
                     for ir in gp.interiors:
                         hp = Polygon(ir)
@@ -1915,18 +2129,18 @@ def rebuild_clean_planar_boolean(
                             gp = gp.buffer(0)
 
                 for gp_clean in _geom_to_polys(gp):
-                    gp_s = gp_clean.simplify(float(simplify_tol_m), preserve_topology=True)
+                    gp_s = gp_clean.simplify(local_simplify_tol, preserve_topology=True)
                     for sp in _geom_to_polys(gp_s):
                         for hf in _slice_polygon_hole_free(sp):
                             for qp in _geom_to_polys(hf):
                                 if len(qp.interiors) > 0:
-                                    ext = _clean_ring_coords(list(qp.exterior.coords), tol_cos=0.999993)
+                                    ext = _clean_ring_coords(list(qp.exterior.coords), tol_cos=local_ring_cos)
                                     if len(ext) < 3:
                                         continue
                                     all_v = list(ext)
                                     rings_end = [len(ext)]
                                     for ir in qp.interiors:
-                                        hc = _clean_ring_coords(list(ir.coords), tol_cos=0.999993)
+                                        hc = _clean_ring_coords(list(ir.coords), tol_cos=local_ring_cos)
                                         if len(hc) >= 3:
                                             all_v.extend(hc)
                                             rings_end.append(len(all_v))
@@ -1962,7 +2176,7 @@ def rebuild_clean_planar_boolean(
                                         tri_fmat.append(mi)
                                     continue
 
-                                ext = _clean_ring_coords(list(qp.exterior.coords), tol_cos=0.999993)
+                                ext = _clean_ring_coords(list(qp.exterior.coords), tol_cos=local_ring_cos)
                                 if len(ext) < 3:
                                     continue
                                 sa = sum(ext[i][0] * ext[(i + 1) % len(ext)][1] - ext[(i + 1) % len(ext)][0] * ext[i][1] for i in range(len(ext)))
@@ -2301,6 +2515,274 @@ def smooth_circular_pillars(
     return out_poly, out_tri, {"pillars_smoothed": len(pillar_reports), "pillars": pillar_reports}
 
 
+def strip_redundant_grid_cladding_panels(
+    poly_mesh: CleanPolyMesh,
+    tri_mesh: MeshData,
+    *,
+    min_tiles: int = 10,
+    min_gap_m: float = 0.020,
+    max_gap_m: float = 0.055,
+) -> tuple[CleanPolyMesh, MeshData, dict[str, int]]:
+    """Strip redundant 3cm LittleTiles grid cladding panels when an intact continuous backing wall exists."""
+    if not poly_mesh.faces_v or tri_mesh.n_faces == 0:
+        return poly_mesh, tri_mesh, {"cladding_layers_stripped": 0, "cladding_polys_removed": 0, "cladding_tris_removed": 0}
+
+    pos_p = np.asarray(poly_mesh.positions, dtype=np.float64)
+    old_groups = poly_mesh.face_groups or ["ARCH_FLAT"] * len(poly_mesh.faces_v)
+    n_pf = len(poly_mesh.faces_v)
+
+    face_n = np.zeros((n_pf, 3), dtype=np.float64)
+    face_d = np.zeros(n_pf, dtype=np.float64)
+    face_area = np.zeros(n_pf, dtype=np.float64)
+    face_valid = np.zeros(n_pf, dtype=bool)
+    plane_buckets: dict[tuple[int, int, int, int], list[int]] = {}
+
+    for fi, fv in enumerate(poly_mesh.faces_v):
+        if len(fv) < 3 or old_groups[fi].upper() == "SMOOTH_PILLARS":
+            continue
+        pts = pos_p[fv]
+        # Newell normal for general polygons
+        nxt = np.roll(pts, -1, axis=0)
+        n_vec = np.cross(pts, nxt).sum(axis=0) * 0.5
+        twice_area = float(np.linalg.norm(n_vec))
+        if twice_area < 1e-6:
+            continue
+        n_unit = n_vec / twice_area
+        if abs(n_unit[2]) >= 0.2:
+            continue
+        d_val = float(np.dot(n_unit, pts[0]))
+        face_n[fi] = n_unit
+        face_d[fi] = d_val
+        face_area[fi] = twice_area
+        face_valid[fi] = True
+        key = (int(round(n_unit[0] * 100)), int(round(n_unit[1] * 100)), int(round(n_unit[2] * 100)), int(round(d_val * 200)))
+        plane_buckets.setdefault(key, []).append(fi)
+
+    poly_drop: set[int] = set()
+    cladding_regions: list[tuple[np.ndarray, float, float, np.ndarray, np.ndarray, Any, np.ndarray]] = []
+
+    for key, fids in plane_buckets.items():
+        # Filter candidate grid tiles: detached-style LittleTiles quads (~0.2..1.3 m^2) with span >= 0.25m in both U and Z
+        tiles: list[int] = []
+        for fi in fids:
+            if fi in poly_drop:
+                continue
+            mname = poly_mesh.materials[int(poly_mesh.face_material[fi])].lower()
+            if "iron_block" in mname or "glass" in mname:
+                continue
+            if "littletiles" not in mname:
+                continue
+            if len(poly_mesh.faces_v[fi]) != 4 or not (0.15 <= face_area[fi] <= 1.25):
+                continue
+            pts = pos_p[poly_mesh.faces_v[fi]]
+            dz = float(pts[:, 2].max() - pts[:, 2].min())
+            dxy = math.hypot(float(pts[:, 0].max() - pts[:, 0].min()), float(pts[:, 1].max() - pts[:, 1].min()))
+            if dz >= 0.25 and (dxy >= 0.25 or len(fids) >= 20):
+                tiles.append(fi)
+        if len(tiles) < int(min_tiles):
+            continue
+
+        n_front = np.mean(face_n[tiles], axis=0)
+        n_front = n_front / max(float(np.linalg.norm(n_front)), 1e-12)
+        d_front = float(np.median(face_d[tiles]))
+        tiles_area = float(sum(face_area[fi] for fi in tiles))
+
+        # Search for parallel backing wall 2.0..5.5cm directly behind n_front
+        back_cands: dict[int, list[int]] = {}
+        d_bins = range(int(round((d_front - max_gap_m) * 200)) - 2, int(round((d_front - min_gap_m) * 200)) + 3)
+        for db in d_bins:
+            for dkx in (-1, 0, 1):
+                for dky in (-1, 0, 1):
+                    for bi in plane_buckets.get((key[0] + dkx, key[1] + dky, key[2], db), ()):
+                        if bi in poly_drop or float(np.dot(face_n[bi], n_front)) < 0.992:
+                            continue
+                        gap = d_front - float(face_d[bi])
+                        if min_gap_m <= gap <= max_gap_m:
+                            bkey = int(round(float(face_d[bi]) * 1000))
+                            back_cands.setdefault(bkey, []).append(bi)
+        if not back_cands:
+            continue
+
+        u_ax, v_ax = _plane_basis(n_front)
+        # Collect ALL candidate LittleTiles faces on this same d_front plane (tiles >= 0.15m^2 + edge slivers >= 0.03m^2)
+        tile_polys: list[tuple[int, Polygon, bool]] = []
+        for fi in fids:
+            if fi in poly_drop:
+                continue
+            mname = poly_mesh.materials[int(poly_mesh.face_material[fi])].lower()
+            if "littletiles" not in mname or "iron_block" in mname or "glass" in mname:
+                continue
+            if not (0.03 <= face_area[fi] <= 4.0):
+                continue
+            pts = pos_p[poly_mesh.faces_v[fi]]
+            p2 = Polygon([(float(pts[k] @ u_ax), float(pts[k] @ v_ax)) for k in range(len(pts))])
+            if not p2.is_valid:
+                p2 = p2.buffer(0)
+            if isinstance(p2, Polygon) and p2.area > 1e-4:
+                is_core_tile = fi in set(tiles)
+                tile_polys.append((fi, p2, is_core_tile))
+        core_polys = [tp for _, tp, is_core in tile_polys if is_core]
+        if len(core_polys) < int(min_tiles):
+            continue
+        tiles_all_u = unary_union(core_polys)
+
+        best_back = None
+        best_cov = 0.0
+        for _, b_list in back_cands.items():
+            b_area = sum(face_area[bi] for bi in b_list)
+            if b_area < 0.65 * tiles_area:
+                continue
+            # Backing wall must be substantially cleaner/more consolidated than the tile grid itself
+            if len(b_list) > max(20, int(0.55 * len(tiles))):
+                continue
+            b_polys = []
+            for bi in b_list:
+                pts = pos_p[poly_mesh.faces_v[bi]]
+                p2 = Polygon([(float(pts[k] @ u_ax), float(pts[k] @ v_ax)) for k in range(len(pts))])
+                if not p2.is_valid:
+                    p2 = p2.buffer(0)
+                if not p2.is_empty and p2.area > 1e-4:
+                    b_polys.append(p2)
+            if not b_polys:
+                continue
+            b_union = unary_union(b_polys)
+            if not b_union.is_valid:
+                b_union = b_union.buffer(0)
+            cov = tiles_all_u.intersection(b_union.buffer(0.08, join_style=2)).area / max(tiles_all_u.area, 1e-6)
+            if cov >= 0.72 and cov > best_cov:
+                best_cov = cov
+                best_back = (float(np.median(face_d[b_list])), b_union)
+
+        if best_back is None:
+            continue
+        d_back, b_union = best_back
+        b_buf = b_union.buffer(0.08, join_style=2)
+        backed_all = [(fi, tp, is_core) for fi, tp, is_core in tile_polys if tp.intersection(b_buf).area >= 0.85 * tp.area]
+        if sum(1 for _, _, is_core in backed_all if is_core) < int(min_tiles):
+            continue
+        backed_tiles = [(fi, tp) for fi, tp, _ in backed_all]
+
+        for fi, _ in backed_tiles:
+            poly_drop.add(fi)
+        tiles_drop_u = unary_union([tp for _, tp in backed_tiles]).buffer(0.055, join_style=2)
+        if not tiles_drop_u.is_valid:
+            tiles_drop_u = tiles_drop_u.buffer(0)
+        b_arr = np.asarray(tiles_drop_u.bounds, dtype=np.float64)
+        cladding_regions.append((n_front, d_front, d_back, u_ax, v_ax, tiles_drop_u, b_arr))
+
+    if not cladding_regions:
+        return poly_mesh, tri_mesh, {
+            "cladding_layers_stripped": 0,
+            "cladding_polys_removed": 0,
+            "cladding_tris_removed": 0,
+            "cladding_regions": [],
+        }
+
+    # Drop cladding back-faces and <=5.5cm groove perimeter strips bounded inside [d_back, d_front]
+    for fi, fv in enumerate(poly_mesh.faces_v):
+        if fi in poly_drop or len(fv) < 3 or old_groups[fi].upper() == "SMOOTH_PILLARS":
+            continue
+        pts = pos_p[fv]
+        # Only inspect candidate cladding materials or thin strips
+        for n_front, d_front, d_back, u_ax, v_ax, tiles_drop_u, b_arr in cladding_regions:
+            dn = pts @ n_front
+            d_min, d_max = float(dn.min()), float(dn.max())
+            if d_min < d_back - 0.008 or d_max > d_front + 0.008:
+                continue
+            us = pts @ u_ax
+            vs = pts @ v_ax
+            if float(us.max()) < b_arr[0] - 0.02 or float(us.min()) > b_arr[2] + 0.02:
+                continue
+            if float(vs.max()) < b_arr[1] - 0.02 or float(vs.min()) > b_arr[3] + 0.02:
+                continue
+            # If parallel opposite-facing back-face inside [d_back-0.006 .. d_front+0.006] or perpendicular groove strip <= 0.055m thick
+            is_opp = face_valid[fi] and float(np.dot(face_n[fi], n_front)) <= -0.98
+            span_n = d_max - d_min
+            cen_pt = pts.mean(axis=0)
+            from shapely.geometry import Point as SPoint
+            if (is_opp and span_n <= 0.008) or (span_n <= max_gap_m + 0.005 and span_n >= 0.015):
+                if tiles_drop_u.contains(SPoint(float(cen_pt @ u_ax), float(cen_pt @ v_ax))):
+                    poly_drop.add(fi)
+                    break
+
+    if not poly_drop:
+        return poly_mesh, tri_mesh, {"cladding_layers_stripped": 0, "cladding_polys_removed": 0, "cladding_tris_removed": 0}
+
+    keep_p = [i for i in range(n_pf) if i not in poly_drop]
+    out_poly = CleanPolyMesh(
+        name=poly_mesh.name,
+        positions=poly_mesh.positions,
+        uvs=poly_mesh.uvs,
+        normals=poly_mesh.normals,
+        faces_v=[poly_mesh.faces_v[i] for i in keep_p],
+        faces_vt=[poly_mesh.faces_vt[i] for i in keep_p],
+        faces_vn=[poly_mesh.faces_vn[i] for i in keep_p],
+        face_material=poly_mesh.face_material[keep_p],
+        materials=list(poly_mesh.materials),
+        mtllib=poly_mesh.mtllib,
+        coord_decimals=poly_mesh.coord_decimals,
+        units=poly_mesh.units,
+        face_groups=[old_groups[i] for i in keep_p] if poly_mesh.face_groups is not None else None,
+    )
+
+    # Mirror removal onto tri_mesh using the exact same verified cladding regions + backed tile footprints
+    t_pos = np.asarray(tri_mesh.positions, dtype=np.float64)
+    t_fv = np.asarray(tri_mesh.face_v, dtype=np.int64)
+    t_pts = t_pos[t_fv]
+    t_cen = t_pts.mean(axis=1)
+    t_fn = face_normals(t_pos, t_fv, np.ones(tri_mesh.n_faces, dtype=bool))
+    t_drop = np.zeros(tri_mesh.n_faces, dtype=bool)
+    from shapely.geometry import Point as SPoint
+    for fi_t in range(tri_mesh.n_faces):
+        pts = t_pts[fi_t]
+        nt = t_fn[fi_t]
+        c_t = t_cen[fi_t]
+        mname = tri_mesh.materials[int(tri_mesh.face_material[fi_t])].lower()
+        if "iron_block" in mname or "glass" in mname:
+            continue
+        for n_front, d_front, d_back, u_ax, v_ax, tiles_drop_u, b_arr in cladding_regions:
+            dn = pts @ n_front
+            d_min, d_max = float(dn.min()), float(dn.max())
+            if d_min < d_back - 0.008 or d_max > d_front + 0.008:
+                continue
+            cu, cv = float(c_t @ u_ax), float(c_t @ v_ax)
+            if cu < b_arr[0] - 0.02 or cu > b_arr[2] + 0.02 or cv < b_arr[1] - 0.02 or cv > b_arr[3] + 0.02:
+                continue
+            dot_nf = float(np.dot(nt, n_front))
+            span_n = d_max - d_min
+            is_front_tile = (dot_nf >= 0.98) and (abs(0.5 * (d_min + d_max) - d_front) <= 0.006) and ("littletiles" in mname)
+            is_opp_back = (dot_nf <= -0.98) and (span_n <= 0.008)
+            is_groove = (abs(dot_nf) <= 0.15) and (0.015 <= span_n <= max_gap_m + 0.005)
+            if is_front_tile or is_opp_back or is_groove:
+                if tiles_drop_u.contains(SPoint(cu, cv)):
+                    t_drop[fi_t] = True
+                    break
+
+    t_removed = int(t_drop.sum())
+    if t_removed > 0:
+        out_tri, _ = remove_faces(tri_mesh, t_drop)
+        out_tri, _ = compact_mesh(out_tri, {})
+    else:
+        out_tri = tri_mesh
+
+    return out_poly, out_tri, {
+        "cladding_layers_stripped": len(cladding_regions),
+        "cladding_polys_removed": len(poly_drop),
+        "cladding_tris_removed": t_removed,
+        "cladding_regions": [
+            {
+                "n_front": [float(v) for v in nf],
+                "d_front": float(df),
+                "d_back": float(db),
+                "u_ax": [float(v) for v in ux],
+                "v_ax": [float(v) for v in vx],
+                "wkt": tu.wkt,
+            }
+            for nf, df, db, ux, vx, tu, _ in cladding_regions
+        ],
+    }
+
+
 def measure_clean_poly_edit_mode_probes(poly_mesh: CleanPolyMesh) -> dict[str, Any]:
     """Harness2 Edit-Mode Hard Probe: measure diagonal half-edges on axis-aligned walls and holes."""
     pos = np.asarray(poly_mesh.positions, dtype=np.float64)
@@ -2521,148 +3003,163 @@ def finalize_planar_parity_and_heal(
     from engine.fixes.patch_protect import purge_piercing_needle_slivers
     from engine.fixes.remove import remove_faces
 
-    p_cur, t_cur, n_cracks = _heal_walkable_floor_cracks_dual(poly_mesh, tri_mesh)
+    p_cur = poly_mesh
+    t_cur = copy.deepcopy(tri_mesh)
 
-    # purge_piercing_needle_slivers, remove_coplanar_overlaps, and find_errors expect inch coordinates
-    t_in = copy.deepcopy(t_cur)
-    t_in.positions = np.asarray(t_in.positions, dtype=np.float64) / INCH_TO_METRE
-    t_in.units = "inches"
-
+    n_cracks = 0
     n_slivers = 0
     ovl_dropped = 0
     n_flipped = 0
 
-    for _it in range(4):
-        t_in, ovl_step = remove_coplanar_overlaps(
-            t_in,
-            overlap_ratio=0.05,
-            dist_tol=0.12,
-            rebuild=True,
-            allow_same_plane_back_to_back=False,
-        )
-        t_in, sliv_step = purge_piercing_needle_slivers(t_in)
-        ovl_dropped += int(ovl_step)
-        n_slivers += int(sliv_step)
+    for _outer in range(3):
+        p_cur, t_cur, n_cracks_step = _heal_walkable_floor_cracks_dual(p_cur, t_cur)
+        n_cracks += int(n_cracks_step)
 
-        errs = find_errors(t_in)
-        faces_err = errs.get("faces", {})
-        f_diff = faces_err.get("flicker_diff", [])
-        f_same = faces_err.get("flicker_same", [])
-        rev_ids = faces_err.get("reversed", [])
+        # purge_piercing_needle_slivers, remove_coplanar_overlaps, and find_errors expect inch coordinates
+        t_in = copy.deepcopy(t_cur)
+        t_in.positions = np.asarray(t_in.positions, dtype=np.float64) / INCH_TO_METRE
+        t_in.units = "inches"
 
-        if rev_ids:
-            n_flipped += len(rev_ids)
-            rev_pts_m = t_in.positions[t_in.face_v[rev_ids]].mean(axis=1) * INCH_TO_METRE
-            rev_mats = t_in.face_material[rev_ids]
-            t_in.face_v[rev_ids] = t_in.face_v[rev_ids][:, [0, 2, 1]]
-            t_in.face_vt[rev_ids] = t_in.face_vt[rev_ids][:, [0, 2, 1]]
-            t_in.face_vn[rev_ids] = t_in.face_vn[rev_ids][:, [0, 2, 1]]
+        if _outer > 0 and n_cracks_step == 0:
+            errs_chk = find_errors(t_in)["counts"]
+            if (
+                int(errs_chk.get("flicker_diff", 0)) == 0
+                and int(errs_chk.get("flicker_same", 0)) == 0
+                and int(errs_chk.get("reversed", 0)) == 0
+            ):
+                break
 
-            # Mirror flip on matching CleanPolyMesh faces by nearest centroid + material
-            if len(p_cur.faces_v) > 0:
-                p_cens = np.asarray([p_cur.positions[fv].mean(axis=0) for fv in p_cur.faces_v], dtype=np.float64)
-                p_norms = p_cur.normals.tolist()
-                for r_pt, r_mi in zip(rev_pts_m, rev_mats):
-                    same_m = np.flatnonzero(p_cur.face_material == int(r_mi))
-                    if len(same_m) == 0:
-                        continue
-                    d = np.linalg.norm(p_cens[same_m] - r_pt[None, :], axis=1)
-                    best_pos = int(np.argmin(d))
-                    best_i = int(same_m[best_pos])
-                    if d[best_pos] <= 0.05:
-                        p_cur.faces_v[best_i].reverse()
-                        p_cur.faces_vt[best_i].reverse()
-                        p_cur.faces_vn[best_i].reverse()
-                        nid = p_cur.faces_vn[best_i][0]
-                        if 0 <= nid < len(p_norms):
-                            ni_new = len(p_norms)
-                            p_norms.append([-p_norms[nid][0], -p_norms[nid][1], -p_norms[nid][2]])
-                            p_cur.faces_vn[best_i] = [ni_new] * len(p_cur.faces_v[best_i])
-                p_cur.normals = np.asarray(p_norms, dtype=np.float64)
+        for _it in range(4):
+            t_in, ovl_step = remove_coplanar_overlaps(
+                t_in,
+                overlap_ratio=0.05,
+                dist_tol=0.12,
+                rebuild=True,
+                allow_same_plane_back_to_back=False,
+            )
+            t_in, sliv_step = purge_piercing_needle_slivers(t_in)
+            ovl_dropped += int(ovl_step)
+            n_slivers += int(sliv_step)
 
-        fl_pairs = errs.get("flicker_pairs", [])
-        if fl_pairs and (f_diff or f_same):
-            pts_m = np.asarray(t_in.positions, dtype=np.float64)[t_in.face_v] * INCH_TO_METRE
-            areas_m = 0.5 * np.linalg.norm(np.cross(pts_m[:, 1] - pts_m[:, 0], pts_m[:, 2] - pts_m[:, 0]), axis=1)
-            deg: dict[int, int] = {}
-            for pair in fl_pairs:
-                fa, fb = int(pair[0]), int(pair[1])
-                deg[fa] = deg.get(fa, 0) + 1
-                deg[fb] = deg.get(fb, 0) + 1
-            victims: set[int] = set()
-            for pair in fl_pairs:
-                fa, fb = int(pair[0]), int(pair[1])
-                if fa in victims or fb in victims:
-                    continue
-                if deg.get(fa, 0) > deg.get(fb, 0) and areas_m[fa] <= areas_m[fb]:
-                    victims.add(fa)
-                elif deg.get(fb, 0) > deg.get(fa, 0) and areas_m[fb] <= areas_m[fa]:
-                    victims.add(fb)
-                elif areas_m[fa] <= areas_m[fb]:
-                    victims.add(fa)
-                else:
-                    victims.add(fb)
+            errs = find_errors(t_in)
+            faces_err = errs.get("faces", {})
+            f_diff = faces_err.get("flicker_diff", [])
+            f_same = faces_err.get("flicker_same", [])
+            rev_ids = faces_err.get("reversed", [])
 
-            if victims:
-                v_list = sorted(victims)
-                drop_cens_m = pts_m[v_list].mean(axis=1)
-                drop_mats = t_in.face_material[v_list]
-                drop_areas_m = areas_m[v_list]
+            if rev_ids:
+                n_flipped += len(rev_ids)
+                rev_pts_m = t_in.positions[t_in.face_v[rev_ids]].mean(axis=1) * INCH_TO_METRE
+                rev_mats = t_in.face_material[rev_ids]
+                t_in.face_v[rev_ids] = t_in.face_v[rev_ids][:, [0, 2, 1]]
+                t_in.face_vt[rev_ids] = t_in.face_vt[rev_ids][:, [0, 2, 1]]
+                t_in.face_vn[rev_ids] = t_in.face_vn[rev_ids][:, [0, 2, 1]]
 
-                drop_fl = np.zeros(t_in.n_faces, dtype=bool)
-                drop_fl[v_list] = True
-                t_in, _ = remove_faces(t_in, drop_fl)
-                t_in, _ = compact_mesh(t_in, {})
-                ovl_dropped += len(v_list)
-
-                # Mirror drop matching polygon on CleanPolyMesh
+                # Mirror flip on matching CleanPolyMesh faces by nearest centroid + material
                 if len(p_cur.faces_v) > 0:
                     p_cens = np.asarray([p_cur.positions[fv].mean(axis=0) for fv in p_cur.faces_v], dtype=np.float64)
-                    p_areas = np.zeros(len(p_cur.faces_v), dtype=np.float64)
-                    for pi, fv in enumerate(p_cur.faces_v):
-                        if len(fv) >= 3:
-                            p0 = p_cur.positions[fv[0]]
-                            acc = np.zeros(3, dtype=np.float64)
-                            for kk in range(1, len(fv) - 1):
-                                acc += np.cross(p_cur.positions[fv[kk]] - p0, p_cur.positions[fv[kk + 1]] - p0)
-                            p_areas[pi] = 0.5 * float(np.linalg.norm(acc))
-                    p_drop: set[int] = set()
-                    for dc, dm, da in zip(drop_cens_m, drop_mats, drop_areas_m):
-                        same_m = np.flatnonzero(p_cur.face_material == int(dm))
+                    p_norms = p_cur.normals.tolist()
+                    for r_pt, r_mi in zip(rev_pts_m, rev_mats):
+                        same_m = np.flatnonzero(p_cur.face_material == int(r_mi))
                         if len(same_m) == 0:
                             continue
-                        d = np.linalg.norm(p_cens[same_m] - dc[None, :], axis=1)
-                        cand_pos = np.flatnonzero(d <= 0.02)
-                        for cp in cand_pos:
-                            pi = int(same_m[cp])
-                            if p_areas[pi] <= max(2.0 * da, 1e-6) and da <= max(2.0 * p_areas[pi], 1e-6):
-                                p_drop.add(pi)
-                    if p_drop:
-                        keep_mask = [i for i in range(len(p_cur.faces_v)) if i not in p_drop]
-                        p_cur = CleanPolyMesh(
-                            positions=p_cur.positions,
-                            uvs=p_cur.uvs,
-                            normals=p_cur.normals,
-                            faces_v=[p_cur.faces_v[i] for i in keep_mask],
-                            faces_vt=[p_cur.faces_vt[i] for i in keep_mask],
-                            faces_vn=[p_cur.faces_vn[i] for i in keep_mask],
-                            face_material=p_cur.face_material[keep_mask],
-                            materials=p_cur.materials,
-                            mtllib=p_cur.mtllib,
-                            coord_decimals=p_cur.coord_decimals,
-                            units=p_cur.units,
-                            face_groups=[p_cur.face_groups[i] for i in keep_mask] if p_cur.face_groups else None,
-                        )
-                continue
+                        d = np.linalg.norm(p_cens[same_m] - r_pt[None, :], axis=1)
+                        best_pos = int(np.argmin(d))
+                        best_i = int(same_m[best_pos])
+                        if d[best_pos] <= 0.05:
+                            p_cur.faces_v[best_i].reverse()
+                            p_cur.faces_vt[best_i].reverse()
+                            p_cur.faces_vn[best_i].reverse()
+                            nid = p_cur.faces_vn[best_i][0]
+                            if 0 <= nid < len(p_norms):
+                                ni_new = len(p_norms)
+                                p_norms.append([-p_norms[nid][0], -p_norms[nid][1], -p_norms[nid][2]])
+                                p_cur.faces_vn[best_i] = [ni_new] * len(p_cur.faces_v[best_i])
+                    p_cur.normals = np.asarray(p_norms, dtype=np.float64)
 
-        if not f_diff and not f_same and not rev_ids:
-            break
+            fl_pairs = errs.get("flicker_pairs", [])
+            if fl_pairs and (f_diff or f_same):
+                pts_m = np.asarray(t_in.positions, dtype=np.float64)[t_in.face_v] * INCH_TO_METRE
+                areas_m = 0.5 * np.linalg.norm(np.cross(pts_m[:, 1] - pts_m[:, 0], pts_m[:, 2] - pts_m[:, 0]), axis=1)
+                deg: dict[int, int] = {}
+                for pair in fl_pairs:
+                    fa, fb = int(pair[0]), int(pair[1])
+                    deg[fa] = deg.get(fa, 0) + 1
+                    deg[fb] = deg.get(fb, 0) + 1
+                victims: set[int] = set()
+                for pair in fl_pairs:
+                    fa, fb = int(pair[0]), int(pair[1])
+                    if fa in victims or fb in victims:
+                        continue
+                    if deg.get(fa, 0) > deg.get(fb, 0) and areas_m[fa] <= areas_m[fb]:
+                        victims.add(fa)
+                    elif deg.get(fb, 0) > deg.get(fa, 0) and areas_m[fb] <= areas_m[fa]:
+                        victims.add(fb)
+                    elif areas_m[fa] <= areas_m[fb]:
+                        victims.add(fa)
+                    else:
+                        victims.add(fb)
 
-    t_out = copy.deepcopy(t_in)
-    t_out.positions = np.asarray(t_out.positions, dtype=np.float64) * INCH_TO_METRE
-    t_out.units = "metres"
+                if victims:
+                    v_list = sorted(victims)
+                    drop_cens_m = pts_m[v_list].mean(axis=1)
+                    drop_mats = t_in.face_material[v_list]
+                    drop_areas_m = areas_m[v_list]
 
-    return p_cur, t_out, {
+                    drop_fl = np.zeros(t_in.n_faces, dtype=bool)
+                    drop_fl[v_list] = True
+                    t_in, _ = remove_faces(t_in, drop_fl)
+                    t_in, _ = compact_mesh(t_in, {})
+                    ovl_dropped += len(v_list)
+
+                    # Mirror drop matching polygon on CleanPolyMesh
+                    if len(p_cur.faces_v) > 0:
+                        p_cens = np.asarray([p_cur.positions[fv].mean(axis=0) for fv in p_cur.faces_v], dtype=np.float64)
+                        p_areas = np.zeros(len(p_cur.faces_v), dtype=np.float64)
+                        for pi, fv in enumerate(p_cur.faces_v):
+                            if len(fv) >= 3:
+                                p0 = p_cur.positions[fv[0]]
+                                acc = np.zeros(3, dtype=np.float64)
+                                for kk in range(1, len(fv) - 1):
+                                    acc += np.cross(p_cur.positions[fv[kk]] - p0, p_cur.positions[fv[kk + 1]] - p0)
+                                p_areas[pi] = 0.5 * float(np.linalg.norm(acc))
+                        p_drop: set[int] = set()
+                        for dc, dm, da in zip(drop_cens_m, drop_mats, drop_areas_m):
+                            same_m = np.flatnonzero(p_cur.face_material == int(dm))
+                            if len(same_m) == 0:
+                                continue
+                            d = np.linalg.norm(p_cens[same_m] - dc[None, :], axis=1)
+                            cand_pos = np.flatnonzero(d <= 0.02)
+                            for cp in cand_pos:
+                                pi = int(same_m[cp])
+                                if p_areas[pi] <= max(2.0 * da, 1e-6) and da <= max(2.0 * p_areas[pi], 1e-6):
+                                    p_drop.add(pi)
+                        if p_drop:
+                            keep_mask = [i for i in range(len(p_cur.faces_v)) if i not in p_drop]
+                            p_cur = CleanPolyMesh(
+                                positions=p_cur.positions,
+                                uvs=p_cur.uvs,
+                                normals=p_cur.normals,
+                                faces_v=[p_cur.faces_v[i] for i in keep_mask],
+                                faces_vt=[p_cur.faces_vt[i] for i in keep_mask],
+                                faces_vn=[p_cur.faces_vn[i] for i in keep_mask],
+                                face_material=p_cur.face_material[keep_mask],
+                                materials=p_cur.materials,
+                                mtllib=p_cur.mtllib,
+                                coord_decimals=p_cur.coord_decimals,
+                                units=p_cur.units,
+                                face_groups=[p_cur.face_groups[i] for i in keep_mask] if p_cur.face_groups else None,
+                            )
+                    continue
+
+            if not f_diff and not f_same and not rev_ids:
+                break
+
+        t_cur = copy.deepcopy(t_in)
+        t_cur.positions = np.asarray(t_cur.positions, dtype=np.float64) * INCH_TO_METRE
+        t_cur.units = "metres"
+
+    return p_cur, t_cur, {
         "floor_cracks_healed": int(n_cracks),
         "needle_slivers_purged": int(n_slivers),
         "coplanar_overlaps_dropped": int(ovl_dropped),
