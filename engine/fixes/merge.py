@@ -394,10 +394,21 @@ def _plan_regions(topo: Topology, grid_size: float,
     copied: list[int] = []
     skipped = {r: 0 for r in _SKIP_REASONS}
 
-    region_ids = np.unique(topo.face_region[topo.face_region >= 0])
-    copied.extend(int(f) for f in np.nonzero(topo.face_region < 0)[0])
-    for region in region_ids:
-        members = np.nonzero(topo.face_region == region)[0]
+    fr = topo.face_region
+    copied.extend(int(f) for f in np.flatnonzero(fr < 0))
+    valid_f = np.flatnonzero(fr >= 0)
+    if len(valid_f) > 0:
+        valid_r = fr[valid_f]
+        order = np.argsort(valid_r, kind="mergesort")
+        sr = valid_r[order]
+        sf = valid_f[order]
+        splits = np.flatnonzero(sr[1:] != sr[:-1]) + 1
+        starts = np.r_[0, splits]
+        ends = np.r_[splits, len(sr)]
+        region_pairs = [(int(sr[s]), sf[s:e]) for s, e in zip(starts, ends)]
+    else:
+        region_pairs = []
+    for region, members in region_pairs:
         if len(members) < 2:
             copied.extend(int(f) for f in members)
             continue
@@ -730,11 +741,31 @@ def _thread_union_rings(topo: Topology, plans: list[_Plan], tol: float) -> None:
     order."""
     positions = topo.positions_w
     candidates = np.unique(topo.face_w[topo.ok])
+    if len(candidates) > 0:
+        cand_pos_raw = positions[candidates]
+        x_ord = np.argsort(cand_pos_raw[:, 0], kind="mergesort")
+        cand_sorted = candidates[x_ord]
+        cand_pos = cand_pos_raw[x_ord]
+        cand_x = cand_pos[:, 0]
+    else:
+        cand_sorted = candidates
+        cand_pos = np.zeros((0, 3), dtype=np.float64)
+        cand_x = np.zeros(0, dtype=np.float64)
     for plan in plans:
         corners = positions[plan.vertex_ids]
-        near = ((positions[candidates] >= corners.min(axis=0) - tol).all(axis=1)
-                & (positions[candidates] <= corners.max(axis=0) + tol).all(axis=1))
-        local = candidates[near]
+        cmin = corners.min(axis=0) - tol
+        cmax = corners.max(axis=0) + tol
+        i0 = int(np.searchsorted(cand_x, cmin[0], side="left"))
+        i1 = int(np.searchsorted(cand_x, cmax[0], side="right"))
+        if i1 > i0:
+            sub_p = cand_pos[i0:i1]
+            near_yz = (
+                (sub_p[:, 1] >= cmin[1]) & (sub_p[:, 1] <= cmax[1])
+                & (sub_p[:, 2] >= cmin[2]) & (sub_p[:, 2] <= cmax[2])
+            )
+            local = cand_sorted[i0:i1][near_yz]
+        else:
+            local = np.zeros(0, dtype=np.int64)
         added: list[int] = []
         for piece in plan.pieces:
             present = {int(v) for ring in piece.rings for v in ring}

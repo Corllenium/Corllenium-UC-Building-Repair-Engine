@@ -252,31 +252,128 @@ def _point_triangle_distance(points: np.ndarray, triangles: np.ndarray) -> np.nd
     return np.where(inside, np.minimum(edge_distance, plane_distance), edge_distance)
 
 
+class _TriReachGrid:
+    """Exact 3D spatial hash over triangles expanded by `reach` for O(P) nearest-triangle lookup."""
+
+    def __init__(self, triangles: np.ndarray, reach: float):
+        self.triangles = np.asarray(triangles, dtype=np.float64).reshape(-1, 3, 3)
+        self.reach = float(reach)
+        n = len(self.triangles)
+        if n == 0:
+            self.lo = np.zeros((0, 3), dtype=np.float64)
+            self.hi = np.zeros((0, 3), dtype=np.float64)
+            self.cell = 1.0
+            self.grid: dict[tuple[int, int, int], np.ndarray] = {}
+            self.large = np.zeros(0, dtype=np.int64)
+            return
+        self.lo = self.triangles.min(axis=1) - self.reach
+        self.hi = self.triangles.max(axis=1) + self.reach
+        ext = np.max(self.hi - self.lo, axis=1)
+        pos_ext = ext[ext > 1e-9]
+        med = float(np.median(pos_ext)) if len(pos_ext) else 1.0
+        self.cell = max(med * 3.0, self.reach * 8.0, 1e-3)
+        inv = 1.0 / self.cell
+        ix0 = np.floor(self.lo[:, 0] * inv).astype(np.int64)
+        ix1 = np.floor(self.hi[:, 0] * inv).astype(np.int64)
+        iy0 = np.floor(self.lo[:, 1] * inv).astype(np.int64)
+        iy1 = np.floor(self.hi[:, 1] * inv).astype(np.int64)
+        iz0 = np.floor(self.lo[:, 2] * inv).astype(np.int64)
+        iz1 = np.floor(self.hi[:, 2] * inv).astype(np.int64)
+        spans = (ix1 - ix0 + 1) * (iy1 - iy0 + 1) * (iz1 - iz0 + 1)
+
+        grid_l: dict[tuple[int, int, int], list[int]] = {}
+        self.large = np.flatnonzero(spans > 32).astype(np.int64)
+        single = np.flatnonzero(spans == 1)
+        if len(single) > 0:
+            sx, sy, sz = ix0[single], iy0[single], iz0[single]
+            ord_s = np.lexsort((sz, sy, sx))
+            sx_s, sy_s, sz_s, tf_s = sx[ord_s], sy[ord_s], sz[ord_s], single[ord_s]
+            chg = (sx_s[1:] != sx_s[:-1]) | (sy_s[1:] != sy_s[:-1]) | (sz_s[1:] != sz_s[:-1])
+            splits = np.flatnonzero(chg) + 1
+            starts = np.r_[0, splits]
+            ends = np.r_[splits, len(sx_s)]
+            for s_i, e_i in zip(starts.tolist(), ends.tolist()):
+                grid_l[(int(sx_s[s_i]), int(sy_s[s_i]), int(sz_s[s_i]))] = tf_s[s_i:e_i].tolist()
+        multi = np.flatnonzero((spans > 1) & (spans <= 32))
+        if len(multi) > 0:
+            for f, x0, x1, y0, y1, z0, z1 in zip(
+                multi.tolist(),
+                ix0[multi].tolist(), ix1[multi].tolist(),
+                iy0[multi].tolist(), iy1[multi].tolist(),
+                iz0[multi].tolist(), iz1[multi].tolist(),
+            ):
+                for gx in range(x0, x1 + 1):
+                    for gy in range(y0, y1 + 1):
+                        for gz in range(z0, z1 + 1):
+                            key = (gx, gy, gz)
+                            b = grid_l.get(key)
+                            if b is None:
+                                grid_l[key] = [f]
+                            else:
+                                b.append(f)
+        self.grid = {k: np.asarray(v, dtype=np.int64) for k, v in grid_l.items()}
+
+    def query(self, points: np.ndarray) -> np.ndarray:
+        points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+        out = np.full(len(points), np.inf)
+        if not len(points) or not len(self.triangles):
+            return out
+        inv = 1.0 / self.cell
+        pc = np.floor(points * inv).astype(np.int64)
+        ord_p = np.lexsort((pc[:, 2], pc[:, 1], pc[:, 0]))
+        pc_s = pc[ord_p]
+        chg = np.any(pc_s[1:] != pc_s[:-1], axis=1)
+        splits = np.flatnonzero(chg) + 1
+        starts = np.r_[0, splits]
+        ends = np.r_[splits, len(pc_s)]
+        for s_i, e_i in zip(starts.tolist(), ends.tolist()):
+            key = (int(pc_s[s_i, 0]), int(pc_s[s_i, 1]), int(pc_s[s_i, 2]))
+            tris_c = self.grid.get(key)
+            if tris_c is None:
+                continue
+            pts_idx = ord_p[s_i:e_i]
+            lo_t, hi_t = self.lo[tris_c], self.hi[tris_c]
+            step = max(1, _DISTANCE_BLOCK // len(tris_c))
+            for off in range(0, len(pts_idx), step):
+                p_idx = pts_idx[off:off + step]
+                chunk = points[p_idx]
+                near = ((chunk[:, None, :] >= lo_t[None]) & (chunk[:, None, :] <= hi_t[None])).all(axis=2)
+                pi, ti = np.nonzero(near)
+                if len(pi):
+                    np.minimum.at(out, p_idx[pi],
+                                  _point_triangle_distance(chunk[pi], self.triangles[tris_c[ti]]))
+        if len(self.large) > 0:
+            lo_l, hi_l = self.lo[self.large], self.hi[self.large]
+            step = max(1, _DISTANCE_BLOCK // len(self.large))
+            for start in range(0, len(points), step):
+                chunk = points[start:start + step]
+                near = ((chunk[:, None, :] >= lo_l[None]) & (chunk[:, None, :] <= hi_l[None])).all(axis=2)
+                pi, ti = np.nonzero(near)
+                if len(pi):
+                    np.minimum.at(out, start + pi,
+                                  _point_triangle_distance(chunk[pi], self.triangles[self.large[ti]]))
+        return out
+
+
 def _nearest_triangle_distance(points: np.ndarray, triangles: np.ndarray, reach: float) -> np.ndarray:
     """`(P,)` distance from each of `points` `(P, 3)` to the nearest of `triangles` `(F, 3, 3)` --
     EVERY triangle, whatever plane it lies in. Exact wherever that distance is within `reach`;
     a point with nothing within `reach` gets a number above it (`inf` when no triangle's bounding
-    box comes that close).
-
-    Brute force behind an axis-aligned bounding-box prefilter expanded by `reach`: a triangle
-    whose expanded box does not contain the point is further than `reach` from it, so it is never
-    measured. The `points x triangles` mask is built a block of points at a time
-    (`_DISTANCE_BLOCK` pairs), so it stays bounded however big the mesh is."""
+    box comes that close)."""
     points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
     triangles = np.asarray(triangles, dtype=np.float64).reshape(-1, 3, 3)
-    out = np.full(len(points), np.inf)
     if not len(points) or not len(triangles):
-        return out
-    lo = triangles.min(axis=1) - reach
-    hi = triangles.max(axis=1) + reach
-    block = max(1, _DISTANCE_BLOCK // len(triangles))
-    for start in range(0, len(points), block):
-        chunk = points[start:start + block]
-        near = ((chunk[:, None, :] >= lo[None]) & (chunk[:, None, :] <= hi[None])).all(axis=2)
+        return np.full(len(points), np.inf)
+    if len(points) * len(triangles) <= _DISTANCE_BLOCK:
+        out = np.full(len(points), np.inf)
+        lo = triangles.min(axis=1) - reach
+        hi = triangles.max(axis=1) + reach
+        near = ((points[:, None, :] >= lo[None]) & (points[:, None, :] <= hi[None])).all(axis=2)
         point, tri = np.nonzero(near)
         if len(point):
-            np.minimum.at(out, start + point, _point_triangle_distance(chunk[point], triangles[tri]))
-    return out
+            np.minimum.at(out, point, _point_triangle_distance(points[point], triangles[tri]))
+        return out
+    return _TriReachGrid(triangles, reach).query(points)
 
 
 def _closest_points(points: np.ndarray, triangles: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -334,14 +431,23 @@ def _border_probe(geometry_before, geometry_after, tol: float, material_before=N
     mat_before = None if material_before is None else np.asarray(material_before).reshape(-1)
     mat_after = None if material_after is None else np.asarray(material_after).reshape(-1)
     lo_after, hi_after = after.min(axis=1), after.max(axis=1)
+    grid_cache: dict[str, _TriReachGrid] = {}
 
     def probe(points: np.ndarray, gone: np.ndarray) -> np.ndarray:
         points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
         gone = np.asarray(gone, dtype=bool).reshape(-1)
         distance = np.full(len(points), np.inf)
-        for side, triangles in ((gone, after), (~gone, before)):
+        for key, side, triangles in (("after", gone, after), ("before", ~gone, before)):
             if side.any():
-                distance[side] = _nearest_triangle_distance(points[side], triangles, tol)
+                pts_s = points[side]
+                if len(pts_s) * len(triangles) <= _DISTANCE_BLOCK:
+                    distance[side] = _nearest_triangle_distance(pts_s, triangles, tol)
+                else:
+                    g = grid_cache.get(key)
+                    if g is None:
+                        g = _TriReachGrid(triangles, tol)
+                        grid_cache[key] = g
+                    distance[side] = g.query(pts_s)
         return distance <= tol
 
     def crack_width_ok(points: np.ndarray, before_faces: np.ndarray) -> np.ndarray:

@@ -194,15 +194,82 @@ def _sees_sky(positions_w: np.ndarray, face_w: np.ndarray, faces: np.ndarray, ca
     return ~caster.any_hit(origins, np.tile(np.array([0.0, 0.0, 1.0]), (len(origins), 1)))
 
 
-def top_regions(topo: Topology, profile, caster) -> list[int]:
+def _region_members_map(face_region: np.ndarray) -> dict[int, np.ndarray]:
+    """Group non-negative `face_region` entries into `{region_id: sorted_face_ids}` in O(N log N)."""
+    valid_f = np.flatnonzero(face_region >= 0)
+    if len(valid_f) == 0:
+        return {}
+    valid_r = face_region[valid_f]
+    order = np.argsort(valid_r, kind="mergesort")
+    sr = valid_r[order]
+    sf = valid_f[order]
+    splits = np.flatnonzero(sr[1:] != sr[:-1]) + 1
+    starts = np.r_[0, splits]
+    ends = np.r_[splits, len(sr)]
+    return {int(sr[s]): sf[s:e] for s, e in zip(starts, ends)}
+
+
+class _SideGrid:
+    """2D XY spatial hash over side faces (`sides`) so `_own_side_rows` runs in O(1) per edge."""
+
+    def __init__(self, positions_w: np.ndarray, face_w: np.ndarray, sides: np.ndarray,
+                 cell_size: float = 120.0):
+        self.tri = positions_w[face_w[sides]] if len(sides) else np.zeros((0, 3, 3), dtype=np.float64)
+        self.lo = self.tri.min(axis=1) if len(sides) else np.zeros((0, 3), dtype=np.float64)
+        self.hi = self.tri.max(axis=1) if len(sides) else np.zeros((0, 3), dtype=np.float64)
+        self.cell_size = float(cell_size)
+        self.cells: dict[tuple[int, int], list[int]] = {}
+        self.large: list[int] = []
+        if len(sides):
+            inv = 1.0 / self.cell_size
+            ix0 = np.floor(self.lo[:, 0] * inv).astype(np.int64)
+            ix1 = np.floor(self.hi[:, 0] * inv).astype(np.int64)
+            iy0 = np.floor(self.lo[:, 1] * inv).astype(np.int64)
+            iy1 = np.floor(self.hi[:, 1] * inv).astype(np.int64)
+            for r in range(len(sides)):
+                x0, x1, y0, y1 = int(ix0[r]), int(ix1[r]), int(iy0[r]), int(iy1[r])
+                if (x1 - x0 + 1) * (y1 - y0 + 1) > 16:
+                    self.large.append(r)
+                else:
+                    for gx in range(x0, x1 + 1):
+                        for gy in range(y0, y1 + 1):
+                            self.cells.setdefault((gx, gy), []).append(r)
+
+    def query_bbox(self, bmin: np.ndarray, bmax: np.ndarray) -> list[int]:
+        if len(self.tri) == 0:
+            return []
+        inv = 1.0 / self.cell_size
+        x0 = int(np.floor(float(bmin[0]) * inv))
+        x1 = int(np.floor(float(bmax[0]) * inv))
+        y0 = int(np.floor(float(bmin[1]) * inv))
+        y1 = int(np.floor(float(bmax[1]) * inv))
+        seen: set[int] = set(self.large)
+        for gx in range(x0, x1 + 1):
+            for gy in range(y0, y1 + 1):
+                bucket = self.cells.get((gx, gy))
+                if bucket:
+                    seen.update(bucket)
+        if not seen:
+            return []
+        cand = np.fromiter(seen, dtype=np.int64)
+        mask = ((self.hi[cand] >= bmin) & (self.lo[cand] <= bmax)).all(axis=1)
+        if not mask.any():
+            return []
+        out = cand[mask]
+        out.sort()
+        return out.tolist()
+
+
+def top_regions(topo: Topology, profile, caster,
+                region_map: dict[int, np.ndarray] | None = None) -> list[int]:
     """Region ids of every top surface, ascending. See the module docstring for why this is
     `|n_z|` plus a sky test rather than the signed `n_z` the brief names."""
     normals = _face_normals(topo.positions_w, topo.face_w)
     top_min_nz = getattr(profile, "top_min_nz", 0.7)
     sky_fraction = getattr(profile, "top_sky_fraction", TOP_SKY_FRACTION)
+    rmap = region_map if region_map is not None else _region_members_map(topo.face_region)
     out = []
-    for region in np.unique(topo.face_region[topo.face_region >= 0]):
-        members = np.nonzero(topo.face_region == region)[0]
+    for region, members in rmap.items():
         if not (np.abs(normals[members][:, 2]) > top_min_nz).all():
             continue
         if _sees_sky(topo.positions_w, topo.face_w, members, caster).mean() >= sky_fraction:
@@ -237,7 +304,8 @@ def _side_faces(topo: Topology, profile) -> np.ndarray:
 
 
 def _own_side_rows(topo: Topology, rings: list[np.ndarray], sides: np.ndarray,
-                   tol: float) -> tuple[set[int], dict[tuple[int, int], list[int]]]:
+                   tol: float, side_grid: _SideGrid | None = None
+                   ) -> tuple[set[int], dict[tuple[int, int], list[int]]]:
     """`(own, along)`: the rows of `sides` that HANG FROM THIS REGION'S OUTLINE -- one of their
     edges lies along an outline edge (every end within `tol` of its line, overlapping the edge by
     more than `tol`), which is how a side shares an edge with the region or starts at its top
@@ -250,8 +318,11 @@ def _own_side_rows(topo: Topology, rings: list[np.ndarray], sides: np.ndarray,
     if not len(sides):
         return own, along
     P = topo.positions_w
-    tri = P[topo.face_w[sides]]
-    lo, hi = tri.min(axis=1), tri.max(axis=1)
+    if side_grid is not None:
+        tri = side_grid.tri
+    else:
+        tri = P[topo.face_w[sides]]
+        lo, hi = tri.min(axis=1), tri.max(axis=1)
     for ring in rings:
         for a, b in _ring_edges(ring):
             pa, pb = P[a], P[b]
@@ -260,9 +331,15 @@ def _own_side_rows(topo: Topology, rings: list[np.ndarray], sides: np.ndarray,
             if length <= 1e-9:
                 continue
             d = seg / length
-            near = ((hi >= np.minimum(pa, pb) - tol) & (lo <= np.maximum(pa, pb) + tol)).all(axis=1)
+            bmin = np.minimum(pa, pb) - tol
+            bmax = np.maximum(pa, pb) + tol
+            if side_grid is not None:
+                cand_rows = side_grid.query_bbox(bmin, bmax)
+            else:
+                near = ((hi >= bmin) & (lo <= bmax)).all(axis=1)
+                cand_rows = np.nonzero(near)[0].tolist()
             rows = []
-            for row in np.nonzero(near)[0]:
+            for row in cand_rows:
                 v = tri[row]
                 for i, j in ((0, 1), (1, 2), (2, 0)):
                     u, w = v[i] - pa, v[j] - pa
@@ -395,9 +472,13 @@ class _BodyAbove:
     it is the inside of the landing (review part 2's M2 fixture, a top, stays one)."""
 
     def __init__(self, topo: Topology, sides: np.ndarray, ok_ids: np.ndarray,
-                 normals: np.ndarray, tol: float, band: float, top_min_nz: float, n_dirs: int):
+                 normals: np.ndarray, tol: float, band: float, top_min_nz: float, n_dirs: int,
+                 region_map: dict[int, np.ndarray] | None = None,
+                 side_grid: _SideGrid | None = None):
         self.topo, self.sides, self.ok_ids, self.normals = topo, sides, ok_ids, normals
         self.tol, self.band, self.top_min_nz, self.n_dirs = tol, band, top_min_nz, n_dirs
+        self.region_map = region_map
+        self.side_grid = side_grid
         self._up_seen = None
         self._depth: dict[int, float | None] = {}
 
@@ -412,13 +493,17 @@ class _BodyAbove:
 
     def depth_of(self, region: int) -> float | None:
         if region not in self._depth:
-            members = np.nonzero(self.topo.face_region == region)[0]
+            if self.region_map is not None:
+                members = self.region_map.get(int(region), np.zeros(0, dtype=np.int64))
+            else:
+                members = np.nonzero(self.topo.face_region == region)[0]
             outline = region_outline(self.topo, members) if len(members) else None
             if outline is None:
                 self._depth[region] = None
             else:
                 rings = [ring for piece in outline[0] for ring in piece.rings]
-                _own, along = _own_side_rows(self.topo, rings, self.sides, 2.0 * self.tol)
+                _own, along = _own_side_rows(self.topo, rings, self.sides, 2.0 * self.tol,
+                                             side_grid=self.side_grid)
                 _rows, runs = _own_side_depths(self.topo, along, self.sides, self.tol)
                 self._depth[region] = _representative_depth(runs)
         return self._depth[region]
@@ -1260,14 +1345,14 @@ def solidify(mesh: MeshData, topo: Topology, profile) -> SolidifyResult:
 
     ok_ids = np.nonzero(topo.ok)[0]
     caster = EmbreeCaster(topo.positions_w, topo.face_w[ok_ids])
-    regions = top_regions(topo, profile, caster)
+    region_map = _region_members_map(topo.face_region)
+    regions = top_regions(topo, profile, caster, region_map=region_map)
     normals = _face_normals(topo.positions_w, topo.face_w)
 
     sides = _side_faces(topo, profile)
-    side_low = (topo.positions_w[topo.face_w[sides]][:, :, 2].min(axis=1) if len(sides)
-                else np.zeros(0))
-    side_top = (topo.positions_w[topo.face_w[sides]][:, :, 2].max(axis=1) if len(sides)
-                else np.zeros(0))
+    side_grid = _SideGrid(topo.positions_w, topo.face_w, sides)
+    side_low = (side_grid.lo[:, 2] if len(sides) else np.zeros(0))
+    side_top = (side_grid.hi[:, 2] if len(sides) else np.zeros(0))
     vertex_sides: dict[int, set] = {}
     for row, face in enumerate(sides):
         for v in topo.face_w[face]:
@@ -1286,8 +1371,8 @@ def solidify(mesh: MeshData, topo: Topology, profile) -> SolidifyResult:
     # volume that stopped at the sky's edge counted the inside of that slab as OUTSIDE. The
     # continued regions are processed as tops too, breadth first after the sky-seeing ones --
     # a region must be flat enough (`|n_z| > top_min_nz` on every face) to be one.
-    top_like = {int(r) for r in np.unique(topo.face_region[topo.face_region >= 0])
-                if (np.abs(normals[topo.face_region == r][:, 2]) > top_min_nz).all()}
+    top_like = {int(r) for r, m in region_map.items()
+                if (np.abs(normals[m][:, 2]) > top_min_nz).all()}
     queue = list(regions)
     queued = set(regions)
     sky = set(regions)
@@ -1295,11 +1380,12 @@ def solidify(mesh: MeshData, topo: Topology, profile) -> SolidifyResult:
     underside_edges: dict[int, tuple] = {}
     parent_rep: dict[int, float | None] = {}
     body_above = _BodyAbove(topo, sides, ok_ids, normals, tol, band, top_min_nz,
-                            getattr(profile, "n_dirs", 128))
+                            getattr(profile, "n_dirs", 128),
+                            region_map=region_map, side_grid=side_grid)
     continued_tops = 0
     while queue:
         region = queue.pop(0)
-        members = np.nonzero(topo.face_region == region)[0]
+        members = region_map.get(int(region), np.zeros(0, dtype=np.int64))
         outline = region_outline(topo, members)
         if outline is None:
             unmappable += 1
@@ -1315,7 +1401,7 @@ def solidify(mesh: MeshData, topo: Topology, profile) -> SolidifyResult:
                    _outward(foot, topo.positions_w[a], topo.positions_w[b], centroid))
                   for a, b in edges]
         real = [i for i, f in enumerate(frames) if f[2] is not None]
-        own, along = _own_side_rows(topo, rings, sides, 2.0 * tol)
+        own, along = _own_side_rows(topo, rings, sides, 2.0 * tol, side_grid=side_grid)
         # SR6 item 2: own sides are measured BELOW their edge (a riser standing up measures 0),
         # and the slab's representative depth is what most of their length reaches; a lip
         # shallower than that measures no edge's height and caps no bottom
@@ -1388,7 +1474,7 @@ def solidify(mesh: MeshData, topo: Topology, profile) -> SolidifyResult:
         for u in sorted(free):
             if not free[u] or u in interfaces:
                 continue
-            foot_u = _footprint(topo, np.nonzero(topo.face_region == u)[0])
+            foot_u = _footprint(topo, region_map.get(int(u), np.zeros(0, dtype=np.int64)))
             area_u = float(shapely.area(foot_u))
             inside = float(shapely.area(shapely.intersection(foot_u, hull))) if area_u > 0.0 else 0.0
             taken = area_u > 0.0 and inside >= INTERFACE_HULL_FRACTION * area_u
@@ -1567,7 +1653,7 @@ def solidify(mesh: MeshData, topo: Topology, profile) -> SolidifyResult:
         # slab's own edges, down to the slab's own depth
         slab_foot, slab_pieces = plan["foot"], list(plan["pieces"])
         if plan["interfaces"]:
-            under = [np.nonzero(topo.face_region == u)[0] for u in plan["interfaces"]]
+            under = [region_map.get(int(u), np.zeros(0, dtype=np.int64)) for u in plan["interfaces"]]
             slab_foot = shapely.union_all([plan["foot"]] + [_footprint(topo, m) for m in under])
             shapely.prepare(slab_foot)
             outlines = [region_outline(topo, m) for m in under]
@@ -1741,7 +1827,7 @@ def solidify(mesh: MeshData, topo: Topology, profile) -> SolidifyResult:
         else:
             rule6_confirmed.add(int(region))
         # the faces the slab's footprint is made of: its top's, and the blocks' standing on it
-        foot_members = (np.concatenate([members] + [np.nonzero(topo.face_region == u)[0]
+        foot_members = (np.concatenate([members] + [region_map.get(int(u), np.zeros(0, dtype=np.int64))
                                                     for u in plan["interfaces"]])
                         if plan["interfaces"] else members)
         bottom_plans.append({"region": region, "members": members, "normal": plan["normal"],

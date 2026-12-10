@@ -31,9 +31,10 @@ from shapely.geometry import Polygon  # noqa: E402
 from shapely.ops import unary_union  # noqa: E402
 import trimesh  # noqa: E402
 
-from engine.detectors.errors import find_errors  # noqa: E402
+from engine.detectors.errors import _face_group_spots, find_errors  # noqa: E402
 from engine.fixes.building_repair import (  # noqa: E402
     REPAIR_STAGE_ORDER,
+    _PolyCoverageIndex,
     _triangulate_clipped_face,
     compact_mesh,
     detect_internal_voxel_stack_plates,
@@ -49,6 +50,7 @@ from engine.fixes.solid_wall_groups import (  # noqa: E402
     INCH_TO_METRE,
     convert_unity_to_ckpt17_coords,
 )
+from engine.fixes.whole_building_cavity import compute_whole_building_visibility  # noqa: E402
 from engine.guard.views import VIEWS_26  # noqa: E402
 from engine.io.mtl import parse_mtl  # noqa: E402
 from engine.io.obj_reader import read_obj  # noqa: E402
@@ -474,13 +476,13 @@ def restore_missing_horizontal_slab_fragments(
     if not v_levels:
         return repaired, 0
 
-    v_unions: dict[tuple[int, int], Any] = {}
+    v_indices: dict[tuple[int, int], _PolyCoverageIndex] = {}
     for key, fpolys in v_levels.items():
-        u = unary_union([p for _, p in fpolys])
-        if not u.is_valid:
-            u = u.buffer(0)
-        if not u.is_empty:
-            v_unions[key] = u
+        idx_k = _PolyCoverageIndex(cell_size=2.0)
+        for _, p in fpolys:
+            idx_k.add(p)
+        if idx_k:
+            v_indices[key] = idx_k
 
     def _poly_parts(geom: Any) -> list[Polygon]:
         if geom.is_empty:
@@ -536,21 +538,26 @@ def restore_missing_horizontal_slab_fragments(
 
         matched_key = None
         for zb in (zbin, zbin - 1, zbin + 1):
-            if (zb, sgn) in v_unions:
+            if (zb, sgn) in v_indices:
                 matched_key = (zb, sgn)
                 break
         if matched_key is None:
             continue
-        matched_u = v_unions[matched_key]
+        matched_idx = v_indices[matched_key]
         touching_fids = v_levels[matched_key]
 
         rpoly = Polygon([(float(tri[0, 0]), float(tri[0, 1])), (float(tri[1, 0]), float(tri[1, 1])), (float(tri[2, 0]), float(tri[2, 1]))]).buffer(0)
         if not isinstance(rpoly, Polygon) or rpoly.area < 0.005:
             continue
-        if not rpoly.intersects(matched_u.buffer(0.015)):
+        local_u = matched_idx.query_union(rpoly, pad=0.02)
+        if local_u is None:
+            continue
+        if not local_u.is_valid:
+            local_u = local_u.buffer(0)
+        if not rpoly.intersects(local_u.buffer(0.015)):
             continue
 
-        missing = rpoly.difference(matched_u)
+        missing = rpoly.difference(local_u)
         if missing.is_empty:
             continue
         if not missing.is_valid:
@@ -570,7 +577,7 @@ def restore_missing_horizontal_slab_fragments(
             if float(mp.area) < 0.001:
                 continue
             is_narrow_sliver = float(mp.area) < 0.60 and mp.buffer(-0.22, join_style=2).is_empty
-            is_diag_half_quad = _shares_diagonal_hypotenuse(mp, matched_u)
+            is_diag_half_quad = _shares_diagonal_hypotenuse(mp, local_u)
             if not (is_narrow_sliver or is_diag_half_quad):
                 continue
             try:
@@ -615,8 +622,7 @@ def restore_missing_horizontal_slab_fragments(
             next_v += len(v3d_in)
             if has_uvs:
                 next_vt += len(v2_uv)
-            v_unions[matched_key] = unary_union([matched_u, mp]).buffer(0)
-            matched_u = v_unions[matched_key]
+            matched_idx.add(mp)
             restored_parts += 1
 
     if restored_parts == 0:
@@ -693,7 +699,7 @@ def restore_missing_vertical_wall_fragments(
             out_p.extend(_poly_parts(sub))
         return out_p
 
-    v_unions: dict[tuple[float, float, int], Any] = {}
+    v_indices: dict[tuple[float, float, int], _PolyCoverageIndex] = {}
     v_holes: dict[tuple[float, float, int], list[Polygon]] = {}
     for key, fpolys in v_planes.items():
         u = unary_union([p for _, p in fpolys])
@@ -701,7 +707,10 @@ def restore_missing_vertical_wall_fragments(
             u = u.buffer(0)
         if u.is_empty:
             continue
-        v_unions[key] = u
+        idx_k = _PolyCoverageIndex(cell_size=2.0)
+        for _, p in fpolys:
+            idx_k.add(p)
+        v_indices[key] = idx_k
         holes_k: list[Polygon] = []
         for gp in _poly_parts(u):
             for ring in gp.interiors:
@@ -757,7 +766,7 @@ def restore_missing_vertical_wall_fragments(
             db_base = int(round((d_r * sgn) / 0.02))
             for db in (0, -1, 1):
                 k = (nx_t, ny_t, db_base + db)
-                if k in v_unions:
+                if k in v_indices:
                     matched_key = k
                     break
             if matched_key is not None:
@@ -765,7 +774,7 @@ def restore_missing_vertical_wall_fragments(
         if matched_key is None:
             continue
 
-        matched_u = v_unions[matched_key]
+        matched_idx = v_indices[matched_key]
         holes_k = v_holes[matched_key]
         touching_fids = v_planes[matched_key]
         n_vec, u_vec, _ = v_plane_basis[matched_key]
@@ -775,10 +784,15 @@ def restore_missing_vertical_wall_fragments(
         rpoly = Polygon(r_coords).buffer(0)
         if not isinstance(rpoly, Polygon) or rpoly.area < 0.002:
             continue
-        if not rpoly.intersects(matched_u.buffer(0.015)):
+        local_u = matched_idx.query_union(rpoly, pad=0.02)
+        if local_u is None:
+            continue
+        if not local_u.is_valid:
+            local_u = local_u.buffer(0)
+        if not rpoly.intersects(local_u.buffer(0.015)):
             continue
 
-        missing = rpoly.difference(matched_u)
+        missing = rpoly.difference(local_u)
         if missing.is_empty:
             continue
         if not missing.is_valid:
@@ -804,7 +818,7 @@ def restore_missing_vertical_wall_fragments(
                 continue
             is_interior_hole = any(mp.intersects(hp) and float(mp.intersection(hp).area) > 0.0005 for hp in holes_k)
             is_narrow_crack = area_m2 < 1.50 and mp.buffer(-0.25, join_style=2).is_empty
-            is_diag_wedge = area_m2 < 6.0 and _shares_diag_edge(mp, matched_u)
+            is_diag_wedge = area_m2 < 6.0 and _shares_diag_edge(mp, local_u)
             if not (is_interior_hole or is_narrow_crack or is_diag_wedge):
                 continue
             try:
@@ -852,8 +866,7 @@ def restore_missing_vertical_wall_fragments(
             next_v += len(v3d_in)
             if has_uvs:
                 next_vt += len(v2_uv)
-            v_unions[matched_key] = unary_union([matched_u, mp]).buffer(0)
-            matched_u = v_unions[matched_key]
+            matched_idx.add(mp)
 
     if not cand_fv_list:
         return repaired, 0
@@ -1185,6 +1198,9 @@ def _dedup_exact_same_normal(mesh: MeshData) -> tuple[MeshData, int]:
     return out, n_drop
 
 
+_OUTER_LOCK_CACHE: dict[tuple[int, int, float, tuple[int, int] | None], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+
+
 def apply_strict_outer_facade_lock(
     before_ckpt: MeshData,
     repaired_ckpt: MeshData,
@@ -1195,23 +1211,32 @@ def apply_strict_outer_facade_lock(
     """Ensure 100% of exterior-exposed real model faces (railings, windows, louvers, fascia) survive."""
     if before_ckpt.n_faces == 0:
         return repaired_ckpt, 0
-    center = 0.5 * (before_ckpt.positions.min(axis=0) + before_ckpt.positions.max(axis=0))
-    pts_b = before_ckpt.positions[before_ckpt.face_v]
-    fn_b = face_normals(before_ckpt.positions, before_ckpt.face_v, np.ones(before_ckpt.n_faces, dtype=bool))
-    areas_b = 0.5 * np.linalg.norm(np.cross(pts_b[:, 1] - pts_b[:, 0], pts_b[:, 2] - pts_b[:, 0]), axis=1)
-    e0_b = np.linalg.norm(pts_b[:, 1] - pts_b[:, 0], axis=1)
-    e1_b = np.linalg.norm(pts_b[:, 2] - pts_b[:, 1], axis=1)
-    e2_b = np.linalg.norm(pts_b[:, 0] - pts_b[:, 2], axis=1)
-    max_e_b = np.maximum(np.maximum(e0_b, e1_b), e2_b)
-    min_alt_b = np.where(max_e_b > 1e-9, (2.0 * areas_b) / np.maximum(max_e_b, 1e-9), 0.0)
-    ok_b = (~np.isnan(fn_b).any(axis=1)) & (np.linalg.norm(fn_b, axis=1) > 0.5)
-    valid_b = ok_b & (areas_b >= min_area_sqin) & (min_alt_b >= 0.02)
-    if exclude_mask is not None and len(exclude_mask) == before_ckpt.n_faces:
-        valid_b = valid_b & (~np.asarray(exclude_mask, dtype=bool))
+    excl_key = (id(exclude_mask), int(np.asarray(exclude_mask, dtype=bool).sum())) if exclude_mask is not None else None
+    cache_key = (id(before_ckpt), int(before_ckpt.n_faces), float(min_area_sqin), excl_key)
+    cached = _OUTER_LOCK_CACHE.get(cache_key)
+    if cached is not None:
+        center, fn_b, outer_ids = cached
+    else:
+        center = 0.5 * (before_ckpt.positions.min(axis=0) + before_ckpt.positions.max(axis=0))
+        pts_b = before_ckpt.positions[before_ckpt.face_v]
+        fn_b = face_normals(before_ckpt.positions, before_ckpt.face_v, np.ones(before_ckpt.n_faces, dtype=bool))
+        areas_b = 0.5 * np.linalg.norm(np.cross(pts_b[:, 1] - pts_b[:, 0], pts_b[:, 2] - pts_b[:, 0]), axis=1)
+        e0_b = np.linalg.norm(pts_b[:, 1] - pts_b[:, 0], axis=1)
+        e1_b = np.linalg.norm(pts_b[:, 2] - pts_b[:, 1], axis=1)
+        e2_b = np.linalg.norm(pts_b[:, 0] - pts_b[:, 2], axis=1)
+        max_e_b = np.maximum(np.maximum(e0_b, e1_b), e2_b)
+        min_alt_b = np.where(max_e_b > 1e-9, (2.0 * areas_b) / np.maximum(max_e_b, 1e-9), 0.0)
+        ok_b = (~np.isnan(fn_b).any(axis=1)) & (np.linalg.norm(fn_b, axis=1) > 0.5)
+        valid_b = ok_b & (areas_b >= min_area_sqin) & (min_alt_b >= 0.02)
+        if exclude_mask is not None and len(exclude_mask) == before_ckpt.n_faces:
+            valid_b = valid_b & (~np.asarray(exclude_mask, dtype=bool))
 
-    ef_b, eb_b = compute_side_exposure(before_ckpt.positions - center, before_ckpt.face_v, ok_b, n_dirs=128)
-    outer_b = valid_b & (classify_exposure(ef_b + eb_b, ok_b) == EXP_OUTSIDE)
-    outer_ids = np.flatnonzero(outer_b)
+        ef_b, eb_b = compute_side_exposure(before_ckpt.positions - center, before_ckpt.face_v, ok_b, n_dirs=128)
+        outer_b = valid_b & (classify_exposure(ef_b + eb_b, ok_b) == EXP_OUTSIDE)
+        outer_ids = np.flatnonzero(outer_b)
+        if len(_OUTER_LOCK_CACHE) > 8:
+            _OUTER_LOCK_CACHE.clear()
+        _OUTER_LOCK_CACHE[cache_key] = (center, fn_b, outer_ids)
     if len(outer_ids) == 0:
         return repaired_ckpt, 0
 
@@ -1302,6 +1327,24 @@ def _summarize_audit_full(
     rebuild_exclusion_mask_fn: Any = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
     errs = find_errors(candidate_ckpt)
+    if candidate_ckpt.n_faces > 0:
+        z_span_m = float(candidate_ckpt.positions[:, 2].max() - candidate_ckpt.positions[:, 2].min()) * INCH_TO_METRE
+        if z_span_m > 12.0:
+            vis = compute_whole_building_visibility(candidate_ckpt)
+            buried_ids = np.flatnonzero(vis["buried_cavity"])
+            tri = candidate_ckpt.positions[candidate_ckpt.face_v]
+            area = 0.5 * np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
+            topo = analyse_topology(candidate_ckpt, frozenset())
+            errs["counts"]["hidden"] = int(len(buried_ids))
+            errs["faces"]["hidden"] = [int(f) for f in buried_ids.tolist()]
+            errs["spots"]["hidden"] = _face_group_spots(
+                "hidden",
+                candidate_ckpt.positions,
+                candidate_ckpt.face_v,
+                buried_ids.astype(np.int64),
+                topo.face_region,
+                area,
+            )
     fi = verify_facade_and_mesh_integrity(
         before_ckpt,
         candidate_ckpt,
@@ -2433,10 +2476,21 @@ def _clean_hidden_subfloor_cavity(mesh: MeshData) -> tuple[MeshData, int, int]:
 
 
 def polish_floor_structural_solids(mesh: MeshData) -> tuple[MeshData, dict[str, int]]:
-    """Run Z-up metre structural polish passes: apron solidification, riser gap bridging, sub-deck cavity cleanup."""
-    mesh, n_apron = _solidify_unroofed_foundation_apron(mesh)
+    """Run Z-up metre structural polish passes: apron solidification, riser gap bridging, sub-deck cavity cleanup.
+
+    Multi-story whole buildings (Z span > 12 m) skip single-floor foundation/auditorium heuristics
+    so upper-story slabs and mezzanines are never misclassified as raised sub-stage decks.
+    """
+    z_span_m = float(mesh.positions[:, 2].max() - mesh.positions[:, 2].min()) if len(mesh.positions) > 0 else 0.0
+    is_single_floor = z_span_m <= 12.0
+    n_apron = 0
+    if is_single_floor:
+        mesh, n_apron = _solidify_unroofed_foundation_apron(mesh)
     mesh, n_riser = _bridge_riser_step_gaps(mesh)
-    mesh, n_retex, n_ribs = _clean_hidden_subfloor_cavity(mesh)
+    n_retex = 0
+    n_ribs = 0
+    if is_single_floor:
+        mesh, n_retex, n_ribs = _clean_hidden_subfloor_cavity(mesh)
     return mesh, {
         "apron_tris_rebuilt": int(n_apron),
         "riser_gaps_bridged": int(n_riser),

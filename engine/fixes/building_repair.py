@@ -17,11 +17,170 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 import copy
+import math
 from pathlib import Path
 import numpy as np
 import shapely
 from shapely.geometry import Polygon
 from shapely.ops import unary_union
+from shapely.strtree import STRtree
+
+
+def _safe_union_geoms(geoms: list[object]) -> object:
+    """Compute unary_union with GEOS grid-snapped fallback to avoid EdgeRing assertions."""
+    if not geoms:
+        return Polygon()
+    if len(geoms) == 1:
+        return geoms[0]
+    try:
+        return unary_union(geoms)
+    except Exception:
+        pass
+    cleaned = []
+    for g in geoms:
+        try:
+            cg = g if getattr(g, "is_valid", True) else g.buffer(0)
+            if cg is not None and not cg.is_empty:
+                cleaned.append(cg)
+        except Exception:
+            continue
+    if not cleaned:
+        return Polygon()
+    if len(cleaned) == 1:
+        return cleaned[0]
+    for grid_sz in (1e-4, 1e-3, 1e-2):
+        try:
+            return shapely.union_all(cleaned, grid_size=grid_sz)
+        except Exception:
+            continue
+    acc = cleaned[0]
+    for cg in cleaned[1:]:
+        try:
+            acc = acc.union(cg)
+        except Exception:
+            continue
+    return acc
+
+
+def _safe_intersection_area(a: object, b: object | None) -> float:
+    """Exact intersection area with GEOS precision-grid fallback on overlay robustness errors."""
+    if b is None:
+        return 0.0
+    try:
+        return float(a.intersection(b).area)
+    except Exception:
+        pass
+    for grid_sz in (1e-4, 1e-3, 1e-2):
+        try:
+            return float(shapely.intersection(a, b, grid_size=grid_sz).area)
+        except Exception:
+            continue
+    try:
+        return float(a.buffer(0).intersection(b.buffer(0)).area)
+    except Exception:
+        return 0.0
+
+
+def _safe_difference(a: object, b: object | None) -> object:
+    """Exact polygon difference with GEOS precision-grid fallback."""
+    if b is None:
+        return a
+    try:
+        return a.difference(b).buffer(0)
+    except Exception:
+        pass
+    for grid_sz in (1e-4, 1e-3, 1e-2):
+        try:
+            return shapely.difference(a, b, grid_size=grid_sz).buffer(0)
+        except Exception:
+            continue
+    return Polygon()
+
+
+class _PolyCoverageIndex:
+    """Exact 2D spatial grid index replacing O(K^2) incremental `cov_u = cov_u.union(pl)` loops.
+
+    Every query returns the exact `unary_union` of all previously added geometries whose 2D bounding
+    box intersects `poly.bounds` expanded by `pad`, producing bit-identical intersections and
+    differences at O(1) amortized cost per triangle instead of O(K).
+    """
+
+    def __init__(self, cell_size: float = 48.0) -> None:
+        self._cell = float(cell_size)
+        self._inv = 1.0 / self._cell
+        self._geoms: list[tuple[tuple[float, float, float, float], object]] = []
+        self._grid: dict[tuple[int, int], list[int]] = {}
+        self._large: list[int] = []
+
+    def __bool__(self) -> bool:
+        return bool(self._geoms)
+
+    def add(self, geom: object) -> None:
+        if geom is None or geom.is_empty:
+            return
+        b = geom.bounds
+        idx = len(self._geoms)
+        self._geoms.append((b, geom))
+        ix0 = math.floor(b[0] * self._inv)
+        iy0 = math.floor(b[1] * self._inv)
+        ix1 = math.floor(b[2] * self._inv)
+        iy1 = math.floor(b[3] * self._inv)
+        if (ix1 - ix0 + 1) * (iy1 - iy0 + 1) > 64:
+            self._large.append(idx)
+            return
+        grid = self._grid
+        for ix in range(ix0, ix1 + 1):
+            for iy in range(iy0, iy1 + 1):
+                key = (ix, iy)
+                bucket = grid.get(key)
+                if bucket is None:
+                    grid[key] = [idx]
+                else:
+                    bucket.append(idx)
+
+    def query_union(self, geom: object, pad: float = 0.01) -> object | None:
+        if not self._geoms:
+            return None
+        b = geom.bounds
+        qx0 = b[0] - pad
+        qy0 = b[1] - pad
+        qx1 = b[2] + pad
+        qy1 = b[3] + pad
+        ix0 = math.floor(qx0 * self._inv)
+        iy0 = math.floor(qy0 * self._inv)
+        ix1 = math.floor(qx1 * self._inv)
+        iy1 = math.floor(qy1 * self._inv)
+        seen: set[int] = set()
+        hits: list[object] = []
+        geoms = self._geoms
+        for idx in self._large:
+            gb, gg = geoms[idx]
+            if gb[2] >= qx0 and gb[0] <= qx1 and gb[3] >= qy0 and gb[1] <= qy1:
+                seen.add(idx)
+                hits.append(gg)
+        grid = self._grid
+        if (ix1 - ix0 + 1) * (iy1 - iy0 + 1) <= 256:
+            for ix in range(ix0, ix1 + 1):
+                for iy in range(iy0, iy1 + 1):
+                    bucket = grid.get((ix, iy))
+                    if not bucket:
+                        continue
+                    for idx in bucket:
+                        if idx in seen:
+                            continue
+                        seen.add(idx)
+                        gb, gg = geoms[idx]
+                        if gb[2] >= qx0 and gb[0] <= qx1 and gb[3] >= qy0 and gb[1] <= qy1:
+                            hits.append(gg)
+        else:
+            for idx, (gb, gg) in enumerate(geoms):
+                if idx not in seen and gb[2] >= qx0 and gb[0] <= qx1 and gb[3] >= qy0 and gb[1] <= qy1:
+                    hits.append(gg)
+        if not hits:
+            return None
+        if len(hits) == 1:
+            return hits[0]
+        return _safe_union_geoms(hits)
 
 from engine.fixes.merge import merge_regions
 from engine.fixes.pipeline import FIX_STAGES, FixProfile, finish_fix, start_fix
@@ -148,48 +307,118 @@ def cluster_coplanar_faces(
     if len(fids) == 0:
         return []
 
-    # Canonicalize unsigned normals so +n and -n point into the same hemisphere
+    # Canonicalize unsigned normals so +n and -n point into the same hemisphere (vectorized)
     cn_arr = fn[fids].copy()
-    for idx in range(len(fids)):
-        n = cn_arr[idx]
-        for k in range(3):
-            if abs(float(n[k])) > 0.1:
-                if float(n[k]) < 0:
-                    cn_arr[idx] = -n
-                break
+    abs_cn = np.abs(cn_arr)
+    flip_c = np.where(
+        abs_cn[:, 0] > 0.1,
+        cn_arr[:, 0] < 0.0,
+        np.where(abs_cn[:, 1] > 0.1, cn_arr[:, 1] < 0.0, (abs_cn[:, 2] > 0.1) & (cn_arr[:, 2] < 0.0)),
+    )
+    cn_arr[flip_c] *= -1.0
 
     # Seed plane clusters from largest triangles first so cluster normals are never skewed by tiny slivers
     tri_f = pts[fids]
     areas = 0.5 * np.linalg.norm(np.cross(tri_f[:, 1] - tri_f[:, 0], tri_f[:, 2] - tri_f[:, 0]), axis=1)
+    p0_all = tri_f.mean(axis=1)
     order = np.argsort(-areas, kind="stable")
+
     clusters: list[tuple[np.ndarray, np.ndarray, list[int]]] = []
-    buckets: dict[tuple[float, float, float], list[int]] = {}
-    for idx in order:
-        f = int(fids[idx])
-        cn = cn_arr[idx]
-        p0 = pts[f].mean(axis=0)
-        nb = (round(float(cn[0]), 1), round(float(cn[1]), 1), round(float(cn[2]), 1))
+    # Exact O(1) spatial plane-offset buckets for axis-aligned clusters + normal buckets for tilted clusters
+    axis_step = max(float(dist_tol) * 1.5, 0.5)
+    inv_step = 1.0 / axis_step
+    axis_buckets: dict[tuple[int, int], list[int]] = {}
+    tilted_buckets: dict[tuple[float, float, float], list[int]] = {}
+    # Keep parallel lists of axis-aligned cluster normals/points for rare tilted faces querying axis clusters
+    all_axis_by_nb: dict[tuple[float, float, float], list[int]] = {}
+
+    cn_list = cn_arr.tolist()
+    p0_list = p0_all.tolist()
+    fids_list = fids.tolist()
+
+    for idx in order.tolist():
+        f = int(fids_list[idx])
+        cnx, cny, cnz = cn_list[idx]
+        px, py, pz = p0_list[idx]
+        ax = -1
+        if abs(cnx) >= 0.99999:
+            ax = 0
+        elif abs(cny) >= 0.99999:
+            ax = 1
+        elif abs(cnz) >= 0.99999:
+            ax = 2
+
         matched = False
-        for dx in (-0.1, 0.0, 0.1):
-            for dy in (-0.1, 0.0, 0.1):
-                for dz in (-0.1, 0.0, 0.1):
-                    key = (round(nb[0] + dx, 1), round(nb[1] + dy, 1), round(nb[2] + dz, 1))
-                    for c_idx in buckets.get(key, ()):
-                        c_n, c_p0, c_list = clusters[c_idx]
-                        if float(np.dot(cn, c_n)) >= normal_dot_tol and abs(float(np.dot(p0 - c_p0, c_n))) <= dist_tol:
+        nb = (round(cnx, 1), round(cny, 1), round(cnz, 1))
+        if ax >= 0:
+            coord = px if ax == 0 else (py if ax == 1 else pz)
+            db = math.floor(coord * inv_step)
+            for dd in (-1, 0, 1):
+                for c_idx in axis_buckets.get((ax, db + dd), ()):
+                    c_n, c_p0, c_list = clusters[c_idx]
+                    dot_n = cnx * float(c_n[0]) + cny * float(c_n[1]) + cnz * float(c_n[2])
+                    if dot_n >= normal_dot_tol:
+                        dist = abs((px - float(c_p0[0])) * float(c_n[0]) + (py - float(c_p0[1])) * float(c_n[1]) + (pz - float(c_p0[2])) * float(c_n[2]))
+                        if dist <= dist_tol:
                             c_list.append(f)
                             matched = True
+                            break
+                if matched:
+                    break
+            if not matched and tilted_buckets:
+                for dx in (-0.1, 0.0, 0.1):
+                    for dy in (-0.1, 0.0, 0.1):
+                        for dz in (-0.1, 0.0, 0.1):
+                            key = (round(nb[0] + dx, 1), round(nb[1] + dy, 1), round(nb[2] + dz, 1))
+                            for c_idx in tilted_buckets.get(key, ()):
+                                c_n, c_p0, c_list = clusters[c_idx]
+                                dot_n = cnx * float(c_n[0]) + cny * float(c_n[1]) + cnz * float(c_n[2])
+                                if dot_n >= normal_dot_tol:
+                                    dist = abs((px - float(c_p0[0])) * float(c_n[0]) + (py - float(c_p0[1])) * float(c_n[1]) + (pz - float(c_p0[2])) * float(c_n[2]))
+                                    if dist <= dist_tol:
+                                        c_list.append(f)
+                                        matched = True
+                                        break
+                            if matched:
+                                break
+                        if matched:
+                            break
+                    if matched:
+                        break
+        else:
+            for dx in (-0.1, 0.0, 0.1):
+                for dy in (-0.1, 0.0, 0.1):
+                    for dz in (-0.1, 0.0, 0.1):
+                        key = (round(nb[0] + dx, 1), round(nb[1] + dy, 1), round(nb[2] + dz, 1))
+                        for src_dict in (tilted_buckets, all_axis_by_nb):
+                            for c_idx in src_dict.get(key, ()):
+                                c_n, c_p0, c_list = clusters[c_idx]
+                                dot_n = cnx * float(c_n[0]) + cny * float(c_n[1]) + cnz * float(c_n[2])
+                                if dot_n >= normal_dot_tol:
+                                    dist = abs((px - float(c_p0[0])) * float(c_n[0]) + (py - float(c_p0[1])) * float(c_n[1]) + (pz - float(c_p0[2])) * float(c_n[2]))
+                                    if dist <= dist_tol:
+                                        c_list.append(f)
+                                        matched = True
+                                        break
+                            if matched:
+                                break
+                        if matched:
                             break
                     if matched:
                         break
                 if matched:
                     break
-            if matched:
-                break
+
         if not matched:
             new_cid = len(clusters)
-            clusters.append((cn, p0, [f]))
-            buckets.setdefault(nb, []).append(new_cid)
+            clusters.append((cn_arr[idx], p0_all[idx], [f]))
+            if ax >= 0:
+                coord = px if ax == 0 else (py if ax == 1 else pz)
+                db = math.floor(coord * inv_step)
+                axis_buckets.setdefault((ax, db), []).append(new_cid)
+                all_axis_by_nb.setdefault(nb, []).append(new_cid)
+            else:
+                tilted_buckets.setdefault(nb, []).append(new_cid)
 
     return [(c_n, c_list) for c_n, _, c_list in clusters]
 
@@ -248,6 +477,14 @@ def fill_wall_cap_notches(mesh: MeshData) -> tuple[MeshData, int]:
             if w_id not in w_to_orig:
                 w_to_orig[w_id] = int(mesh.face_v[f, k])
 
+    open_cap_adj: dict[int, set[int]] = defaultdict(set)
+    for a, b in open_cap_edges:
+        open_cap_adj[a].add(b)
+        open_cap_adj[b].add(a)
+    existing_horiz_tris: set[tuple[int, ...]] = {
+        tuple(sorted(fw[f].tolist())) for f in np.flatnonzero(horiz)
+    }
+
     new_face_v: list[list[int]] = []
     new_face_vt: list[list[int]] = []
     new_face_vn: list[list[int]] = []
@@ -260,18 +497,16 @@ def fill_wall_cap_notches(mesh: MeshData) -> tuple[MeshData, int]:
         len_uv = float(np.linalg.norm(pw[u] - pw[v]))
         if len_uv < 5.0 or len_uv > 120.0:
             continue
-        common_ws = (uncapped_rim_adj.get(u, set()) & uncapped_rim_adj.get(v, set())) | (
-            uncapped_rim_adj.get(u, set())
-            & {w for (a, b) in open_cap_edges for w in (a, b) if (a == v or b == v) and w != v}
-        ) | (
-            uncapped_rim_adj.get(v, set())
-            & {w for (a, b) in open_cap_edges for w in (a, b) if (a == u or b == u) and w != u}
-        )
+        rim_u = uncapped_rim_adj.get(u, set())
+        rim_v = uncapped_rim_adj.get(v, set())
+        cap_u = open_cap_adj.get(u, set())
+        cap_v = open_cap_adj.get(v, set())
+        common_ws = (rim_u & rim_v) | (rim_u & cap_v) | (rim_v & cap_u)
         for w in common_ws:
             if w in (u, v):
                 continue
             tri_key = tuple(sorted((u, v, w)))
-            if tri_key in added_tris_welded or tri_key in {tuple(sorted(fw[f].tolist())) for f in np.flatnonzero(horiz)}:
+            if tri_key in added_tris_welded or tri_key in existing_horiz_tris:
                 continue
             p_u, p_v, p_w = pw[u], pw[v], pw[w]
             if abs(float(p_w[2] - p_u[2])) > 0.25 or abs(float(p_w[2] - p_v[2])) > 0.25:
@@ -468,13 +703,23 @@ def unify_single_layer_coplanar_normals(mesh: MeshData) -> MeshData:
             neg_f = [f for f in mfids if float(np.dot(fn[f], cn)) < 0]
             if not pos_f or not neg_f:
                 continue
-            pos_polys = [Polygon(np.stack([pts[f] @ u_ax, pts[f] @ v_ax], axis=-1)) for f in pos_f]
-            neg_polys = [Polygon(np.stack([pts[f] @ u_ax, pts[f] @ v_ax], axis=-1)) for f in neg_f]
-            pos_u = unary_union([p for p in pos_polys if p.is_valid and p.area > 0.1])
-            neg_u = unary_union([p for p in neg_polys if p.is_valid and p.area > 0.1])
-            if pos_u.is_empty or neg_u.is_empty:
+            pos_idx = _PolyCoverageIndex()
+            neg_idx = _PolyCoverageIndex()
+            pos_area_tot = 0.0
+            neg_area_tot = 0.0
+            for f in pos_f:
+                p = Polygon(np.stack([pts[f] @ u_ax, pts[f] @ v_ax], axis=-1))
+                if p.is_valid and p.area > 0.1:
+                    pos_idx.add(p)
+                    pos_area_tot += float(p.area)
+            for f in neg_f:
+                p = Polygon(np.stack([pts[f] @ u_ax, pts[f] @ v_ax], axis=-1))
+                if p.is_valid and p.area > 0.1:
+                    neg_idx.add(p)
+                    neg_area_tot += float(p.area)
+            if not pos_idx or not neg_idx:
                 continue
-            maj_fids, min_fids, maj_u = (pos_f, neg_f, pos_u) if pos_u.area >= neg_u.area else (neg_f, pos_f, neg_u)
+            maj_fids, min_fids, maj_idx = (pos_f, neg_f, pos_idx) if pos_area_tot >= neg_area_tot else (neg_f, pos_f, neg_idx)
             xy_l, uv_l = [], []
             for rf in maj_fids:
                 vt_ids = out.face_vt[rf]
@@ -496,7 +741,9 @@ def unify_single_layer_coplanar_normals(mesh: MeshData) -> MeshData:
                 mpoly = Polygon(mp2)
                 if not mpoly.is_valid or mpoly.area <= 0.1:
                     continue
-                if float(mpoly.intersection(maj_u).area) < 0.15 * float(mpoly.area):
+                local_maj = maj_idx.query_union(mpoly, pad=0.01)
+                ovl_m = float(mpoly.intersection(local_maj).area) if local_maj is not None else 0.0
+                if ovl_m < 0.15 * float(mpoly.area):
                     out.face_v[mf] = out.face_v[mf, [1, 0, 2]]
                     out.face_vn[mf] = out.face_vn[mf, [1, 0, 2]]
                     mp2_flipped = mp2[[1, 0, 2]]
@@ -710,10 +957,14 @@ def remove_coplanar_overlaps(
                     vis_pos = [f for f in cand if visible[f] and float(np.dot(fn[f], cn)) >= 0.0]
                     vis_neg = [f for f in cand if visible[f] and float(np.dot(fn[f], cn)) < 0.0]
                     if vis_pos and vis_neg:
+                        neg_polys = [poly_p[fb] for fb in vis_neg]
+                        neg_tree = STRtree(neg_polys)
                         for fa in vis_pos:
-                            for fb in vis_neg:
-                                if int(mesh.face_material[fa]) != int(mesh.face_material[fb]) and \
-                                        float(poly_p[fa].intersection(poly_p[fb]).area) > 0.01:
+                            pa = poly_p[fa]
+                            ma = int(mesh.face_material[fa])
+                            for ni in neg_tree.query(pa):
+                                fb = vis_neg[int(ni)]
+                                if ma != int(mesh.face_material[fb]) and float(pa.intersection(neg_polys[int(ni)]).area) > 0.01:
                                     owner_review.update((fa, fb))
                 rank_key = lambda f: (  # noqa: E731
                     1 if (outer_priority is not None and bool(outer_priority[f])) else 0,  # exterior facade always wins
@@ -733,14 +984,15 @@ def remove_coplanar_overlaps(
                     ),
                     reverse=True,
                 )
-            cov_u = Polygon()
+            cov_idx = _PolyCoverageIndex()
             for f in fids_sorted:
                 pl = poly_p[f]
                 area_f = float(pl.area)
-                ovl = float(pl.intersection(cov_u).area) if not cov_u.is_empty else 0.0
+                local_cov = cov_idx.query_union(pl, pad=0.01)
+                ovl = _safe_intersection_area(pl, local_cov)
                 if rebuild:
                     if ovl <= 0.01:
-                        cov_u = cov_u.union(pl) if not cov_u.is_empty else pl
+                        cov_idx.add(pl)
                         continue
                     drop_mask[f] = True
                     if report is not None:
@@ -748,12 +1000,15 @@ def remove_coplanar_overlaps(
                         report[key] = report.get(key, 0) + 1
                         report[key + "_sqin"] = report.get(key + "_sqin", 0.0) + ovl
                     if area_f - ovl > 0.01:
-                        clip_cut = cov_u.buffer(-0.0005)
-                        if clip_cut.is_empty:
-                            clip_cut = cov_u
-                        rem_geom = pl.difference(clip_cut).buffer(0)
+                        try:
+                            clip_cut = local_cov.buffer(-0.0005)
+                            if clip_cut.is_empty:
+                                clip_cut = local_cov
+                        except Exception:
+                            clip_cut = local_cov
+                        rem_geom = _safe_difference(pl, clip_cut)
                         if rem_geom.geom_type == "GeometryCollection":
-                            rem_geom = unary_union([g for g in rem_geom.geoms if g.geom_type in ("Polygon", "MultiPolygon")])
+                            rem_geom = _safe_union_geoms([g for g in rem_geom.geoms if g.geom_type in ("Polygon", "MultiPolygon")])
                         if not rem_geom.is_empty and float(rem_geom.area) > 0.01:
                             orig_fvt = mesh.face_vt[f] if has_uvs else np.array([-1, -1, -1], dtype=np.int64)
                             uvs_f = mesh.uvs[orig_fvt] if (has_uvs and (orig_fvt >= 0).all()) else None
@@ -769,7 +1024,7 @@ def remove_coplanar_overlaps(
                                 new_fv_list.extend(nfv)
                                 new_fvt_list.extend(nfvt)
                                 new_fmat_list.extend(nfmat)
-                    cov_u = cov_u.union(pl)
+                    cov_idx.add(pl)
                     continue
                 if drop_only:
                     # Strictly drop ONLY if >= 99.5% of the triangle is covered AND uncovered area <= 0.02 sq in
@@ -777,14 +1032,14 @@ def remove_coplanar_overlaps(
                     if ovl >= 0.995 * area_f and rem_area <= 0.02:
                         drop_mask[f] = True
                         continue
-                    cov_u = cov_u.union(pl) if not cov_u.is_empty else pl
+                    cov_idx.add(pl)
                     continue
                 if ovl > overlap_ratio * area_f or ovl > 5.0:
                     rem_area = area_f - ovl
                     if rem_area < 20.0 or ovl >= 0.88 * area_f:
                         drop_mask[f] = True
                         continue
-                    rem_geom = pl.difference(cov_u).buffer(0)
+                    rem_geom = pl.difference(local_cov).buffer(0)
                     if rem_geom.is_empty or float(rem_geom.area) < 20.0:
                         drop_mask[f] = True
                         continue
@@ -801,10 +1056,10 @@ def remove_coplanar_overlaps(
                         new_fv_list.extend(nfv)
                         new_fvt_list.extend(nfvt)
                         new_fmat_list.extend(nfmat)
-                        cov_u = cov_u.union(pl) if not cov_u.is_empty else pl
+                        cov_idx.add(pl)
                     continue
 
-                cov_u = cov_u.union(pl) if not cov_u.is_empty else pl
+                cov_idx.add(pl)
 
     if report is not None:
         report["owner_review_faces"] = sorted(int(f) for f in owner_review)
@@ -868,18 +1123,17 @@ def restore_missing_visible_wall_faces(
         if not bfids:
             continue
         u_ax, v_ax = plane_basis(cn)
-        a_polys: list[Polygon] = []
+        a_idx = _PolyCoverageIndex()
         pos_area = 0.0
         neg_area = 0.0
         for af in afids:
             p = Polygon(np.stack([pts_a[af] @ u_ax, pts_a[af] @ v_ax], axis=-1))
             if p.is_valid and p.area > 0.5:
-                a_polys.append(p)
+                a_idx.add(p)
                 if float(np.dot(fn_a[af], cn)) >= 0.0:
                     pos_area += float(p.area)
                 else:
                     neg_area += float(p.area)
-        a_u = unary_union(a_polys) if a_polys else Polygon()
         if is_horiz:
             dom_normal = cn if float(cn[2]) > 0.0 else -cn
         else:
@@ -890,7 +1144,8 @@ def restore_missing_visible_wall_faces(
             pl = Polygon(p2)
             if not pl.is_valid or float(pl.area) < min_missing_area:
                 continue
-            rem_geom = pl.difference(a_u).buffer(0) if not a_u.is_empty else pl
+            local_a = a_idx.query_union(pl, pad=0.01)
+            rem_geom = _safe_difference(pl, local_a) if local_a is not None else pl
             if rem_geom.is_empty or float(rem_geom.area) < min_missing_area or float(rem_geom.area) < 0.25 * float(pl.area):
                 continue
             orig_fvt = ref_mesh.face_vt[bf] if has_uvs else np.array([-1, -1, -1], dtype=np.int64)
@@ -914,7 +1169,7 @@ def restore_missing_visible_wall_faces(
                 new_fv_list.extend(nfv)
                 new_fvt_list.extend(nfvt)
                 new_fmat_list.extend(nfmat)
-                a_u = a_u.union(rem_geom) if not a_u.is_empty else rem_geom
+                a_idx.add(rem_geom)
                 n_restored += 1
 
     if not new_fv_list:
@@ -1010,17 +1265,25 @@ def remove_cavity_liner_backfaces(mesh: MeshData) -> tuple[MeshData, int]:
             continue
         pos_polys = {f: Polygon(np.stack([pts[f] @ u_ax, pts[f] @ v_ax], axis=-1)) for f in pos_f}
         neg_polys = {f: Polygon(np.stack([pts[f] @ u_ax, pts[f] @ v_ax], axis=-1)) for f in neg_f}
-        pos_u = unary_union([p for p in pos_polys.values() if p.is_valid and p.area > 0.1])
-        neg_u = unary_union([p for p in neg_polys.values() if p.is_valid and p.area > 0.1])
-        if pos_u.is_empty or neg_u.is_empty:
+        pos_idx = _PolyCoverageIndex()
+        for p in pos_polys.values():
+            if p.is_valid and p.area > 0.1:
+                pos_idx.add(p)
+        neg_idx = _PolyCoverageIndex()
+        for p in neg_polys.values():
+            if p.is_valid and p.area > 0.1:
+                neg_idx.add(p)
+        if not pos_idx or not neg_idx:
             continue
         for nf, npoly in neg_polys.items():
             if npoly.is_valid and npoly.area > 0.1 and float(tf_med[nf]) < 22.0:
-                if float(npoly.intersection(pos_u).area) >= 0.80 * float(npoly.area):
+                local_pos = pos_idx.query_union(npoly, pad=0.01)
+                if local_pos is not None and _safe_intersection_area(npoly, local_pos) >= 0.80 * float(npoly.area):
                     drop_liner[nf] = True
         for pf, ppoly in pos_polys.items():
             if ppoly.is_valid and ppoly.area > 0.1 and float(tf_med[pf]) < 22.0 and not drop_liner[pf]:
-                if float(ppoly.intersection(neg_u).area) >= 0.80 * float(ppoly.area):
+                local_neg = neg_idx.query_union(ppoly, pad=0.01)
+                if local_neg is not None and _safe_intersection_area(ppoly, local_neg) >= 0.80 * float(ppoly.area):
                     drop_liner[pf] = True
 
     if not drop_liner.any():
@@ -1188,33 +1451,47 @@ def repair_building_floor_mesh(
                     reverse=True,
                 )
 
-                covered_union = Polygon()
+                # Spatial index over candidate rescue polygons per material so dominant-material check is O(1)
+                cf_by_mat: dict[int, _PolyCoverageIndex] = {}
+                for cf in cfids:
+                    cm = int(ref_m.face_material[cf])
+                    idx_m = cf_by_mat.get(cm)
+                    if idx_m is None:
+                        idx_m = _PolyCoverageIndex()
+                        cf_by_mat[cm] = idx_m
+                    idx_m.add(poly_map[cf])
+                cf_mat_items = [(cm, mat_plane_area.get(cm, 0.0), idx_m) for cm, idx_m in cf_by_mat.items()]
+
+                covered_idx = _PolyCoverageIndex()
                 for kf in kfids:
                     kpoly = poly_map[kf]
-                    km = int(ref_m.face_material[kf])
-                    dom_cand_polys = [
-                        poly_map[cf]
-                        for cf in cfids
-                        if mat_plane_area.get(int(ref_m.face_material[cf]), 0.0) > 1.5 * mat_plane_area.get(km, 0.0)
-                    ]
-                    if dom_cand_polys:
-                        dom_u = unary_union(dom_cand_polys)
-                        if float(kpoly.intersection(dom_u).area) > 0.80 * float(kpoly.area):
+                    km_thresh = 1.5 * mat_plane_area.get(int(ref_m.face_material[kf]), 0.0)
+                    dom_hits = []
+                    for _cm, cm_area, idx_m in cf_mat_items:
+                        if cm_area > km_thresh:
+                            hit_u = idx_m.query_union(kpoly, pad=0.01)
+                            if hit_u is not None:
+                                dom_hits.append(hit_u)
+                    if dom_hits:
+                        dom_u = dom_hits[0] if len(dom_hits) == 1 else _safe_union_geoms(dom_hits)
+                        if _safe_intersection_area(kpoly, dom_u) > 0.80 * float(kpoly.area):
                             drop_endcap_mask[kf] = True
                             continue
-                    ovl_k = float(kpoly.intersection(covered_union).area) if not covered_union.is_empty else 0.0
+                    local_cov = covered_idx.query_union(kpoly, pad=0.01)
+                    ovl_k = _safe_intersection_area(kpoly, local_cov)
                     if ovl_k > 0.15 * float(kpoly.area):
                         drop_endcap_mask[kf] = True
                         continue
-                    covered_union = covered_union.union(kpoly) if not covered_union.is_empty else kpoly
+                    covered_idx.add(kpoly)
 
                 for cf in cfids:
                     c_poly = poly_map[cf]
-                    ovl_a = float(c_poly.intersection(covered_union).area) if not covered_union.is_empty else 0.0
+                    local_cov = covered_idx.query_union(c_poly, pad=0.01)
+                    ovl_a = _safe_intersection_area(c_poly, local_cov)
                     if ovl_a > 0.10 * float(c_poly.area):
                         continue
                     rescue_mask[cf] = True
-                    covered_union = covered_union.union(c_poly) if not covered_union.is_empty else c_poly
+                    covered_idx.add(c_poly)
 
             state.removed_hidden_full = (state.removed_hidden_full & (~rescue_mask)) | drop_endcap_mask
             state.removed_pass1 = (state.removed_pass1 & (~rescue_mask)) | drop_endcap_mask

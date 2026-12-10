@@ -58,6 +58,7 @@ class EmbreeCaster:
         extent = positions.max(axis=0) - positions.min(axis=0) if len(positions) else np.zeros(3)
         self._coincident_tol = max(1e-8, float(np.linalg.norm(extent)) * _COINCIDENT_REL_TOL)
         self._face_box = None   # built on first all_hits, never for a plain render
+        self._face_grid = None  # 3D spatial hash built lazily on first all_hits
 
     def any_hit(self, origins: np.ndarray, directions: np.ndarray) -> np.ndarray:
         origins = np.asarray(origins, dtype=np.float64)
@@ -136,32 +137,149 @@ class EmbreeCaster:
             self._face_box = (tri.min(axis=1), tri.max(axis=1))
         return self._face_box
 
+    def _ensure_face_grid(self, tol: float):
+        """Build (or reuse) a 3D spatial hash over face bboxes expanded by `tol`."""
+        if self._face_grid is not None and self._face_grid[0] >= tol:
+            return self._face_grid
+        lo, hi = self._face_bounds()
+        n = len(self.faces)
+        if n == 0:
+            self._face_grid = (tol, 1.0, {}, np.zeros(0, dtype=np.int64), lo, hi)
+            return self._face_grid
+        ext = np.max(hi - lo, axis=1)
+        pos_ext = ext[ext > 1e-9]
+        med = float(np.median(pos_ext)) if len(pos_ext) else 1.0
+        cell = max(med * 3.0, float(tol) * 16.0, 1e-3)
+        inv = 1.0 / cell
+        ix0 = np.floor((lo[:, 0] - tol) * inv).astype(np.int64)
+        ix1 = np.floor((hi[:, 0] + tol) * inv).astype(np.int64)
+        iy0 = np.floor((lo[:, 1] - tol) * inv).astype(np.int64)
+        iy1 = np.floor((hi[:, 1] + tol) * inv).astype(np.int64)
+        iz0 = np.floor((lo[:, 2] - tol) * inv).astype(np.int64)
+        iz1 = np.floor((hi[:, 2] + tol) * inv).astype(np.int64)
+        spans = (ix1 - ix0 + 1) * (iy1 - iy0 + 1) * (iz1 - iz0 + 1)
+
+        grid: dict[tuple[int, int, int], list[int]] = {}
+        large = np.flatnonzero(spans > 32).astype(np.int64)
+        single = np.flatnonzero(spans == 1)
+        if len(single) > 0:
+            sx, sy, sz = ix0[single], iy0[single], iz0[single]
+            ord_s = np.lexsort((sz, sy, sx))
+            sx_s, sy_s, sz_s, tf_s = sx[ord_s], sy[ord_s], sz[ord_s], single[ord_s]
+            chg = (sx_s[1:] != sx_s[:-1]) | (sy_s[1:] != sy_s[:-1]) | (sz_s[1:] != sz_s[:-1])
+            splits = np.flatnonzero(chg) + 1
+            starts = np.r_[0, splits]
+            ends = np.r_[splits, len(sx_s)]
+            for s_i, e_i in zip(starts.tolist(), ends.tolist()):
+                grid[(int(sx_s[s_i]), int(sy_s[s_i]), int(sz_s[s_i]))] = tf_s[s_i:e_i].tolist()
+
+        multi = np.flatnonzero((spans > 1) & (spans <= 32))
+        if len(multi) > 0:
+            for f, x0, x1, y0, y1, z0, z1 in zip(
+                multi.tolist(),
+                ix0[multi].tolist(), ix1[multi].tolist(),
+                iy0[multi].tolist(), iy1[multi].tolist(),
+                iz0[multi].tolist(), iz1[multi].tolist(),
+            ):
+                for gx in range(x0, x1 + 1):
+                    for gy in range(y0, y1 + 1):
+                        for gz in range(z0, z1 + 1):
+                            key = (gx, gy, gz)
+                            b = grid.get(key)
+                            if b is None:
+                                grid[key] = [f]
+                            else:
+                                b.append(f)
+
+        grid_arr = {k: np.asarray(v, dtype=np.int64) for k, v in grid.items()}
+        self._face_grid = (tol, cell, grid_arr, large, lo, hi)
+        return self._face_grid
+
     def _coincident_with(self, itri: np.ndarray, points: np.ndarray, tol: float
                          ) -> tuple[np.ndarray, np.ndarray]:
         """`(hit_index, tri)` pairs: for each reported hit, every OTHER triangle of the mesh that
         contains its hit point within `tol`. `hit_index` indexes into `itri`/`points`.
 
-        A bounding-box prefilter (per block of hits, so the mask stays bounded) narrows the
-        candidates before the exact point-in-triangle test."""
-        lo, hi = self._face_bounds()
-        block = max(1, _SEARCH_BLOCK // max(len(self.faces), 1))
-        out_hit: list[np.ndarray] = []
-        out_tri: list[np.ndarray] = []
-        for start in range(0, len(points), block):
-            p = points[start:start + block]
-            near = ((p[:, None, :] >= lo[None, :, :] - tol)
-                    & (p[:, None, :] <= hi[None, :, :] + tol)).all(axis=2)
-            near[np.arange(len(p)), itri[start:start + len(p)]] = False   # not itself
-            hit_index, cand_tri = np.nonzero(near)
-            if not len(hit_index):
-                continue
-            inside = self._contains(cand_tri, p[hit_index], tol)
-            out_hit.append(hit_index[inside] + start)
-            out_tri.append(cand_tri[inside])
-        if not out_hit:
+        Uses a 3D spatial hash over face bounding boxes expanded by `tol` so every hit point only
+        tests triangles in its own cell (+ large overflow triangles), preserving exact results in
+        O(H) instead of O(H * F)."""
+        if not len(points) or not len(self.faces):
             return np.zeros(0, np.int64), np.zeros(0, np.int64)
-        return (np.concatenate(out_hit).astype(np.int64),
-                np.concatenate(out_tri).astype(np.int64))
+        _, cell, grid, large, lo, hi = self._ensure_face_grid(tol)
+        inv = 1.0 / cell
+        pc = np.floor(points * inv).astype(np.int64)
+        ord_p = np.lexsort((pc[:, 2], pc[:, 1], pc[:, 0]))
+        pc_s = pc[ord_p]
+        chg = np.any(pc_s[1:] != pc_s[:-1], axis=1)
+        splits = np.flatnonzero(chg) + 1
+        starts = np.r_[0, splits]
+        ends = np.r_[splits, len(pc_s)]
+
+        cand_h_list: list[np.ndarray] = []
+        cand_t_list: list[np.ndarray] = []
+        for s_i, e_i in zip(starts.tolist(), ends.tolist()):
+            key = (int(pc_s[s_i, 0]), int(pc_s[s_i, 1]), int(pc_s[s_i, 2]))
+            tris_c = grid.get(key)
+            if tris_c is None:
+                continue
+            pts_idx = ord_p[s_i:e_i]
+            n_p = len(pts_idx)
+            n_t = len(tris_c)
+            if n_p * n_t <= _SEARCH_BLOCK:
+                p_sub = points[pts_idx]
+                lo_t = lo[tris_c] - tol
+                hi_t = hi[tris_c] + tol
+                near = ((p_sub[:, None, :] >= lo_t[None, :, :])
+                        & (p_sub[:, None, :] <= hi_t[None, :, :])).all(axis=2)
+                li, ti = np.nonzero(near)
+                if len(li):
+                    gh = pts_idx[li]
+                    gt = tris_c[ti]
+                    keep = gt != itri[gh]
+                    if keep.any():
+                        cand_h_list.append(gh[keep])
+                        cand_t_list.append(gt[keep])
+            else:
+                step = max(1, _SEARCH_BLOCK // n_t)
+                lo_t = lo[tris_c] - tol
+                hi_t = hi[tris_c] + tol
+                for off in range(0, n_p, step):
+                    p_idx = pts_idx[off:off + step]
+                    p_sub = points[p_idx]
+                    near = ((p_sub[:, None, :] >= lo_t[None, :, :])
+                            & (p_sub[:, None, :] <= hi_t[None, :, :])).all(axis=2)
+                    li, ti = np.nonzero(near)
+                    if len(li):
+                        gh = p_idx[li]
+                        gt = tris_c[ti]
+                        keep = gt != itri[gh]
+                        if keep.any():
+                            cand_h_list.append(gh[keep])
+                            cand_t_list.append(gt[keep])
+
+        if len(large) > 0:
+            lo_l = lo[large] - tol
+            hi_l = hi[large] + tol
+            step = max(1, _SEARCH_BLOCK // len(large))
+            for start in range(0, len(points), step):
+                p_sub = points[start:start + step]
+                near = ((p_sub[:, None, :] >= lo_l[None, :, :])
+                        & (p_sub[:, None, :] <= hi_l[None, :, :])).all(axis=2)
+                li, ti = np.nonzero(near)
+                if len(li):
+                    gh = li + start
+                    gt = large[ti]
+                    keep = gt != itri[gh]
+                    if keep.any():
+                        cand_h_list.append(gh[keep])
+                        cand_t_list.append(gt[keep])
+
+        if not cand_h_list:
+            return np.zeros(0, np.int64), np.zeros(0, np.int64)
+        cand_h = np.concatenate(cand_h_list).astype(np.int64)
+        cand_t = np.concatenate(cand_t_list).astype(np.int64)
+        inside = self._contains(cand_t, points[cand_h], tol)
+        return cand_h[inside], cand_t[inside]
 
     def _contains(self, tri_index: np.ndarray, points: np.ndarray, tol: float) -> np.ndarray:
         """Is each point inside its triangle -- within `tol` of the triangle's plane AND no

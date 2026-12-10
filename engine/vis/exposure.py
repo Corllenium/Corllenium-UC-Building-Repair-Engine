@@ -79,17 +79,22 @@ def compute_side_exposure(positions_c: np.ndarray, face_w: np.ndarray, ok: np.nd
     escapes_front = np.zeros(n_faces, dtype=np.int64)
     escapes_back = np.zeros(n_faces, dtype=np.int64)
     caster = caster_factory(positions_c, face_w[ok])
+    # Precompute barycentric sample points once (avoids 256x einsum churn on 400k-tri buildings)
+    bary_pts = np.einsum("sb,fbk->fsk", BARY, tri)
+    off = EPS_IN * normals[:, None, :]
+    pts_front = bary_pts + off
+    pts_back = bary_pts - off
+    n_bary = len(BARY)
     for w in fib_dirs(n_dirs):
         dot = normals @ w
-        for ids, sign, escapes in ((np.nonzero(ok & (dot > 1e-6))[0], 1.0, escapes_front),
-                                    (np.nonzero(ok & (dot < -1e-6))[0], -1.0, escapes_back)):
+        for ids, src_pts, escapes in ((np.nonzero(ok & (dot > 1e-6))[0], pts_front, escapes_front),
+                                      (np.nonzero(ok & (dot < -1e-6))[0], pts_back, escapes_back)):
             if len(ids) == 0:
                 continue
-            pts = np.einsum("sb,fbk->fsk", BARY, tri[ids]) + sign * EPS_IN * normals[ids][:, None, :]
-            origins = pts.reshape(-1, 3)
-            directions = np.tile(w, (len(origins), 1))
+            origins = src_pts[ids].reshape(-1, 3)
+            directions = np.broadcast_to(w, (len(origins), 3))
             hit = caster.any_hit(origins, directions)
-            escapes[ids] += (~hit).reshape(len(ids), len(BARY)).sum(axis=1)
+            escapes[ids] += (~hit).reshape(len(ids), n_bary).sum(axis=1)
 
     denom = n_dirs * len(BARY)
     front = np.zeros(n_faces, dtype=np.float64)
