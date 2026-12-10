@@ -7,8 +7,12 @@ import numpy as np
 
 from engine.fixes.planar_architectural_clean import (
     extend_overhang_facade_to_base,
+    measure_clean_poly_edit_mode_probes,
     purge_buried_inner_shells_and_partitions,
+    purge_raw_buried_and_cavity_faces,
     rebuild_clean_architectural_polygons,
+    rebuild_clean_planar_boolean,
+    smooth_circular_pillars,
     write_polygonal_obj,
 )
 from engine.model import MeshData
@@ -185,3 +189,110 @@ def test_extend_overhang_facade_to_base_extrudes_cantilever() -> None:
     pos = extended.positions[extended.face_v]
     near_y5 = (np.abs(pos[:, :, 1].mean(axis=1) - 5.0) < 0.05) & (pos[:, :, 2].min(axis=1) < 2.1)
     assert near_y5.any()
+
+
+def test_planar_boolean_resolves_cross_material_coplanar_without_diagonals() -> None:
+    tris: list = []
+    # Two coplanar opposing/overlapping faces on x=0 (+X exterior littletiles, -X concrete behind)
+    # 4x4m outer concrete wall + 2x2m centered littletiles inlay on the exact same plane
+    tris.append(([(0.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 4.0, 4.0)], "minecraft_concrete_white_-1"))
+    tris.append(([(0.0, 0.0, 0.0), (0.0, 4.0, 4.0), (0.0, 0.0, 4.0)], "minecraft_concrete_white_-1"))
+    # Exact back-to-back overlapping inlay on x=0 with opposite normal (-X)
+    tris.append(([(0.0, 1.0, 1.0), (0.0, 3.0, 3.0), (0.0, 3.0, 1.0)], "littletiles_ltcolored0_-1"))
+    tris.append(([(0.0, 1.0, 1.0), (0.0, 1.0, 3.0), (0.0, 3.0, 3.0)], "littletiles_ltcolored0_-1"))
+    m = _make_mesh_from_tris(tris)
+
+    poly_mesh, tri_mesh, _ = rebuild_clean_planar_boolean(m, raw_ref=m)
+    probe = measure_clean_poly_edit_mode_probes(poly_mesh)
+    assert probe["axis_aligned_diag_edges"] == 0
+    # Verify non-overlapping area sums to exact 16.0 m^2 (4x4) with 0 double coverage
+    pts = tri_mesh.positions[tri_mesh.face_v]
+    area = float(0.5 * np.linalg.norm(np.cross(pts[:, 1] - pts[:, 0], pts[:, 2] - pts[:, 0]), axis=1).sum())
+    assert np.isclose(area, 16.0, atol=1e-4)
+
+
+def test_raw_solid_hole_autofill_eliminates_punched_slivers() -> None:
+    # RAW wall is a clean 4x4 solid wall on y=0
+    raw_tris = [
+        ([(0.0, 0.0, 0.0), (4.0, 0.0, 0.0), (4.0, 0.0, 4.0)], "wall_white"),
+        ([(0.0, 0.0, 0.0), (4.0, 0.0, 4.0), (0.0, 0.0, 4.0)], "wall_white"),
+    ]
+    raw_m = _make_mesh_from_tris(raw_tris)
+
+    # Damaged mesh missing an inner 1x1 triangle hole inside [1..2] x [1..2]
+    from shapely.geometry import Polygon as SPoly
+    outer = SPoly([(0, 0), (4, 0), (4, 4), (0, 4)], holes=[[(1.2, 1.2), (1.8, 1.3), (1.4, 2.0)]])
+    import mapbox_earcut
+    coords = [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0), (1.2, 1.2), (1.8, 1.3), (1.4, 2.0)]
+    tri_idx = mapbox_earcut.triangulate_float64(np.array(coords), np.array([4, 7], dtype=np.uint32)).reshape(-1, 3)
+    dmg_tris = [([(coords[i][0], 0.0, coords[i][1]) for i in (a, b, c)], "wall_white") for a, b, c in tri_idx]
+    dmg_m = _make_mesh_from_tris(dmg_tris)
+
+    poly_mesh, tri_mesh, stats = rebuild_clean_planar_boolean(dmg_m, raw_ref=raw_m)
+    assert stats["holes_autofilled"] >= 1
+    assert len(poly_mesh.faces_v) == 1
+    assert len(poly_mesh.faces_v[0]) == 4
+    probe = measure_clean_poly_edit_mode_probes(poly_mesh)
+    assert probe["axis_aligned_diag_edges"] == 0
+
+
+def test_smooth_circular_pillars_upgrades_16gon_to_32_smooth_cylinder() -> None:
+    import math
+
+    tris: list = []
+    segs = 16
+    cx, cy, r, z0, z1 = 10.0, -10.0, 0.5, 2.0, 8.0
+    # 16-sided cylinder split into 2 Z bands (creates mid-column ring like RAW)
+    for za, zb in ((z0, 5.0), (5.0, z1)):
+        for k in range(segs):
+            a0 = 2.0 * math.pi * k / segs
+            a1 = 2.0 * math.pi * ((k + 1) % segs) / segs
+            p0 = (cx + r * math.cos(a0), cy + r * math.sin(a0), za)
+            p1 = (cx + r * math.cos(a1), cy + r * math.sin(a1), za)
+            p2 = (cx + r * math.cos(a1), cy + r * math.sin(a1), zb)
+            p3 = (cx + r * math.cos(a0), cy + r * math.sin(a0), zb)
+            tris.append(([p0, p1, p2], "minecraft_concrete_white_-1"))
+            tris.append(([p0, p2, p3], "minecraft_concrete_white_-1"))
+    m = _make_mesh_from_tris(tris)
+    poly_mesh, tri_mesh, _ = rebuild_clean_planar_boolean(m, raw_ref=m)
+    s_poly, s_tri, pstats = smooth_circular_pillars(poly_mesh, tri_mesh, segments=32)
+    assert pstats["pillars_smoothed"] == 1
+    assert len(s_poly.faces_v) == 32
+    assert all(grp == "SMOOTH_PILLARS" for grp in (s_poly.face_groups or []))
+    assert s_tri.n_faces == 64
+
+
+def test_safe_snap_close_preserves_narrow_slanted_polygon() -> None:
+    from shapely.geometry import Polygon as SPoly
+    from engine.fixes.planar_architectural_clean import _safe_snap_close
+
+    narrow = SPoly([(0.0, 0.0), (0.025, 0.0), (0.025, 1.0), (0.015, 1.01), (0.0, 1.0)])
+    res = _safe_snap_close(narrow, 0.05)
+    assert not res.is_empty
+    assert res.area >= 0.95 * narrow.area
+
+
+def test_protect_axis_quad_pairs_keeps_paired_diagonal_partner() -> None:
+    from engine.fixes.planar_architectural_clean import _protect_axis_quad_pairs
+
+    pos = np.array([
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 1.0, 1.0],
+        [0.0, 0.0, 1.0],
+    ], dtype=np.float64)
+    fv = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int64)
+    fn = np.array([[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]], dtype=np.float64)
+    fmat = np.array([0, 0], dtype=np.int64)
+
+    # Deleting only one triangle of the pair must protect it
+    drop_one = np.array([True, False], dtype=bool)
+    protected = _protect_axis_quad_pairs(pos, fv, fn, fmat, drop_one)
+    assert protected == 1
+    assert not drop_one.any()
+
+    # Deleting both triangles of the pair is allowed
+    drop_both = np.array([True, True], dtype=bool)
+    protected_both = _protect_axis_quad_pairs(pos, fv, fn, fmat, drop_both)
+    assert protected_both == 0
+    assert drop_both.all()
