@@ -9,9 +9,11 @@ from engine.fixes.planar_architectural_clean import (
     extend_overhang_facade_to_base,
     measure_clean_poly_edit_mode_probes,
     purge_buried_inner_shells_and_partitions,
+    purge_loose_micro_fragments,
     purge_raw_buried_and_cavity_faces,
     rebuild_clean_architectural_polygons,
     rebuild_clean_planar_boolean,
+    repair_north_roof_ledge_and_parapet,
     smooth_circular_pillars,
     strip_redundant_grid_cladding_panels,
     write_polygonal_obj,
@@ -398,3 +400,101 @@ def test_far_from_origin_tilted_wall_has_zero_lever_arm_drift() -> None:
     for v in np.asarray(tri_mesh.positions, dtype=np.float64):
         d_min_mm = float(np.min(np.linalg.norm(in_pts - v[None, :], axis=1)) * 1000.0)
         assert d_min_mm < 0.5
+
+
+def test_repair_north_roof_ledge_and_parapet_closes_trough_and_slopes_parapet() -> None:
+    nx, ny = 0.31622776601683794, 0.9486832980505138
+
+    def _y_on(x: float, d: float) -> float:
+        return (d - nx * x) / ny
+
+    tris: list = []
+    # Seed trough cover quad stopping 2.5cm shy of d=-13.282 and short at X=40.31
+    p0 = (6.25, _y_on(6.25, -13.257), 29.75)
+    p1 = (40.31, _y_on(40.31, -13.257), 29.75)
+    p2 = (40.31, _y_on(40.31, -12.338), 29.75)
+    p3 = (6.25, _y_on(6.25, -12.338), 29.75)
+    tris.append(([p0, p2, p1], "minecraft_concrete_white_-1"))
+    tris.append(([p0, p3, p2], "minecraft_concrete_white_-1"))
+    # Seed coarse stepped white parapet top at Z=33.0 on X=[6..12]
+    q0 = (6.0, _y_on(6.0, -13.282), 31.5)
+    q1 = (12.0, _y_on(12.0, -13.282), 31.5)
+    q2 = (12.0, _y_on(12.0, -13.282), 33.0)
+    q3 = (6.0, _y_on(6.0, -13.282), 33.0)
+    tris.append(([q0, q1, q2], "minecraft_concrete_white_-1"))
+    tris.append(([q0, q2, q3], "minecraft_concrete_white_-1"))
+
+    m = _make_mesh_from_tris(tris)
+    out, stats = repair_north_roof_ledge_and_parapet(m)
+    assert stats["trough_removed"] == 2
+    assert stats["trough_added"] >= 12
+    assert stats["parapet_clipped"] >= 1
+    assert stats["parapet_added"] >= 16
+
+    pos = np.asarray(out.positions, dtype=np.float64)
+    fv = np.asarray(out.face_v, dtype=np.int64)
+    pts = pos[fv]
+    # Zero gap at d=-13.282 and trough reaches X=40.75 side shape
+    trough_bot = pts[np.abs(pts[:, :, 2].mean(axis=1) - 29.75) < 0.01]
+    assert trough_bot[:, :, 0].max() >= 40.749
+    d_bot = trough_bot[:, :, 0] * nx + trough_bot[:, :, 1] * ny
+    assert abs(float(d_bot.min()) - (-13.282)) < 0.002
+    assert abs(float(d_bot.max()) - (-12.333)) < 0.002
+    # Ridge peak X=22.0 reaches Z=34.000 smoothly
+    assert abs(float(pts[:, :, 2].max()) - 34.000) < 0.002
+
+
+def test_purge_loose_micro_fragments_drops_only_tiny_scraps() -> None:
+    tris: list = []
+    # Main solid 4x4x4 box (should be 100% preserved)
+    _add_box(tris, 0.0, 0.0, 0.0, 4.0, 4.0, 4.0, "minecraft_concrete_white_-1")
+    # Floating tiny 2cm x 2cm micro-scrap quad (area ~0.0004 m^2, 2 tris)
+    s0, s1, s2, s3 = (10.0, 10.0, 10.0), (10.02, 10.0, 10.0), (10.02, 10.02, 10.0), (10.0, 10.02, 10.0)
+    tris.append(([s0, s1, s2], "littletiles_ltcolored0_-1"))
+    tris.append(([s0, s2, s3], "littletiles_ltcolored0_-1"))
+
+    m = _make_mesh_from_tris(tris)
+    poly_m, tri_m, _ = rebuild_clean_planar_boolean(m, raw_ref=m)
+    out_p, out_t, stats = purge_loose_micro_fragments(poly_m, tri_m, max_area_m2=0.005)
+    assert stats["loose_tris_purged"] >= 2
+    assert stats["loose_polys_purged"] >= 1
+    assert out_t.n_faces == 12
+    assert len(out_p.faces_v) == 6
+
+
+def test_purge_loose_micro_fragments_welds_attached_trim_and_protects_exterior() -> None:
+    tris: list = []
+    # Main solid 4x4x4 box
+    _add_box(tris, 0.0, 0.0, 0.0, 4.0, 4.0, 4.0, "minecraft_concrete_white_-1")
+    # Small 3cm x 3cm trim cap sharing an edge with the box corner (4, 0, 0)-(4, 0.03, 0) within 0.4mm
+    # (area = 0.0009 m^2 <= 0.005); 1mm weld attaches it cleanly so it must NEVER be deleted.
+    t0 = (4.0004, 0.0, 0.0)
+    t1 = (4.0304, 0.0, 0.0)
+    t2 = (4.0304, 0.03, 0.0)
+    t3 = (4.0004, 0.03, 0.0)
+    tris.append(([t0, t1, t2], "littletiles_ltcolored0_-1"))
+    tris.append(([t0, t2, t3], "littletiles_ltcolored0_-1"))
+    # Detached exterior visible micro-scrap outside the box (protected when protect_exterior=True)
+    e0, e1, e2, e3 = (10.0, 10.0, 10.0), (10.02, 10.0, 10.0), (10.02, 10.02, 10.0), (10.0, 10.02, 10.0)
+    tris.append(([e0, e1, e2], "littletiles_ltcolored0_-1"))
+    tris.append(([e0, e2, e3], "littletiles_ltcolored0_-1"))
+    # Buried micro-scrap inside the closed 4x4x4 box (NOT exterior-visible -> must be purged)
+    i0, i1, i2, i3 = (2.0, 2.0, 2.0), (2.02, 2.0, 2.0), (2.02, 2.02, 2.0), (2.0, 2.02, 2.0)
+    tris.append(([i0, i1, i2], "littletiles_ltcolored0_-1"))
+    tris.append(([i0, i2, i3], "littletiles_ltcolored0_-1"))
+
+    m = _make_mesh_from_tris(tris)
+    poly_m, tri_m, _ = rebuild_clean_planar_boolean(m, raw_ref=m)
+    out_p, out_t, stats = purge_loose_micro_fragments(
+        poly_m,
+        tri_m,
+        max_area_m2=0.005,
+        weld_tol_m=0.001,
+        protect_exterior=True,
+    )
+    assert stats["welded_verts_collapsed"] >= 1
+    assert stats["exterior_protected"] >= 2
+    assert stats["loose_tris_purged"] >= 2
+    # Main box (12 tris) + attached trim cap (2 tris) + exterior protected scrap (2 tris) = 16 tris remain; buried scrap (2 tris) removed
+    assert out_t.n_faces == 16
+    assert len(out_p.faces_v) >= 7
