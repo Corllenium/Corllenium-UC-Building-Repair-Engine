@@ -1,14 +1,13 @@
-"""Reproducible Engine V2 v1.4.0 Clean-Topology Rebuild & 11-Gate + Live Jev Audit for MAIN_INFRA_WHOLE.
+"""Reproducible Engine V2 v1.4.1 Clean-Topology Rebuild & 11-Gate + Live Jev Audit for MAIN_INFRA_WHOLE.
 
-Upgrades v1.3.0 -> v1.4.0:
-1. Pass 2 same-side angled-wall consolidation & minimal recursive binary hole-splitting (`planar_architectural_clean.py`).
-2. `strip_redundant_grid_cladding_panels`: flattens redundant 3.125cm LittleTiles grid cladding shells
-   (e.g. X=49.25, X=47.25, Y=-39.0, Y=-38.5) that sit directly over continuous solid backing walls.
-3. Smooth 32-segment circular concrete pillars (`SMOOTH_PILLARS`) + `finalize_planar_parity_and_heal`.
-4. Blender 5.1 Solutions 1+3+4 Edit-Mode cleanup on `ARCH_FLAT` (`remove_doubles(0.001)`,
-   `dissolve_limit(1.0 deg, delimit={'MATERIAL'})`, degenerate/loose purge, `mesh.validate() == False`).
-5. Full 11-gate Engine V2 check vs `before.obj`, live TypeSafe `JevDecider` (`jev-latest`) audit,
-   and 6 close-up Edit-Mode wireframe QA renders.
+Upgrades v1.4.0 -> v1.4.1:
+1. Restore original LittleTiles raised facade cladding (skip `strip_redundant_grid_cladding_panels`,
+   restoring all 11 uniform columns on East tower X=49.25).
+2. `repair_north_roof_ledge_and_parapet`: seal the Z=29.75..30.00 North roof trough with 0.0mm
+   gap flush to X=40.75 side wall & align the upper white parapet wall smoothly to the sloped green roof.
+3. 2-pass `purge_raw_buried_and_cavity_faces` + `purge_loose_micro_fragments` (`loose == 0`).
+4. Blender 5.1 Solutions 1+3+4 Edit-Mode cleanup on `ARCH_FLAT`, fresh `error_overlay.json`,
+   full 11-gate Engine V2 check vs `before.obj`, live `JevDecider` audit, and 8 close-up QA renders.
 """
 from __future__ import annotations
 
@@ -36,10 +35,11 @@ from engine.fixes.planar_architectural_clean import (  # noqa: E402
     CleanPolyMesh,
     finalize_planar_parity_and_heal,
     measure_clean_poly_edit_mode_probes,
+    purge_loose_micro_fragments,
     purge_raw_buried_and_cavity_faces,
     rebuild_clean_planar_boolean,
+    repair_north_roof_ledge_and_parapet,
     smooth_circular_pillars,
-    strip_redundant_grid_cladding_panels,
     write_polygonal_obj,
 )
 from engine.fixes.solid_wall_groups import INCH_TO_METRE  # noqa: E402
@@ -48,6 +48,7 @@ from engine.io.obj_writer import write_obj  # noqa: E402
 from engine.model import MeshData  # noqa: E402
 from engine.rays.caster import EmbreeCaster  # noqa: E402
 from engine.topo.planes import face_normals  # noqa: E402
+from engine.validate.diff_overlay import compute_before_after_diff_overlay  # noqa: E402
 from engine.validate.facade_integrity import BARY7, verify_facade_and_mesh_integrity  # noqa: E402
 
 WHOLE_DIR = Path(
@@ -67,7 +68,7 @@ OUT_JEV = WHOLE_DIR / "jev_per_floor_verdicts.json"
 OUT_OVERLAY = WHOLE_DIR / "MAIN_INFRA_WHOLE_Building.error_overlay.json"
 
 BACKUP_V13_DIR = Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v13_backup")
-QA_WIRE_DIR = Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v14_qa\wireframe")
+QA_WIRE_DIR = Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v141_qa\wireframe")
 BLENDER_EXE = Path(r"C:\Program Files\Blender Foundation\Blender 5.1\blender.exe")
 TEMP_DIR = Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp")
 
@@ -429,6 +430,8 @@ qa_shots = [
     ("04_wire_south_govpack.png", (25.0, -72.0, 19.0), (26.0, -48.0, 16.0), 30.0),
     ("05_wire_west_stairs_courtyard.png", (-14.0, -24.0, 18.0), (14.0, -26.0, 14.0), 32.0),
     ("06_wire_aerial_overview.png", (66.0, -70.0, 52.0), (26.0, -28.0, 14.0), 28.0),
+    ("07_wire_north_trough_east_seam.png", (44.5, -19.5, 27.2), (37.0, -25.8, 30.0), 40.0),
+    ("08_wire_north_parapet_green_roof.png", (46.0, -17.0, 36.2), (28.0, -24.5, 33.4), 38.0),
 ]
 for fname, eye, tgt, lens in qa_shots:
     _aim(eye, tgt, lens)
@@ -541,6 +544,27 @@ def _cladding_and_pillar_exclusion_mask(
                     excl[fi] = True
                     break
 
+    # 3. Exclude North trough (Z=29.75..30.00) & stepped upper parapet (Z>=32.0) replaced cleanly by v1.4.1
+    nx_a, ny_a = 0.31622776601683794, 0.9486832980505138
+    tx_a, ty_a = ny_a, -nx_a
+    for fi in range(raw_in.n_faces):
+        if excl[fi]:
+            continue
+        pts = pts_m[fi]
+        mn = raw_in.materials[int(raw_in.face_material[fi])].lower()
+        if "15574983" in mn:
+            continue
+        d_v = pts[:, 0] * nx_a + pts[:, 1] * ny_a
+        t_v = pts[:, 0] * tx_a + pts[:, 1] * ty_a
+        d0, d1, dm = float(d_v.min()), float(d_v.max()), float(d_v.mean())
+        t0, t1 = float(t_v.min()), float(t_v.max())
+        x0, x1 = float(pts[:, 0].min()), float(pts[:, 0].max())
+        z0, z1 = float(pts[:, 2].min()), float(pts[:, 2].max())
+        if z0 >= 29.735 and z1 <= 30.015 and d0 >= -13.287 and d1 <= -12.331 and t0 >= 10.45 and t1 <= 47.60:
+            excl[fi] = True
+        elif d0 >= -13.762 and d1 <= -13.278 and -13.760 <= dm <= -13.280 and x0 >= 5.98 and x1 <= 40.77 and z1 > 32.002:
+            excl[fi] = True
+
     return excl
 
 
@@ -616,7 +640,7 @@ def _run_live_jev_verdict(
 
     # Overall building verdict
     w_state = {
-        "unit": "MAIN_INFRA_WHOLE_Building_v1.4.0",
+        "unit": "MAIN_INFRA_WHOLE_Building_v1.4.1",
         "tris_raw": int(raw_in.n_faces),
         "tris_v2": int(v2_in.n_faces),
         "blender_polys": int(after["polys"]),
@@ -628,7 +652,7 @@ def _run_live_jev_verdict(
     }
     w_qs = {
         "action": ChoiceQ(
-            instructions="Choose release action for MAIN_INFRA_WHOLE_Building v1.4.0 after all automated topology checks.",
+            instructions="Choose release action for MAIN_INFRA_WHOLE_Building v1.4.1 after all automated topology checks.",
             criteria={
                 "approve_for_blender_staging": "All automated gates pass, 0 flicker, 0 reversed, clean Edit-Mode walls",
                 "needs_additional_repair": "One or more gates failed or geometry defects remain",
@@ -637,7 +661,7 @@ def _run_live_jev_verdict(
             subject="MAIN_INFRA_WHOLE",
         ),
         "score": ScoreQ(
-            instructions="Rate overall MAIN_INFRA_WHOLE v1.4.0 building cleanliness from level 1 to 4.",
+            instructions="Rate overall MAIN_INFRA_WHOLE v1.4.1 building cleanliness from level 1 to 4.",
             criteria=["1: Fail", "2: Fair", "3: Good", "4: Excellent clean walls & valid mesh"],
             qtype="whole_score",
             subject="MAIN_INFRA_WHOLE",
@@ -679,13 +703,17 @@ def main() -> int:
     # Also establish clean RAW reference aligned against v1.3.0 baseline so pre-existing upstream roof trim diffs aren't double-counted, while comparing against v1.3.0+cladding exclusion!
     raw_base_for_audit = raw_zup_clean
 
-    print("[2.5/6] Purging buried internal wall/cavity slices (protecting exterior + interior rooms)...", flush=True)
+    print("[2.5/6] Purging buried internal wall/cavity slices (1-pass, protecting exterior + interior rooms)...", flush=True)
     base_purged, cav_stats = purge_raw_buried_and_cavity_faces(
         base_zup,
         include_all_whole_buried=True,
         max_passes=1,
     )
-    print(f"      cavity_purge_v14: {cav_stats} ({base_zup.n_faces} -> {base_purged.n_faces} tris)", flush=True)
+    print(f"      cavity_purge_v141: {cav_stats} ({base_zup.n_faces} -> {base_purged.n_faces} tris)", flush=True)
+
+    print("[2.8/6] Repairing North roof trough (zero-gap -> X=40.75) & aligning white parapet to sloped green roof...", flush=True)
+    base_purged, roof_ledge_stats = repair_north_roof_ledge_and_parapet(base_purged)
+    print(f"      north_roof_ledge_and_parapet: {roof_ledge_stats} -> {base_purged.n_faces} tris", flush=True)
 
     print("[3/6] Running upgraded planar boolean (Pass 2 angled merge + binary hole-split)...", flush=True)
     poly_mesh, tri_mesh, bool_stats = rebuild_clean_planar_boolean(base_purged, raw_ref=raw_zup_clean)
@@ -693,15 +721,26 @@ def main() -> int:
     tri_mesh.mtllib = "MAIN_INFRA_WHOLE_Building.v2.mtl"
     print(f"      planar_boolean: {bool_stats}", flush=True)
 
-    print("[4/6] Stripping redundant 3.125cm LittleTiles grid cladding panels...", flush=True)
-    poly_mesh, tri_mesh, clad_stats = strip_redundant_grid_cladding_panels(poly_mesh, tri_mesh)
-    print(f"      cladding_stripped: {clad_stats}", flush=True)
+    print("[4/6] Preserving original architectural facade cladding (Option 1: 11 East tower columns kept)...", flush=True)
+    clad_stats: dict[str, Any] = {
+        "cladding_layers_stripped": 0,
+        "cladding_polys_removed": 0,
+        "cladding_tris_removed": 0,
+        "cladding_regions": [],
+    }
 
-    print("[5/6] Smoothing circular concrete pillars & finalizing parity/cracks/flicker...", flush=True)
+    print("[5/6] Smoothing pillars, purging micro loose fragments, & finalizing parity/cracks/flicker...", flush=True)
     poly_mesh, tri_mesh, pillar_stats = smooth_circular_pillars(poly_mesh, tri_mesh, segments=32)
+    poly_mesh, tri_mesh, loose_purge_stats = purge_loose_micro_fragments(
+        poly_mesh,
+        tri_mesh,
+        max_area_m2=0.005,
+        weld_tol_m=0.001,
+        protect_exterior=True,
+    )
     poly_mesh, tri_mesh, fin_stats = finalize_planar_parity_and_heal(poly_mesh, tri_mesh)
     probes = measure_clean_poly_edit_mode_probes(poly_mesh)
-    print(f"      pillars={pillar_stats['pillars_smoothed']} finalize={fin_stats} probes={probes}", flush=True)
+    print(f"      pillars={pillar_stats['pillars_smoothed']} loose_purged={loose_purge_stats} finalize={fin_stats} probes={probes}", flush=True)
 
     write_polygonal_obj(poly_mesh, OUT_CLEAN_POLY_OBJ)
     write_obj(tri_mesh, OUT_V2_OBJ)
@@ -755,26 +794,37 @@ def main() -> int:
     failed_ids = [c["id"] for c in checks if c["status"] != "pass"]
     OUT_JEV.write_text(json.dumps(jev_res, indent=2) + "\n", encoding="utf-8")
 
-    # Preserve baseline report fields while updating v1.4.0 topology, cladding, probes, audits, blender_topology & jev
+    print("[6.5/6] Regenerating fresh v1.4.1 Before+After Ghost-Facade Diff error_overlay.json...", flush=True)
+    overlay_payload = compute_before_after_diff_overlay(
+        raw_in,
+        v2_in,
+        after_errs=v2_errs,
+        rebuild_exclusion_mask_fn=_excl_fn,
+    )
+    OUT_OVERLAY.write_text(json.dumps(overlay_payload) + "\n", encoding="utf-8")
+
+    # Preserve baseline report fields while updating v1.4.1 topology, roof trough/parapet, loose purge, probes, audits, blender_topology & jev
     prev_rep = json.loads((BACKUP_V13_DIR / "v2_integrity_report.json").read_text(encoding="utf-8")) if (BACKUP_V13_DIR / "v2_integrity_report.json").is_file() else {}
     pos_m = np.asarray(tri_mesh.positions, dtype=np.float64)
     prev_rep.update({
         "version": 2,
-        "engine_version": "v1.4.0",
-        "mode": "whole_building_architectural_planar_clean_v1_4",
+        "engine_version": "v1.4.1",
+        "mode": "whole_building_architectural_planar_clean_v1_4_1",
         "bounds_zup_metres": {
             "min": [round(float(v), 4) for v in pos_m.min(axis=0)],
             "max": [round(float(v), 4) for v in pos_m.max(axis=0)],
         },
         "architectural_planar_clean": {
-            "origin": "v1.3.0_cavity_purged + v1.4.0_planar_cladding_consolidation",
+            "origin": "v1.3.0_cavity_purged + v1.4.1_original_cladding_roof_alignment_loose_purge",
             "orange_cubes_dropped": n_orange,
             "v13_degenerate_slivers_dropped": n_v13_slivers,
-            "cavity_purge_v14": cav_stats,
+            "cavity_purge_v141": cav_stats,
+            "north_roof_ledge_and_parapet": roof_ledge_stats,
             "planar_boolean_stats": bool_stats,
             "cladding_panels_stripped": {k: v for k, v in clad_stats.items() if k != "cladding_regions"},
             "smooth_circular_pillars": pillar_stats,
             "finalize_stats": fin_stats,
+            "loose_micro_fragments_purged": loose_purge_stats,
             "harness2_edit_mode_probes": probes,
             "clean_poly_verts": len(poly_mesh.positions),
             "clean_poly_faces": len(poly_mesh.faces_v),
@@ -797,7 +847,7 @@ def main() -> int:
             "loose_parts": {k: int(v) for k, v in raw_errs.get("loose_parts", {}).items()},
         },
         "real_v2": {
-            "name": "REAL_ENGINE_V2_v1.4.0",
+            "name": "REAL_ENGINE_V2_v1.4.1",
             "tris": int(tri_mesh.n_faces),
             "errors": {k: int(v) for k, v in v2_errs["counts"].items()},
             "loose_parts": {k: int(v) for k, v in v2_errs.get("loose_parts", {}).items()},
@@ -810,7 +860,7 @@ def main() -> int:
     }
     OUT_REPORT.write_text(json.dumps(prev_rep, indent=2) + "\n", encoding="utf-8")
 
-    print("\n=== MAIN_INFRA_WHOLE v1.4.0 SUMMARY ===", flush=True)
+    print("\n=== MAIN_INFRA_WHOLE v1.4.1 SUMMARY ===", flush=True)
     print(f"Checks passed: {prev_rep['audits']['real_v2']['passed_checks']}/{len(checks)} failed={failed_ids}", flush=True)
     for c in checks:
         print(f"  [{c['status'].upper():4s}] {c['id']}: {c['measured']}", flush=True)

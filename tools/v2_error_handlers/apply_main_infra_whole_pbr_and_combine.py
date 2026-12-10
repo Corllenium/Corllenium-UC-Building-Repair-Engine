@@ -42,15 +42,15 @@ WHOLE_DIR = pathlib.Path(
 IN_WHOLE_BLEND = WHOLE_DIR / "MAIN_INFRA_WHOLE_Building.blend"
 OUT_WHOLE_GLB = WHOLE_DIR / "MAIN_INFRA_WHOLE_Building.glb"
 OUT_STANDALONE_PBR_BLEND = pathlib.Path(
-    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Whole-CleanPBR-v1.4.0-20261210.blend"
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Whole-CleanPBR-v1.4.1-20261210.blend"
 )
 IN_ALL8_V19_BLEND = pathlib.Path(
     r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v1.9.0-20261209.blend"
 )
 OUT_ALL8_V20_BLEND = pathlib.Path(
-    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.0-20261210.blend"
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.1-20261210.blend"
 )
-QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v14_qa\pbr")
+QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v141_qa\pbr")
 DUP_SUFFIX_RE = re.compile(r"\.\d{3}$")
 
 # Exact 25-material original-texture-faithful PBR map (based on measured sRGB & architectural role)
@@ -285,7 +285,7 @@ def upgrade_standalone_pbr() -> dict[str, object]:
         export_normals=True,
     )
 
-    # Render 2 standalone PBR QA views (before moving to campus)
+    # Render standalone PBR QA views (before moving to campus)
     QA_PBR_DIR.mkdir(parents=True, exist_ok=True)
     cam = _setup_eevee_daylight(bpy.context.scene)
     _aim(cam, (64.0, -34.0, 18.0), (46.0, -36.0, 16.0), 32.0)
@@ -294,6 +294,18 @@ def upgrade_standalone_pbr() -> dict[str, object]:
 
     _aim(cam, (30.0, 0.0, 18.0), (24.0, -21.0, 14.0), 30.0)
     bpy.context.scene.render.filepath = str(QA_PBR_DIR / "02_standalone_pbr_north_diag.png")
+    bpy.ops.render.render(write_still=True)
+
+    _aim(cam, (64.0, -45.5, 19.5), (49.0, -44.0, 18.0), 38.0)
+    bpy.context.scene.render.filepath = str(QA_PBR_DIR / "02b_standalone_pbr_east_tower_x49.png")
+    bpy.ops.render.render(write_still=True)
+
+    _aim(cam, (44.5, -19.5, 27.2), (37.0, -25.8, 30.0), 40.0)
+    bpy.context.scene.render.filepath = str(QA_PBR_DIR / "02c_standalone_pbr_north_trough_east_seam.png")
+    bpy.ops.render.render(write_still=True)
+
+    _aim(cam, (46.0, -17.0, 36.2), (28.0, -24.5, 33.4), 38.0)
+    bpy.context.scene.render.filepath = str(QA_PBR_DIR / "02d_standalone_pbr_north_parapet_green_roof.png")
     bpy.ops.render.render(write_still=True)
 
     return {
