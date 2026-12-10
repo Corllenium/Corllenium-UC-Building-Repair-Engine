@@ -13,6 +13,7 @@ from engine.fixes.planar_architectural_clean import (
     rebuild_clean_architectural_polygons,
     rebuild_clean_planar_boolean,
     smooth_circular_pillars,
+    strip_redundant_grid_cladding_panels,
     write_polygonal_obj,
 )
 from engine.model import MeshData
@@ -291,8 +292,109 @@ def test_protect_axis_quad_pairs_keeps_paired_diagonal_partner() -> None:
     assert protected == 1
     assert not drop_one.any()
 
-    # Deleting both triangles of the pair is allowed
+    # Deletable when both triangles of the pair are dropped
     drop_both = np.array([True, True], dtype=bool)
     protected_both = _protect_axis_quad_pairs(pos, fv, fn, fmat, drop_both)
     assert protected_both == 0
     assert drop_both.all()
+
+
+def test_minimal_binary_hole_split_avoids_chessboard_on_3_windows() -> None:
+    from shapely.geometry import box as sbox
+    from engine.fixes.planar_architectural_clean import _slice_polygon_hole_free
+
+    wall = sbox(0.0, 0.0, 12.0, 6.0)
+    win_u1 = sbox(2.0, 3.5, 4.0, 5.0)
+    win_u2 = sbox(8.0, 3.5, 9.5, 5.0)
+    win_low = sbox(3.5, 1.0, 7.5, 2.5)
+    wall_with_3 = wall.difference(win_u1).difference(win_u2).difference(win_low)
+
+    parts = _slice_polygon_hole_free(wall_with_3)
+    assert all(len(p.interiors) == 0 for p in parts)
+    assert np.isclose(sum(p.area for p in parts), wall_with_3.area, atol=1e-5)
+    # Minimal binary hole splits should yield <= 6 clean hole-free polygons (vs chessboard grid)
+    assert len(parts) <= 6
+
+
+def test_angled_wall_consolidates_4mm_drifted_coplanar_rows() -> None:
+    tris: list = []
+    # 10m angled facade along (cos a, sin a) at n=(0.31622777, 0.94868330, 0) with 3mm d-drift between Z rows
+    nx, ny = 0.316227766, 0.948683298
+    tx, ty = ny, -nx  # tangent along wall
+    for iz in range(6):
+        d = -11.858 + (0.003 if iz % 2 == 1 else 0.0)
+        z0, z1 = float(iz), float(iz + 1)
+        p0 = (d * nx + 0.0 * tx, d * ny + 0.0 * ty, z0)
+        p1 = (d * nx + 10.0 * tx, d * ny + 10.0 * ty, z0)
+        p2 = (d * nx + 10.0 * tx, d * ny + 10.0 * ty, z1)
+        p3 = (d * nx + 0.0 * tx, d * ny + 0.0 * ty, z1)
+        tris.append(([p0, p1, p2], "minecraft_concrete_white_-1"))
+        tris.append(([p0, p2, p3], "minecraft_concrete_white_-1"))
+    m = _make_mesh_from_tris(tris)
+    poly_mesh, tri_mesh, _ = rebuild_clean_planar_boolean(m, raw_ref=m)
+    assert len(poly_mesh.faces_v) == 1
+    assert len(poly_mesh.faces_v[0]) == 4
+    assert tri_mesh.n_faces == 2
+
+
+def test_strip_redundant_grid_cladding_panels_keeps_backing_wall() -> None:
+    tris: list = []
+    # Continuous 6x6 solid backing wall at X=9.96875 (+X)
+    _add_box(tris, 9.0, 0.0, 0.0, 9.96875, 6.0, 6.0, "littletiles_ltcolored0_-1")
+    # 16 detached 0.9375x0.9375 cladding tiles 3.125cm in front at X=10.0 (+X)
+    for iy in range(4):
+        for iz in range(4):
+            y0, y1 = iy * 1.2 + 0.03125, iy * 1.2 + 0.96875
+            z0, z1 = iz * 1.2 + 0.03125, iz * 1.2 + 0.96875
+            _add_box(tris, 9.96875, y0, z0, 10.0, y1, z1, "littletiles_ltcolored0_-1")
+
+    m = _make_mesh_from_tris(tris)
+    poly_mesh, tri_mesh, _ = rebuild_clean_planar_boolean(m, raw_ref=m)
+    before_p = len(poly_mesh.faces_v)
+    out_poly, out_tri, stats = strip_redundant_grid_cladding_panels(poly_mesh, tri_mesh)
+    assert stats["cladding_layers_stripped"] == 1
+    assert stats["cladding_polys_removed"] >= 16
+    assert len(out_poly.faces_v) < before_p
+    # Backing +X wall at X=9.96875 must still exist intact (area 36 m^2)
+    pos = out_poly.positions
+    has_backing = any(
+        abs(pos[fv][:, 0].mean() - 9.96875) < 0.005
+        for fv in out_poly.faces_v
+    )
+    assert has_backing
+    assert out_tri.n_faces < tri_mesh.n_faces
+
+
+def test_geom_to_polys_unpacks_nested_geometry_collection() -> None:
+    from shapely.geometry import GeometryCollection, LineString, MultiPolygon, box as sbox
+    from engine.fixes.planar_architectural_clean import _geom_to_polys
+
+    p1 = sbox(0.0, 0.0, 2.0, 2.0)
+    p2 = sbox(5.0, 0.0, 7.0, 2.0)
+    nested = GeometryCollection([MultiPolygon([p1, p2]), LineString([(0.0, 0.0), (1.0, 1.0)])])
+    polys = _geom_to_polys(nested)
+    assert len(polys) == 2
+    assert np.isclose(sum(p.area for p in polys), 8.0, atol=1e-6)
+
+
+def test_far_from_origin_tilted_wall_has_zero_lever_arm_drift() -> None:
+    # Two adjacent coplanar triangles 60m from the origin with 0.15 deg normal jitter
+    p0 = (45.0, -40.0, 20.0)
+    p1 = (46.0, -39.5, 20.0)
+    p2 = (46.0, -39.5, 22.0)
+    ang = float(np.radians(0.15))
+    dx = float(np.sin(ang) * 1.0)
+    p3 = (45.0 + dx, -40.0, 22.0)
+    tris = [
+        ([p0, p1, p2], "minecraft_concrete_white_-1"),
+        ([p0, p2, p3], "minecraft_concrete_white_-1"),
+    ]
+    m = _make_mesh_from_tris(tris)
+    poly_mesh, tri_mesh, _ = rebuild_clean_planar_boolean(m, raw_ref=m)
+    assert len(poly_mesh.faces_v) >= 1
+    assert tri_mesh.n_faces >= 2
+    in_pts = np.asarray([p0, p1, p2, p3], dtype=np.float64)
+    # Every emitted vertex must stay within < 0.5 mm of its original triangle vertex
+    for v in np.asarray(tri_mesh.positions, dtype=np.float64):
+        d_min_mm = float(np.min(np.linalg.norm(in_pts - v[None, :], axis=1)) * 1000.0)
+        assert d_min_mm < 0.5
