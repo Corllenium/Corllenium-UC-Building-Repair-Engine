@@ -81,6 +81,22 @@ Before marking ANY floor ready for Jev or production:
 
 ---
 
+## 4B. Whole-Building Clean Planar Rebuild (`v1.3.0`, Blender Staging & Mesh Baker Handoff)
+
+Full reference record: `docs/reports/MAIN-INFRA-WHOLE-V1.3.0-ENGINE-V2-RECORD.md`.
+
+1. **Core Kernels (`engine/fixes/planar_architectural_clean.py`):**
+   - `purge_raw_buried_and_cavity_faces`: `whole_vis`-first ordering + `_ChunkedEmbreeCaster` (`131072` chunk size), 128-dir `EXP_OUTSIDE` lock, and `_protect_axis_quad_pairs` (prevents deleting half of axis-aligned 2-triangle quads sharing non-axis diagonal edges; guarantees `east_tower_x49_diag_edges == 0`).
+   - `rebuild_clean_planar_boolean`: `_safe_snap_close(..., mitre_limit=5.0)` (retains `closed_area >= 0.95 * comp.area`, preventing thin iron railing/lattice drops on `x=6.25` and 45° bevel gaps on `x=7.625`) without re-simplifying pieces independently after `_slice_polygon_hole_free`.
+   - `smooth_circular_pillars(..., segments=32)`: upgrades ragged 16-gon concrete pillars under `g SMOOTH_PILLARS` (`use_smooth=True` strictly on pillars, `False` on `ARCH_FLAT`).
+   - `finalize_planar_parity_and_heal`: `-0.0002 m` ring inset in `_heal_walkable_floor_cracks_dual` + 4-iteration `remove_coplanar_overlaps(overlap_ratio=0.05, dist_tol=0.12, rebuild=True, allow_same_plane_back_to_back=False)` & `flicker_pairs` victim resolver (`0` diff / `0` same, `0` reversed, `0` slivers, `0` floor cracks).
+2. **Tooling, Addons & Harness² Gates:**
+   - Verified with **`google-research/harness2`** (`measure_clean_poly_edit_mode_probes`), **`EL4CTEO/rust-blender-mcp` (`v0.5.5`, `bmcp_bridge.dll`)**, **`blender_fix_monitor_addon.py` (`:9877`)**, **`icm-architect`** workspace contracts, and 6-view Blender 5.1 wireframe overlay QA (`0.008 m` `WIREFRAME` modifier) inspected via `read_file`.
+3. **Post-Blender → Unity 6 URP Gate (**Mesh Baker 3.40.2 Paid Only**):**
+   - Export native `.blend` + `.glb` (`pack_all()`, `"sharp_edge"` attribute stripped, `mesh.validate() -> invalid=False`), normalize integer UVs, prune unused material slots, and bake Opaque submeshes with **`Consider Mesh UVs = ON` + `Generate Lightmap UVs = ON`** into **1 Opaque URP Atlas + 1 Transparent Glass material (`<= 2` draw calls)**.
+
+---
+
 ## 5. Jev Repair Gate Co-Validation Protocol
 
 1. `tools/sync_chtm_v2_to_dashboard.py` publishes **all 11 Engine v2 checks** + **`studioQaGates` (`S1`–`S6`)** + **3D error overlay hotspots** into `dashboard/public/models/engine-v2/index.json` with `allPassed` derived **strictly** from automated Engine v2 + Blender + Studio gate results (never hardcoded `True`).
