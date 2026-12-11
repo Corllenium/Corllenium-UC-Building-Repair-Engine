@@ -1,5 +1,5 @@
-r"""Upgrade MAIN_INFRA_WHOLE v1.4.4 (North trough inline concrete angle + 12 Campus PBR + Engine V2 1F)
-and integrate cleanly into the Full 8-Building UC Campus master (.blend ALL8 v2.0.4).
+r"""Upgrade MAIN_INFRA_WHOLE v1.4.5 (1F Gym-MainInfra connector + North trough inline angle + 12 Campus PBR)
+and integrate cleanly into the Full 8-Building UC Campus master (.blend ALL8 v2.0.5).
 
 Run headless via:
   "C:\Program Files\Blender Foundation\Blender 5.1\blender.exe" -b --factory-startup --python tools/v2_error_handlers/apply_main_infra_whole_pbr_and_combine.py
@@ -46,15 +46,18 @@ IN_MAIN_INFRA_V2_1F_BLEND = pathlib.Path(
 IN_WHOLE_BLEND = WHOLE_DIR / "MAIN_INFRA_WHOLE_Building.blend"
 OUT_WHOLE_GLB = WHOLE_DIR / "MAIN_INFRA_WHOLE_Building.glb"
 OUT_STANDALONE_PBR_BLEND = pathlib.Path(
-    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Whole-CleanPBR-v1.4.4-20261211.blend"
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Whole-CleanPBR-v1.4.5-20261211.blend"
+)
+OUT_CANONICAL_ALIAS_BLEND = pathlib.Path(
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\BUILDINGS\MAIN_INFRA_WHOLE_EngineV2.blend"
 )
 IN_ALL8_V19_BLEND = pathlib.Path(
     r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v1.9.0-20261209.blend"
 )
 OUT_ALL8_V20_BLEND = pathlib.Path(
-    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.4-20261211.blend"
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.5-20261211.blend"
 )
-QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v144_qa\pbr")
+QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v145_qa\pbr")
 DUP_SUFFIX_RE = re.compile(r"\.\d{3}$")
 
 CAMPUS_ROT_RAD = math.pi * 0.5 + math.atan(1.0 / 3.0)
@@ -224,6 +227,205 @@ def _set_view3d_material_mode() -> None:
                         space.shading.use_scene_world = False
                     except Exception:
                         pass
+
+
+def _build_gym_1f_connector_section_bmesh(obj: bpy.types.Object) -> tuple[int, int]:
+    """Rebuild the missing 1F Gymnasium <-> Main Infra connector strip (lY=[-50,-49])
+    and North Harrison Road closing wall + sloped stone plinth from the original build baseline.
+
+    Operates in MAIN_INFRA_WHOLE_Building local coordinates (Z=0 is world 33.20m; 1F Z=[-3,+2]),
+    after PBR material deduplication and before seam welding / metric UV projection.
+    """
+    mat_idx: dict[str, int] = {}
+    for idx, m in enumerate(obj.data.materials):
+        if m is not None:
+            mat_idx[m.name] = idx
+    required_mats = (
+        "PBR_ARCH_uc_floor_ceramic_40cm",
+        "PBR_ARCH_uc_ext_harrison_white",
+        "PBR_ARCH_uc_plinth_uc_darkgreen",
+        "PBR_ARCH_uc_stone_granite_grey",
+    )
+    for mname in required_mats:
+        assert mname in mat_idx, f"Missing required Campus PBR material {mname} on {obj.name}: {list(mat_idx)}"
+
+    m_floor = mat_idx["PBR_ARCH_uc_floor_ceramic_40cm"]
+    m_white = mat_idx["PBR_ARCH_uc_ext_harrison_white"]
+    m_green = mat_idx["PBR_ARCH_uc_plinth_uc_darkgreen"]
+    m_stone = mat_idx["PBR_ARCH_uc_stone_granite_grey"]
+
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    lay = bm.faces.layers.int.get("smooth_pillar_flag")
+    bm.faces.ensure_lookup_table()
+
+    # Delete existing exterior end faces that become sealed internal diaphragms once the connector is attached:
+    # 1) Main Infra 1F -Y foundation band at lY=-49.00, lZ=[-3.00,-2.00], lX=[6.00,45.25]
+    # 2) Main Infra 1F +X outer wall at lX=45.25, lY=[-49.00,-43.00], lZ=[-3.00,+2.00]
+    # 3) Main Infra 1F -X foundation band at lX=6.00, lY=[-49.00,-48.00], lZ=[-3.00,-2.00]
+    to_del = []
+    for f in bm.faces:
+        vs = [v.co for v in f.verts]
+        xs = [float(v.x) for v in vs]
+        ys = [float(v.y) for v in vs]
+        zs = [float(v.z) for v in vs]
+        n = f.normal
+        # Case 1: lY == -49.00 foundation rim (lZ in [-3,-2]) covered by corridor floor extension
+        if (
+            n.y < -0.9
+            and abs(min(ys) + 49.0) <= 0.02
+            and abs(max(ys) + 49.0) <= 0.02
+            and min(zs) >= -3.02
+            and max(zs) <= -1.98
+            and min(xs) >= 5.95
+            and max(xs) <= 45.30
+        ):
+            to_del.append(f)
+            continue
+        # Case 2: lX == 45.25 North end wall (lY in [-49,-43], lZ in [-3,+2]) extended to lX=46.00
+        if (
+            n.x > 0.9
+            and abs(min(xs) - 45.25) <= 0.02
+            and abs(max(xs) - 45.25) <= 0.02
+            and min(ys) >= -49.02
+            and max(ys) <= -42.98
+            and min(zs) >= -3.02
+            and max(zs) <= 2.02
+        ):
+            to_del.append(f)
+            continue
+        # Case 3: lX == 6.00, lY in [-49,-48], lZ in [-3,-2] covered by extending South bay to lX=5.00
+        if (
+            n.x < -0.9
+            and abs(min(xs) - 6.00) <= 0.02
+            and abs(max(xs) - 6.00) <= 0.02
+            and min(ys) >= -49.02
+            and max(ys) <= -47.98
+            and min(zs) >= -3.02
+            and max(zs) <= -1.98
+        ):
+            to_del.append(f)
+
+    n_removed = len(to_del)
+    if to_del:
+        bmesh.ops.delete(bm, geom=to_del, context="FACES")
+    loose_v = [v for v in bm.verts if not v.link_faces]
+    if loose_v:
+        bmesh.ops.delete(bm, geom=loose_v, context="VERTS")
+
+    n_added = 0
+    n_flipped = 0
+
+    def _add_face(coords: list[tuple[float, float, float]], expected_n: Vector, m_id: int) -> None:
+        nonlocal n_added, n_flipped
+        bvs = [bm.verts.new(Vector(c)) for c in coords]
+        f = bm.faces.new(bvs)
+        f.normal_update()
+        if f.normal.dot(expected_n) < 0.0:
+            f.normal_flip()
+            f.normal_update()
+            n_flipped += 1
+        assert f.normal.dot(expected_n) > 0.5, f"Bad normal {f.normal} vs expected {expected_n}"
+        f.material_index = m_id
+        f.smooth = False
+        if lay is not None:
+            f[lay] = 0
+        n_added += 1
+
+    # 1. Continuous 1F Corridor Ceramic Floor (lZ=-2.00, +Z) bridging Gym (-50) to Main Infra (-49),
+    #    plus South-East bay [5.00, 6.00] x [-49.00, -48.00]
+    _add_face(
+        [(5.00, -50.00, -2.00), (45.25, -50.00, -2.00), (45.25, -49.00, -2.00), (5.00, -49.00, -2.00)],
+        Vector((0.0, 0.0, 1.0)),
+        m_floor,
+    )
+    _add_face(
+        [(5.00, -49.00, -2.00), (6.00, -49.00, -2.00), (6.00, -48.00, -2.00), (5.00, -48.00, -2.00)],
+        Vector((0.0, 0.0, 1.0)),
+        m_floor,
+    )
+
+    # 2. 1F Foundation Underside Slab (lZ=-3.00, -Z) & Gym-side rim (lY=-50.00, lZ=[-3,-2], -Y)
+    _add_face(
+        [(5.00, -50.00, -3.00), (5.00, -49.00, -3.00), (46.00, -49.00, -3.00), (46.00, -50.00, -3.00)],
+        Vector((0.0, 0.0, -1.0)),
+        m_white,
+    )
+    _add_face(
+        [(5.00, -49.00, -3.00), (5.00, -48.00, -3.00), (6.00, -48.00, -3.00), (6.00, -49.00, -3.00)],
+        Vector((0.0, 0.0, -1.0)),
+        m_white,
+    )
+    _add_face(
+        [(45.25, -49.00, -3.00), (45.25, -43.00, -3.00), (46.00, -43.00, -3.00), (46.00, -49.00, -3.00)],
+        Vector((0.0, 0.0, -1.0)),
+        m_white,
+    )
+    # Close Gym-edge foundation rim at lY=-50.00 (lZ=[-3,-2]) so standalone model is watertight
+    _add_face(
+        [(5.00, -50.00, -3.00), (46.00, -50.00, -3.00), (46.00, -50.00, -2.00), (5.00, -50.00, -2.00)],
+        Vector((0.0, -1.0, 0.0)),
+        m_white,
+    )
+
+    # 3. Two Interior Hallway Doorway Lintels (lY=[-50,-49], lZ=[0,+2])
+    for x0, x1 in ((23.25, 23.50), (28.50, 28.75)):
+        _add_face([(x0, -50.00, 0.00), (x0, -49.00, 0.00), (x0, -49.00, 2.00), (x0, -50.00, 2.00)], Vector((-1.0, 0.0, 0.0)), m_white)
+        _add_face([(x1, -50.00, 0.00), (x1, -50.00, 2.00), (x1, -49.00, 2.00), (x1, -49.00, 0.00)], Vector((1.0, 0.0, 0.0)), m_white)
+        _add_face([(x0, -50.00, 0.00), (x1, -50.00, 0.00), (x1, -49.00, 0.00), (x0, -49.00, 0.00)], Vector((0.0, 0.0, -1.0)), m_white)
+
+    # 4. Full-height Interior Corridor Partitions (with -2..-1 darkgreen wainscot, -1..+2 white)
+    for x0, x1 in ((9.25, 9.75), (44.00, 44.25)):
+        for z0, z1, m_part in ((-2.00, -1.00, m_green), (-1.00, 2.00, m_white)):
+            _add_face([(x0, -50.00, z0), (x0, -49.00, z0), (x0, -49.00, z1), (x0, -50.00, z1)], Vector((-1.0, 0.0, 0.0)), m_part)
+            _add_face([(x1, -50.00, z0), (x1, -50.00, z1), (x1, -49.00, z1), (x1, -49.00, z0)], Vector((1.0, 0.0, 0.0)), m_part)
+
+    # 5. South Courtyard Slanted Interior Partition & Outer Closing Wall at lX=5.00
+    for z0, z1, m_part in ((-2.00, -1.00, m_green), (-1.00, 2.00, m_white)):
+        _add_face([(6.125, -50.00, z0), (6.211, -49.00, z0), (6.211, -49.00, z1), (6.125, -50.00, z1)], Vector((-1.0, 0.086, 0.0)), m_part)
+        _add_face([(6.375, -50.00, z0), (6.375, -50.00, z1), (6.461, -49.00, z1), (6.461, -49.00, z0)], Vector((1.0, -0.086, 0.0)), m_part)
+
+    # South Courtyard outer wall at lX=5.00 (-X, lY=[-50,-48], lZ=[-3,+2]) + lY=-48.00 return [5.00, 6.297]
+    _add_face([(5.00, -50.00, -3.00), (5.00, -48.00, -3.00), (5.00, -48.00, 2.00), (5.00, -50.00, 2.00)], Vector((-1.0, 0.0, 0.0)), m_white)
+    _add_face([(5.00, -48.00, -3.00), (6.00, -48.00, -3.00), (6.00, -48.00, -2.00), (5.00, -48.00, -2.00)], Vector((0.0, 1.0, 0.0)), m_white)
+    _add_face([(5.00, -48.00, -2.00), (6.297, -48.00, -2.00), (6.297, -48.00, 2.00), (5.00, -48.00, 2.00)], Vector((0.0, 1.0, 0.0)), m_white)
+
+    # 6. North Harrison Road Closing Wall (lX=[45.25, 46.00], lY=[-50,-43]) & Inner Corridor End Wall (lX=45.25)
+    for z0, z1, m_part in ((-2.00, -1.00, m_green), (-1.00, 2.00, m_white)):
+        _add_face([(45.25, -50.00, z0), (45.25, -49.00, z0), (45.25, -49.00, z1), (45.25, -50.00, z1)], Vector((-1.0, 0.0, 0.0)), m_part)
+    # Exterior Harrison Road white facade (lX=46.00, lY=[-50,-43], lZ=[-3,+2]) + side returns
+    _add_face([(46.00, -50.00, -3.00), (46.00, -50.00, 2.00), (46.00, -43.00, 2.00), (46.00, -43.00, -3.00)], Vector((1.0, 0.0, 0.0)), m_white)
+    _add_face([(45.25, -43.00, -3.00), (46.00, -43.00, -3.00), (46.00, -43.00, 2.00), (45.25, -43.00, 2.00)], Vector((0.0, 1.0, 0.0)), m_white)
+    _add_face([(45.25, -50.00, -2.00), (46.00, -50.00, -2.00), (46.00, -50.00, 2.00), (45.25, -50.00, 2.00)], Vector((0.0, -1.0, 0.0)), m_white)
+
+    # 7. Original Sloped Sandstone/Granite Plinth Cladding (lX=[46.00, 46.25], lY=[-50,-43], lZ=[-2.00 -> +0.625])
+    # Exact match to BASELINE_v100 9.19m2 sloped masonry face
+    _add_face(
+        [(46.25, -50.00, -2.00), (46.25, -43.00, 0.625), (46.25, -43.00, -2.00)],
+        Vector((1.0, 0.0, 0.0)),
+        m_stone,
+    )
+    _add_face(
+        [(46.00, -50.00, -2.00), (46.25, -50.00, -2.00), (46.25, -43.00, 0.625), (46.00, -43.00, 0.625)],
+        Vector((0.0, -0.351, 0.936)),
+        m_stone,
+    )
+    _add_face(
+        [(46.00, -43.00, -2.00), (46.25, -43.00, -2.00), (46.25, -43.00, 0.625), (46.00, -43.00, 0.625)],
+        Vector((0.0, 1.0, 0.0)),
+        m_stone,
+    )
+    _add_face(
+        [(46.00, -50.00, -2.00), (46.00, -43.00, -2.00), (46.25, -43.00, -2.00), (46.25, -50.00, -2.00)],
+        Vector((0.0, 0.0, -1.0)),
+        m_stone,
+    )
+
+    bm.to_mesh(obj.data)
+    bm.free()
+    obj.data.update()
+    print(f"  _build_gym_1f_connector_section_bmesh: removed={n_removed}, added={n_added}, flipped_to_outward={n_flipped}", flush=True)
+    return n_removed, n_added
 
 
 def _extend_north_trough_cover_inline_bmesh(obj: bpy.types.Object) -> tuple[int, int]:
@@ -501,12 +703,14 @@ def upgrade_standalone_pbr() -> dict[str, object]:
     obj.data.polygons.foreach_set("material_index", new_indices)
     obj.data.update()
 
-    # Weld ONLY non-pillar vertices near the 1F<->2F Z=2.00m seam
+    _build_gym_1f_connector_section_bmesh(obj)
+
+    # Weld ONLY non-pillar vertices near the 1F<->2F Z=2.00m seam & 1F Gym-MainInfra connector seam (lY <= -48.95)
     bm = bmesh.new()
     bm.from_mesh(obj.data)
     lay = bm.faces.layers.int.get("smooth_pillar_flag")
     pillar_verts = {v for f in bm.faces if (lay is not None and f[lay] == 1) for v in f.verts}
-    seam_verts = [v for v in bm.verts if abs(v.co.z - 2.0) <= 0.02 and v not in pillar_verts]
+    seam_verts = [v for v in bm.verts if (abs(v.co.z - 2.0) <= 0.02 or v.co.y <= -48.95) and v not in pillar_verts]
     bmesh.ops.remove_doubles(bm, verts=seam_verts, dist=0.001)
     loose_e = [e for e in bm.edges if len(e.link_faces) == 0]
     if loose_e:
@@ -563,7 +767,9 @@ def upgrade_standalone_pbr() -> dict[str, object]:
     _set_view3d_material_mode()
 
     OUT_STANDALONE_PBR_BLEND.parent.mkdir(parents=True, exist_ok=True)
+    OUT_CANONICAL_ALIAS_BLEND.parent.mkdir(parents=True, exist_ok=True)
     bpy.ops.wm.save_as_mainfile(filepath=str(OUT_STANDALONE_PBR_BLEND))
+    bpy.ops.wm.save_as_mainfile(filepath=str(OUT_CANONICAL_ALIAS_BLEND))
     bpy.ops.wm.save_as_mainfile(filepath=str(IN_WHOLE_BLEND))
 
     bpy.ops.object.select_all(action="DESELECT")
