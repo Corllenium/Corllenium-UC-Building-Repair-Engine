@@ -10,6 +10,7 @@ from engine.fixes.planar_architectural_clean import (
     measure_clean_poly_edit_mode_probes,
     purge_buried_inner_shells_and_partitions,
     purge_loose_micro_fragments,
+    purge_post_boolean_sealed_cavities,
     purge_raw_buried_and_cavity_faces,
     rebuild_clean_architectural_polygons,
     rebuild_clean_planar_boolean,
@@ -498,3 +499,21 @@ def test_purge_loose_micro_fragments_welds_attached_trim_and_protects_exterior()
     # Main box (12 tris) + attached trim cap (2 tris) + exterior protected scrap (2 tris) = 16 tris remain; buried scrap (2 tris) removed
     assert out_t.n_faces == 16
     assert len(out_p.faces_v) >= 7
+
+
+def test_purge_post_boolean_sealed_cavities_drops_sealed_inner_plate_keeps_outer_shell() -> None:
+    tris: list = []
+    # Closed 4.0m x 0.6m x 1.2m solid wall/plenum cavity (height < 1.60m eye / 1.78m headroom so 0 room probes spawn inside)
+    _add_box(tris, 0.0, 0.0, 0.0, 4.0, 0.6, 1.2, "minecraft_concrete_white_-1")
+    # Inner vertical cavity plate sealed inside the cavity (Y=0.3, X=0.4..3.6, Z=0.2..1.0)
+    p0, p1, p2, p3 = (0.4, 0.3, 0.2), (3.6, 0.3, 0.2), (3.6, 0.3, 1.0), (0.4, 0.3, 1.0)
+    tris.append(([p0, p1, p2], "minecraft_concrete_white_-1"))
+    tris.append(([p0, p2, p3], "minecraft_concrete_white_-1"))
+
+    m = _make_mesh_from_tris(tris)
+    poly_m, tri_m, _ = rebuild_clean_planar_boolean(m, raw_ref=m)
+    out_p, out_t, stats = purge_post_boolean_sealed_cavities(poly_m, tri_m, raw_ref=m)
+    assert stats["sealed_cavity_tris_purged"] >= 2
+    assert stats["sealed_cavity_polys_purged"] >= 1
+    assert out_t.n_faces == 12
+    assert len(out_p.faces_v) == 6

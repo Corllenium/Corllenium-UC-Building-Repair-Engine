@@ -3448,10 +3448,10 @@ def purge_loose_micro_fragments(
     tri_mesh: MeshData,
     *,
     max_area_m2: float = 0.005,
-    max_passes: int = 2,
+    max_passes: int = 3,
     weld_tol_m: float = 0.001,
     protect_exterior: bool = False,
-) -> tuple[CleanPolyMesh, MeshData, dict[str, int]]:
+) -> tuple[CleanPolyMesh, MeshData, dict[str, Any]]:
     """Weld sub-mm vertices on `tri_mesh`, protect exterior trim when requested, and purge micro-fragments."""
     from dataclasses import replace as dc_replace
     from engine.detectors.fragments import detect_fragments
@@ -3465,6 +3465,7 @@ def purge_loose_micro_fragments(
             "loose_polys_purged": 0,
             "welded_verts_collapsed": 0,
             "exterior_protected": 0,
+            "purged_centroids": [],
         }
 
     profile = FixProfile()
@@ -3501,6 +3502,7 @@ def purge_loose_micro_fragments(
     tris_purged = 0
     polys_purged = 0
     exterior_protected = 0
+    purged_centroids: list[list[float]] = []
 
     for _ in range(max_passes):
         t_in = copy.deepcopy(t_cur)
@@ -3546,6 +3548,7 @@ def purge_loose_micro_fragments(
         drop_cens = pts_m[drop_idx].mean(axis=1)
         drop_mats = t_cur.face_material[drop_idx]
         drop_areas = areas_m2[drop_idx]
+        purged_centroids.extend([[float(x), float(y), float(z)] for x, y, z in drop_cens])
 
         t_cur, _ = remove_faces(t_cur, drop_t)
         t_cur, _ = compact_mesh(t_cur, {})
@@ -3596,4 +3599,246 @@ def purge_loose_micro_fragments(
         "loose_polys_purged": int(polys_purged),
         "welded_verts_collapsed": int(welded_verts_collapsed),
         "exterior_protected": int(exterior_protected),
+        "purged_centroids": purged_centroids,
+    }
+
+
+def _scale_m_to_in(mesh: MeshData) -> MeshData:
+    m = copy.deepcopy(mesh)
+    m.positions = np.asarray(m.positions, dtype=np.float64) / INCH_TO_METRE
+    m.units = "inches"
+    return m
+
+
+def compute_truly_buried_cavity_mask(
+    tri_mesh_in: MeshData,
+    raw_ref_in: MeshData,
+    *,
+    dense_grid_in: float = 19.685,
+    n_dirs: int = 128,
+) -> tuple[np.ndarray, int]:
+    """Identify genuinely buried cavity faces on `tri_mesh_in` (inches) unseen by exterior, raw 7-pt outer, dense/raw room probes, or walkable floors."""
+    from engine.validate.facade_integrity import BARY7, EXP_OUTSIDE, classify_exposure, compute_side_exposure
+
+    if tri_mesh_in.n_faces == 0:
+        return np.zeros(0, dtype=bool), 0
+
+    vis1 = compute_whole_building_visibility(tri_mesh_in, n_ext_dirs=n_dirs, n_int_dirs=n_dirs)
+    ext_vis = np.asarray(vis1["ext_visible"], dtype=bool)
+    int_vis_1m = np.asarray(vis1["int_visible"], dtype=bool)
+
+    m_r, _ = sampling.recentred(tri_mesh_in)
+    caster_v = visibility.build_caster(m_r)
+    probes_half = viewpoints.interior_probes(m_r, eye=63.0, headroom=70.0, grid=float(dense_grid_in), caster=caster_v)
+    int_hits_dense = np.zeros(tri_mesh_in.n_faces, dtype=np.int64)
+    if len(probes_half) > 0:
+        probes_all = np.vstack([
+            probes_half,
+            probes_half + np.array([0.0, 0.0, -36.0]),
+            probes_half + np.array([0.0, 0.0, 30.0]),
+        ])
+        dirs = viewpoints.outside_directions(n_dirs)
+        cb = EmbreeCaster(m_r.positions, m_r.face_v)
+        for i in range(0, len(probes_all), 2000):
+            pb = probes_all[i : i + 2000]
+            hf, _ = cb.first_hit(np.repeat(pb, len(dirs), axis=0), np.tile(dirs, (len(pb), 1)))
+            v = hf[hf >= 0]
+            if len(v):
+                np.add.at(int_hits_dense, v, 1)
+    int_vis_dense = int_vis_1m | (int_hits_dense > 0)
+
+    # Guard 1: raw_ref 256-dir room probes cast onto tri_mesh_in
+    raw_r, _ = sampling.recentred(raw_ref_in)
+    raw_cv = visibility.build_caster(raw_r)
+    raw_probes = viewpoints.interior_probes(raw_r, eye=63.0, headroom=80.0, grid=39.37, caster=raw_cv)
+    raw_room_hit = np.zeros(tri_mesh_in.n_faces, dtype=np.int64)
+    raw_ctr = (raw_ref_in.positions.min(axis=0) + raw_ref_in.positions.max(axis=0)) / 2.0
+    if len(raw_probes) > 0:
+        cb_m = EmbreeCaster(tri_mesh_in.positions - raw_ctr, tri_mesh_in.face_v)
+        rp_all = np.vstack([
+            raw_probes,
+            raw_probes + np.array([0.0, 0.0, -36.0]),
+            raw_probes + np.array([0.0, 0.0, 30.0]),
+        ])
+        dirs256 = viewpoints.outside_directions(256)
+        for i in range(0, len(rp_all), 1500):
+            pb = rp_all[i : i + 1500]
+            hf, _ = cb_m.first_hit(np.repeat(pb, len(dirs256), axis=0), np.tile(dirs256, (len(pb), 1)))
+            v = hf[hf >= 0]
+            if len(v):
+                np.add.at(raw_room_hit, v, 1)
+
+    # Guard 2: strict exterior exposure on tri_mesh_in
+    ctr_t = (tri_mesh_in.positions.min(axis=0) + tri_mesh_in.positions.max(axis=0)) / 2.0
+    fn_in = face_normals(tri_mesh_in.positions, tri_mesh_in.face_v, np.ones(tri_mesh_in.n_faces, dtype=bool))
+    ok_n = (~np.isnan(fn_in).any(axis=1)) & (np.linalg.norm(fn_in, axis=1) > 0.5)
+    fb, bb = compute_side_exposure(tri_mesh_in.positions - ctr_t, tri_mesh_in.face_v, ok_n, n_dirs=128)
+    ext_vis_strict = classify_exposure(fb + bb, ok_n) == EXP_OUTSIDE
+
+    # Guard 3: raw_ref EXP_OUTSIDE 7-point coverage protection (keeps recessed soffits/overhangs/roofs 100% intact)
+    raw_outer_protected = np.zeros(tri_mesh_in.n_faces, dtype=bool)
+    fn_b = face_normals(raw_ref_in.positions, raw_ref_in.face_v, np.ones(raw_ref_in.n_faces, dtype=bool))
+    ok_b = (~np.isnan(fn_b).any(axis=1)) & (np.linalg.norm(fn_b, axis=1) > 0.5)
+    fb_b, bb_b = compute_side_exposure(raw_ref_in.positions - raw_ctr, raw_ref_in.face_v, ok_b, n_dirs=128)
+    outer_ids = np.flatnonzero(ok_b & (classify_exposure(fb_b + bb_b, ok_b) == EXP_OUTSIDE))
+    if len(outer_ids) > 0:
+        after_caster = EmbreeCaster(tri_mesh_in.positions - raw_ctr, tri_mesh_in.face_v)
+        pos_b_rc = raw_ref_in.positions - raw_ctr
+        bary = np.asarray(BARY7, dtype=np.float64)
+        for s in range(0, len(outer_ids), 2000):
+            chunk = outer_ids[s : s + 2000]
+            pts_o = pos_b_rc[raw_ref_in.face_v[chunk]]
+            samp = np.einsum("kb,nbd->nkd", bary, pts_o).reshape(-1, 3)
+            d_pos = np.repeat(fn_b[chunk], len(bary), axis=0)
+            for sign in (1.0, -1.0):
+                d_vec = sign * d_pos
+                hf, ht = after_caster.first_hit(samp - 2.0 * d_vec, d_vec)
+                ok_h = (hf >= 0) & (ht <= 4.0)
+                if ok_h.any():
+                    raw_outer_protected[hf[ok_h]] = True
+
+    # Guard 4: walkable floor tops
+    is_walk_top = np.array([
+        (fn_in[i, 2] > 0.85) and ("quartz_block_top" in tri_mesh_in.materials[int(tri_mesh_in.face_material[i])].lower())
+        for i in range(tri_mesh_in.n_faces)
+    ], dtype=bool)
+
+    buried_mask = (
+        (~ext_vis)
+        & (~ext_vis_strict)
+        & (~raw_outer_protected)
+        & (~int_vis_dense)
+        & (raw_room_hit == 0)
+        & (~is_walk_top)
+    )
+    return buried_mask, int(len(probes_half))
+
+
+def purge_post_boolean_sealed_cavities(
+    poly_mesh: CleanPolyMesh,
+    tri_mesh: MeshData,
+    raw_ref: MeshData,
+    *,
+    dense_grid_in: float = 19.685,
+    n_dirs: int = 128,
+) -> tuple[CleanPolyMesh, MeshData, dict[str, int]]:
+    """Strip sealed cavity faces unseen by exterior rays, 0.5m dense probes, and raw outer/room probes."""
+    if tri_mesh.n_faces == 0:
+        return poly_mesh, tri_mesh, {
+            "sealed_cavity_tris_purged": 0,
+            "sealed_cavity_polys_purged": 0,
+            "dense_probes_count": 0,
+        }
+
+    t_in = _scale_m_to_in(tri_mesh)
+    raw_in = _scale_m_to_in(raw_ref)
+    buried_mask, dense_cnt = compute_truly_buried_cavity_mask(t_in, raw_in, dense_grid_in=dense_grid_in, n_dirs=n_dirs)
+    n_drop = int(buried_mask.sum())
+    if n_drop == 0:
+        return poly_mesh, tri_mesh, {
+            "sealed_cavity_tris_purged": 0,
+            "sealed_cavity_polys_purged": 0,
+            "dense_probes_count": int(dense_cnt),
+        }
+
+    drop_idx = np.flatnonzero(buried_mask)
+    pts_all = np.asarray(tri_mesh.positions, dtype=np.float64)[np.asarray(tri_mesh.face_v, dtype=np.int64)]
+    pts_drop = pts_all[drop_idx]
+    drop_mats = tri_mesh.face_material[drop_idx]
+    drop_cr = np.cross(pts_drop[:, 1] - pts_drop[:, 0], pts_drop[:, 2] - pts_drop[:, 0])
+    drop_nrms = drop_cr / np.maximum(np.linalg.norm(drop_cr, axis=1, keepdims=True), 1e-12)
+    drop_bmin = pts_drop.min(axis=1) - 0.015
+    drop_bmax = pts_drop.max(axis=1) + 0.015
+
+    t_out, _ = remove_faces(tri_mesh, buried_mask)
+    t_out, _ = compact_mesh(t_out, {})
+
+    p_cur = poly_mesh
+    polys_purged = 0
+    if len(p_cur.faces_v) > 0:
+        p_pos = np.asarray(p_cur.positions, dtype=np.float64)
+        p_cens = np.asarray([p_pos[fv].mean(axis=0) for fv in p_cur.faces_v], dtype=np.float64)
+        p_nrms = np.zeros((len(p_cur.faces_v), 3), dtype=np.float64)
+        for pi, fv in enumerate(p_cur.faces_v):
+            if len(fv) >= 3:
+                p0 = p_pos[fv[0]]
+                acc = np.zeros(3, dtype=np.float64)
+                for kk in range(1, len(fv) - 1):
+                    acc += np.cross(p_pos[fv[kk]] - p0, p_pos[fv[kk + 1]] - p0)
+                nl = float(np.linalg.norm(acc))
+                if nl > 1e-12:
+                    p_nrms[pi] = acc / nl
+
+        surv_pts = (
+            np.asarray(t_out.positions, dtype=np.float64)[np.asarray(t_out.face_v, dtype=np.int64)]
+            if t_out.n_faces > 0
+            else np.zeros((0, 3, 3), dtype=np.float64)
+        )
+        surv_bmin = surv_pts.min(axis=1) - 0.015 if len(surv_pts) > 0 else np.zeros((0, 3))
+        surv_bmax = surv_pts.max(axis=1) + 0.015 if len(surv_pts) > 0 else np.zeros((0, 3))
+        surv_cr = np.cross(surv_pts[:, 1] - surv_pts[:, 0], surv_pts[:, 2] - surv_pts[:, 0]) if len(surv_pts) > 0 else np.zeros((0, 3))
+        surv_nrms = surv_cr / np.maximum(np.linalg.norm(surv_cr, axis=1, keepdims=True), 1e-12) if len(surv_pts) > 0 else np.zeros((0, 3))
+
+        p_drop: set[int] = set()
+        for mat_id in np.unique(drop_mats):
+            dm_idx = np.flatnonzero(drop_mats == int(mat_id))
+            pm_idx = np.flatnonzero(p_cur.face_material == int(mat_id))
+            if len(pm_idx) == 0:
+                continue
+            mat_name = p_cur.materials[int(mat_id)]
+            surv_mid = t_out.materials.index(mat_name) if mat_name in t_out.materials else -1
+            sm_idx = np.flatnonzero(t_out.face_material == surv_mid) if surv_mid >= 0 else np.zeros(0, dtype=np.int64)
+            for pi in pm_idx:
+                c = p_cens[pi]
+                pn = p_nrms[pi]
+                in_box = (
+                    (c[0] >= drop_bmin[dm_idx, 0]) & (c[0] <= drop_bmax[dm_idx, 0])
+                    & (c[1] >= drop_bmin[dm_idx, 1]) & (c[1] <= drop_bmax[dm_idx, 1])
+                    & (c[2] >= drop_bmin[dm_idx, 2]) & (c[2] <= drop_bmax[dm_idx, 2])
+                )
+                if not in_box.any():
+                    continue
+                cand = dm_idx[in_box]
+                p_dist = np.abs(np.einsum("ij,ij->i", c[None, :] - pts_drop[cand, 0], drop_nrms[cand]))
+                n_dot = np.abs(np.einsum("ij,j->i", drop_nrms[cand], pn))
+                if not ((p_dist <= 0.015) & (n_dot >= 0.99)).any():
+                    continue
+                # Ensure no surviving triangle of the same material & plane covers this centroid
+                has_surv = False
+                if len(sm_idx) > 0:
+                    s_box = (
+                        (c[0] >= surv_bmin[sm_idx, 0]) & (c[0] <= surv_bmax[sm_idx, 0])
+                        & (c[1] >= surv_bmin[sm_idx, 1]) & (c[1] <= surv_bmax[sm_idx, 1])
+                        & (c[2] >= surv_bmin[sm_idx, 2]) & (c[2] <= surv_bmax[sm_idx, 2])
+                    )
+                    if s_box.any():
+                        scand = sm_idx[s_box]
+                        sp_dist = np.abs(np.einsum("ij,ij->i", c[None, :] - surv_pts[scand, 0], surv_nrms[scand]))
+                        sn_dot = np.abs(np.einsum("ij,j->i", surv_nrms[scand], pn))
+                        has_surv = bool(((sp_dist <= 0.015) & (sn_dot >= 0.99)).any())
+                if not has_surv:
+                    p_drop.add(int(pi))
+        if p_drop:
+            keep_mask = [i for i in range(len(p_cur.faces_v)) if i not in p_drop]
+            polys_purged = len(p_drop)
+            p_cur = CleanPolyMesh(
+                name=p_cur.name,
+                positions=p_cur.positions,
+                uvs=p_cur.uvs,
+                normals=p_cur.normals,
+                faces_v=[p_cur.faces_v[i] for i in keep_mask],
+                faces_vt=[p_cur.faces_vt[i] for i in keep_mask],
+                faces_vn=[p_cur.faces_vn[i] for i in keep_mask],
+                face_material=p_cur.face_material[keep_mask],
+                materials=p_cur.materials,
+                mtllib=p_cur.mtllib,
+                coord_decimals=p_cur.coord_decimals,
+                units=p_cur.units,
+                face_groups=[p_cur.face_groups[i] for i in keep_mask] if p_cur.face_groups else None,
+            )
+
+    return p_cur, t_out, {
+        "sealed_cavity_tris_purged": int(n_drop),
+        "sealed_cavity_polys_purged": int(polys_purged),
+        "dense_probes_count": int(dense_cnt),
     }

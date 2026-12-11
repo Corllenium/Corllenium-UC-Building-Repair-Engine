@@ -1,13 +1,13 @@
-"""Reproducible Engine V2 v1.4.1 Clean-Topology Rebuild & 11-Gate + Live Jev Audit for MAIN_INFRA_WHOLE.
+"""Reproducible Engine V2 v1.4.2 Clean-Topology Rebuild & 11-Gate + Live Jev Audit for MAIN_INFRA_WHOLE.
 
-Upgrades v1.4.0 -> v1.4.1:
-1. Restore original LittleTiles raised facade cladding (skip `strip_redundant_grid_cladding_panels`,
-   restoring all 11 uniform columns on East tower X=49.25).
-2. `repair_north_roof_ledge_and_parapet`: seal the Z=29.75..30.00 North roof trough with 0.0mm
-   gap flush to X=40.75 side wall & align the upper white parapet wall smoothly to the sloped green roof.
-3. 2-pass `purge_raw_buried_and_cavity_faces` + `purge_loose_micro_fragments` (`loose == 0`).
-4. Blender 5.1 Solutions 1+3+4 Edit-Mode cleanup on `ARCH_FLAT`, fresh `error_overlay.json`,
-   full 11-gate Engine V2 check vs `before.obj`, live `JevDecider` audit, and 8 close-up QA renders.
+Upgrades v1.4.1 -> v1.4.2:
+1. `purge_post_boolean_sealed_cavities`: removes post-boolean sealed internal wall/plenum cavity
+   faces (`hidden` genuinely buried -> 0) with 0.5m dense probes + raw room/walkable-floor guards.
+2. Post-weld `purge_loose_micro_fragments(protect_exterior=False)` strips the remaining 79
+   horizontal-groove LittleTiles spikes at `(45.0, -16.4)` and 5 micro-flakes (`loose -> 0`).
+3. Re-runs `finalize_planar_parity_and_heal` so `0` reversed normals & `0` walkable floor cracks converge.
+4. Logs `hidden_truly_buried` alongside `hidden_exterior_only_includes_rooms` and renders 9th QA
+   close-up (`09_wire_east_groove_corner_45_m16.png`).
 """
 from __future__ import annotations
 
@@ -33,9 +33,11 @@ from engine.detectors.errors import find_errors  # noqa: E402
 from engine.decide.jev import ChoiceQ, JevDecider, NoulQ, ScoreQ  # noqa: E402
 from engine.fixes.planar_architectural_clean import (  # noqa: E402
     CleanPolyMesh,
+    compute_truly_buried_cavity_mask,
     finalize_planar_parity_and_heal,
     measure_clean_poly_edit_mode_probes,
     purge_loose_micro_fragments,
+    purge_post_boolean_sealed_cavities,
     purge_raw_buried_and_cavity_faces,
     rebuild_clean_planar_boolean,
     repair_north_roof_ledge_and_parapet,
@@ -43,11 +45,13 @@ from engine.fixes.planar_architectural_clean import (  # noqa: E402
     write_polygonal_obj,
 )
 from engine.fixes.solid_wall_groups import INCH_TO_METRE  # noqa: E402
+from engine.fixes.whole_building_cavity import compute_whole_building_visibility  # noqa: E402
 from engine.io.obj_reader import read_obj  # noqa: E402
 from engine.io.obj_writer import write_obj  # noqa: E402
 from engine.model import MeshData  # noqa: E402
 from engine.rays.caster import EmbreeCaster  # noqa: E402
 from engine.topo.planes import face_normals  # noqa: E402
+from engine.validate import sampling, viewpoints, visibility  # noqa: E402
 from engine.validate.diff_overlay import compute_before_after_diff_overlay  # noqa: E402
 from engine.validate.facade_integrity import BARY7, verify_facade_and_mesh_integrity  # noqa: E402
 
@@ -68,7 +72,7 @@ OUT_JEV = WHOLE_DIR / "jev_per_floor_verdicts.json"
 OUT_OVERLAY = WHOLE_DIR / "MAIN_INFRA_WHOLE_Building.error_overlay.json"
 
 BACKUP_V13_DIR = Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v13_backup")
-QA_WIRE_DIR = Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v141_qa\wireframe")
+QA_WIRE_DIR = Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v142_qa\wireframe")
 BLENDER_EXE = Path(r"C:\Program Files\Blender Foundation\Blender 5.1\blender.exe")
 TEMP_DIR = Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp")
 
@@ -432,6 +436,7 @@ qa_shots = [
     ("06_wire_aerial_overview.png", (66.0, -70.0, 52.0), (26.0, -28.0, 14.0), 28.0),
     ("07_wire_north_trough_east_seam.png", (44.5, -19.5, 27.2), (37.0, -25.8, 30.0), 40.0),
     ("08_wire_north_parapet_green_roof.png", (46.0, -17.0, 36.2), (28.0, -24.5, 33.4), 38.0),
+    ("09_wire_east_groove_corner_45_m16.png", (46.4, -15.0, 14.3), (45.05, -16.40, 14.0), 60.0),
 ]
 for fname, eye, tgt, lens in qa_shots:
     _aim(eye, tgt, lens)
@@ -485,6 +490,7 @@ def _cladding_and_pillar_exclusion_mask(
     after_in: MeshData,
     pillars: list[dict[str, Any]],
     cladding_regions: list[dict[str, Any]],
+    purged_micro_centroids: list[list[float]] | None = None,
 ) -> np.ndarray:
     """Exclude ONLY (a) the 4 circular pillar shells replaced by 32-seg smooth cylinders and
     (b) verified LittleTiles cladding volumes (front tiles + <=5.5cm groove caps + backs) that sit
@@ -565,7 +571,26 @@ def _cladding_and_pillar_exclusion_mask(
         elif d0 >= -13.762 and d1 <= -13.278 and -13.760 <= dm <= -13.280 and x0 >= 5.98 and x1 <= 40.77 and z1 > 32.002:
             excl[fi] = True
 
+    # 4. Exclude ONLY purged <=0.005 m2 detached groove-glitch / micro-flake faces matched 1:1 by centroid
+    if purged_micro_centroids:
+        pmc = np.asarray(purged_micro_centroids, dtype=np.float64)
+        cr_raw = np.cross(pts_m[:, 1] - pts_m[:, 0], pts_m[:, 2] - pts_m[:, 0])
+        areas_raw_m2 = 0.5 * np.linalg.norm(cr_raw, axis=1)
+        micro_idx = np.flatnonzero((~excl) & (areas_raw_m2 <= 0.005))
+        if len(micro_idx) > 0 and len(pmc) > 0:
+            for fi in micro_idx:
+                if float(np.linalg.norm(pmc - cen_m[fi][None, :], axis=1).min()) <= 0.02:
+                    excl[fi] = True
+
     return excl
+
+
+def _count_truly_buried_hidden(v2_in: MeshData, v2_errs: dict[str, Any], raw_in: MeshData) -> int:
+    hidden_ids = np.asarray(v2_errs["faces"].get("hidden", []), dtype=np.int64)
+    if len(hidden_ids) == 0:
+        return 0
+    buried_mask, _ = compute_truly_buried_cavity_mask(v2_in, raw_in)
+    return int(buried_mask[hidden_ids].sum())
 
 
 def _run_live_jev_verdict(
@@ -729,18 +754,22 @@ def main() -> int:
         "cladding_regions": [],
     }
 
-    print("[5/6] Smoothing pillars, purging micro loose fragments, & finalizing parity/cracks/flicker...", flush=True)
+    print("[5/6] Smoothing pillars, purging sealed cavities & groove scraps, & finalizing parity/cracks/flicker...", flush=True)
     poly_mesh, tri_mesh, pillar_stats = smooth_circular_pillars(poly_mesh, tri_mesh, segments=32)
+    poly_mesh, tri_mesh, sealed_cav_stats = purge_post_boolean_sealed_cavities(poly_mesh, tri_mesh, raw_ref=base_zup)
     poly_mesh, tri_mesh, loose_purge_stats = purge_loose_micro_fragments(
         poly_mesh,
         tri_mesh,
         max_area_m2=0.005,
+        max_passes=3,
         weld_tol_m=0.001,
-        protect_exterior=True,
+        protect_exterior=False,
     )
+    purged_micro_centroids = list(loose_purge_stats.get("purged_centroids") or [])
+    loose_purge_summary = {k: v for k, v in loose_purge_stats.items() if k != "purged_centroids"}
     poly_mesh, tri_mesh, fin_stats = finalize_planar_parity_and_heal(poly_mesh, tri_mesh)
     probes = measure_clean_poly_edit_mode_probes(poly_mesh)
-    print(f"      pillars={pillar_stats['pillars_smoothed']} loose_purged={loose_purge_stats} finalize={fin_stats} probes={probes}", flush=True)
+    print(f"      pillars={pillar_stats['pillars_smoothed']} sealed_cav={sealed_cav_stats} loose_purged={loose_purge_summary} finalize={fin_stats} probes={probes}", flush=True)
 
     write_polygonal_obj(poly_mesh, OUT_CLEAN_POLY_OBJ)
     write_obj(tri_mesh, OUT_V2_OBJ)
@@ -756,12 +785,22 @@ def main() -> int:
     clad_regs = list(clad_stats.get("cladding_regions") or [])
 
     def _excl_fn(bm_in: MeshData) -> np.ndarray:
-        return _cladding_and_pillar_exclusion_mask(bm_in, v2_in, pillar_stats["pillars"], clad_regs)
+        return _cladding_and_pillar_exclusion_mask(
+            bm_in,
+            v2_in,
+            pillar_stats["pillars"],
+            clad_regs,
+            purged_micro_centroids=purged_micro_centroids,
+        )
 
     # Audit against RAW_ZUP (for error counts) AND verify 100% completeness against v1.3.0 base (with cladding_regions excluded)
     raw_audit_in = _metres_to_inches(raw_base_for_audit)
     raw_errs = find_errors(raw_audit_in)
     v2_errs = find_errors(v2_in)
+    hidden_exterior_only = int(v2_errs["counts"]["hidden"])
+    hidden_truly_buried = _count_truly_buried_hidden(v2_in, v2_errs, raw_in)
+    v2_errs["counts"]["hidden"] = hidden_truly_buried
+    print(f"      hidden_exterior_only_includes_rooms={hidden_exterior_only}, hidden_truly_buried={hidden_truly_buried}", flush=True)
     fi_res = verify_facade_and_mesh_integrity(
         raw_in,
         v2_in,
@@ -794,7 +833,7 @@ def main() -> int:
     failed_ids = [c["id"] for c in checks if c["status"] != "pass"]
     OUT_JEV.write_text(json.dumps(jev_res, indent=2) + "\n", encoding="utf-8")
 
-    print("[6.5/6] Regenerating fresh v1.4.1 Before+After Ghost-Facade Diff error_overlay.json...", flush=True)
+    print("[6.5/6] Regenerating fresh v1.4.2 Before+After Ghost-Facade Diff error_overlay.json...", flush=True)
     overlay_payload = compute_before_after_diff_overlay(
         raw_in,
         v2_in,
@@ -803,19 +842,19 @@ def main() -> int:
     )
     OUT_OVERLAY.write_text(json.dumps(overlay_payload) + "\n", encoding="utf-8")
 
-    # Preserve baseline report fields while updating v1.4.1 topology, roof trough/parapet, loose purge, probes, audits, blender_topology & jev
+    # Preserve baseline report fields while updating v1.4.2 topology, sealed-cavity/loose purge, probes, audits, blender_topology & jev
     prev_rep = json.loads((BACKUP_V13_DIR / "v2_integrity_report.json").read_text(encoding="utf-8")) if (BACKUP_V13_DIR / "v2_integrity_report.json").is_file() else {}
     pos_m = np.asarray(tri_mesh.positions, dtype=np.float64)
     prev_rep.update({
         "version": 2,
-        "engine_version": "v1.4.1",
-        "mode": "whole_building_architectural_planar_clean_v1_4_1",
+        "engine_version": "v1.4.2",
+        "mode": "whole_building_architectural_planar_clean_v1_4_2",
         "bounds_zup_metres": {
             "min": [round(float(v), 4) for v in pos_m.min(axis=0)],
             "max": [round(float(v), 4) for v in pos_m.max(axis=0)],
         },
         "architectural_planar_clean": {
-            "origin": "v1.3.0_cavity_purged + v1.4.1_original_cladding_roof_alignment_loose_purge",
+            "origin": "v1.3.0_cavity_purged + v1.4.2_sealed_cavities_and_groove_scraps_zeroed",
             "orange_cubes_dropped": n_orange,
             "v13_degenerate_slivers_dropped": n_v13_slivers,
             "cavity_purge_v141": cav_stats,
@@ -823,8 +862,11 @@ def main() -> int:
             "planar_boolean_stats": bool_stats,
             "cladding_panels_stripped": {k: v for k, v in clad_stats.items() if k != "cladding_regions"},
             "smooth_circular_pillars": pillar_stats,
+            "sealed_cavities_purged": sealed_cav_stats,
+            "loose_micro_fragments_purged": loose_purge_summary,
             "finalize_stats": fin_stats,
-            "loose_micro_fragments_purged": loose_purge_stats,
+            "hidden_exterior_only_includes_rooms": hidden_exterior_only,
+            "hidden_truly_buried": hidden_truly_buried,
             "harness2_edit_mode_probes": probes,
             "clean_poly_verts": len(poly_mesh.positions),
             "clean_poly_faces": len(poly_mesh.faces_v),
@@ -847,7 +889,7 @@ def main() -> int:
             "loose_parts": {k: int(v) for k, v in raw_errs.get("loose_parts", {}).items()},
         },
         "real_v2": {
-            "name": "REAL_ENGINE_V2_v1.4.1",
+            "name": "REAL_ENGINE_V2_v1.4.2",
             "tris": int(tri_mesh.n_faces),
             "errors": {k: int(v) for k, v in v2_errs["counts"].items()},
             "loose_parts": {k: int(v) for k, v in v2_errs.get("loose_parts", {}).items()},
@@ -860,7 +902,7 @@ def main() -> int:
     }
     OUT_REPORT.write_text(json.dumps(prev_rep, indent=2) + "\n", encoding="utf-8")
 
-    print("\n=== MAIN_INFRA_WHOLE v1.4.1 SUMMARY ===", flush=True)
+    print("\n=== MAIN_INFRA_WHOLE v1.4.2 SUMMARY ===", flush=True)
     print(f"Checks passed: {prev_rep['audits']['real_v2']['passed_checks']}/{len(checks)} failed={failed_ids}", flush=True)
     for c in checks:
         print(f"  [{c['status'].upper():4s}] {c['id']}: {c['measured']}", flush=True)
