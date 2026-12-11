@@ -1,5 +1,5 @@
-r"""Upgrade MAIN_INFRA_WHOLE v1.4.3 (restored 12 Campus Studio PBR materials + Engine V2 1st Floor)
-and integrate cleanly into the Full 8-Building UC Campus master (.blend ALL8 v2.0.3).
+r"""Upgrade MAIN_INFRA_WHOLE v1.4.4 (North trough inline concrete angle + 12 Campus PBR + Engine V2 1F)
+and integrate cleanly into the Full 8-Building UC Campus master (.blend ALL8 v2.0.4).
 
 Run headless via:
   "C:\Program Files\Blender Foundation\Blender 5.1\blender.exe" -b --factory-startup --python tools/v2_error_handlers/apply_main_infra_whole_pbr_and_combine.py
@@ -46,15 +46,15 @@ IN_MAIN_INFRA_V2_1F_BLEND = pathlib.Path(
 IN_WHOLE_BLEND = WHOLE_DIR / "MAIN_INFRA_WHOLE_Building.blend"
 OUT_WHOLE_GLB = WHOLE_DIR / "MAIN_INFRA_WHOLE_Building.glb"
 OUT_STANDALONE_PBR_BLEND = pathlib.Path(
-    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Whole-CleanPBR-v1.4.3-20261211.blend"
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Whole-CleanPBR-v1.4.4-20261211.blend"
 )
 IN_ALL8_V19_BLEND = pathlib.Path(
     r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v1.9.0-20261209.blend"
 )
 OUT_ALL8_V20_BLEND = pathlib.Path(
-    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.3-20261211.blend"
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.4-20261211.blend"
 )
-QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v143_qa\pbr")
+QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v144_qa\pbr")
 DUP_SUFFIX_RE = re.compile(r"\.\d{3}$")
 
 CAMPUS_ROT_RAD = math.pi * 0.5 + math.atan(1.0 / 3.0)
@@ -226,6 +226,98 @@ def _set_view3d_material_mode() -> None:
                         pass
 
 
+def _extend_north_trough_cover_inline_bmesh(obj: bpy.types.Object) -> tuple[int, int]:
+    """Extend North roof trough underside soffit (Z=29.75..30.00) flush to inner penthouse wall d=-13.756."""
+    nx, ny = 0.31622776601683794, 0.9486832980505138
+
+    def _y_on(x: float, d: float) -> float:
+        return (d - nx * x) / ny
+
+    d_pent_in = -13.756
+    d_pent_out = -13.282
+    d_parapet_in = -12.333
+    x_west, x_west_outer, x_east = 6.000, 6.250, 40.750
+    z_lo, z_hi = 29.750, 30.000
+
+    mat_idx = 0
+    for idx, m in enumerate(obj.data.materials):
+        if m and DUP_SUFFIX_RE.sub("", m.name).lower() == "minecraft_concrete_white_-1":
+            mat_idx = idx
+            break
+
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    lay = bm.faces.layers.int.get("smooth_pillar_flag")
+    bm.faces.ensure_lookup_table()
+
+    to_del = []
+    for f in bm.faces:
+        vs = np.array([v.co for v in f.verts])
+        z0, z1 = float(vs[:, 2].min()), float(vs[:, 2].max())
+        if z0 < 29.735 or z1 > 30.015:
+            continue
+        x0, x1 = float(vs[:, 0].min()), float(vs[:, 0].max())
+        if x0 < 5.95 or x1 > 40.80:
+            continue
+        d = vs[:, 0] * nx + vs[:, 1] * ny
+        if float(d.min()) >= -13.30 and float(d.max()) <= -12.32:
+            to_del.append(f)
+
+    n_removed = len(to_del)
+    if to_del:
+        bmesh.ops.delete(bm, geom=to_del, context="FACES")
+    loose_v = [v for v in bm.verts if not v.link_faces]
+    if loose_v:
+        bmesh.ops.delete(bm, geom=loose_v, context="VERTS")
+
+    p_wi = (x_west, _y_on(x_west, d_pent_in))
+    p_wtop_i = (x_west, _y_on(x_west, d_pent_out))
+    p_wo = (x_west_outer, _y_on(x_west_outer, d_parapet_in))
+    p_ei = (x_east, _y_on(x_east, d_pent_in))
+    p_etop_i = (x_east, _y_on(x_east, d_pent_out))
+    p_eo = (x_east, _y_on(x_east, d_parapet_in))
+
+    b_wi = bm.verts.new(Vector((p_wi[0], p_wi[1], z_lo)))
+    b_wo = bm.verts.new(Vector((p_wo[0], p_wo[1], z_lo)))
+    b_ei = bm.verts.new(Vector((p_ei[0], p_ei[1], z_lo)))
+    b_eo = bm.verts.new(Vector((p_eo[0], p_eo[1], z_lo)))
+
+    t_wi = bm.verts.new(Vector((p_wi[0], p_wi[1], z_hi)))
+    t_wtop_i = bm.verts.new(Vector((p_wtop_i[0], p_wtop_i[1], z_hi)))
+    t_wo = bm.verts.new(Vector((p_wo[0], p_wo[1], z_hi)))
+    t_ei = bm.verts.new(Vector((p_ei[0], p_ei[1], z_hi)))
+    t_etop_i = bm.verts.new(Vector((p_etop_i[0], p_etop_i[1], z_hi)))
+    t_eo = bm.verts.new(Vector((p_eo[0], p_eo[1], z_hi)))
+
+    def _add_quad(verts_q: list[bmesh.types.BMVert], target_n: Vector) -> None:
+        cr = (verts_q[1].co - verts_q[0].co).cross(verts_q[2].co - verts_q[0].co)
+        seq = list(reversed(verts_q)) if cr.dot(target_n) < 0.0 else verts_q
+        f = bm.faces.new(seq)
+        f.material_index = mat_idx
+        f.smooth = False
+        if lay is not None:
+            f[lay] = 0
+
+    w_edge = Vector((p_wo[0] - p_wi[0], p_wo[1] - p_wi[1], 0.0))
+    w_out = Vector((-w_edge.y, w_edge.x, 0.0))
+    if w_out.x > 0.0:
+        w_out = -w_out
+
+    _add_quad([b_wi, b_ei, b_eo, b_wo], Vector((0.0, 0.0, -1.0)))
+    _add_quad([t_wtop_i, t_wo, t_eo, t_etop_i], Vector((0.0, 0.0, 1.0)))
+    _add_quad([b_wi, b_ei, t_ei, t_wi], Vector((-nx, -ny, 0.0)))
+    _add_quad([b_wi, b_wo, t_wo, t_wi], w_out)
+    _add_quad([b_eo, b_ei, t_ei, t_eo], Vector((1.0, 0.0, 0.0)))
+
+    n_added = 5
+    bm.to_mesh(obj.data)
+    bm.free()
+    obj.data.update()
+    assert n_removed >= 2, f"Expected >= 2 old North trough cover faces removed, got {n_removed}"
+    print(f"  _extend_north_trough_cover_inline_bmesh: removed={n_removed}, added_quads={n_added}", flush=True)
+    return n_removed, n_added
+
+
 def _clean_whole_from_obj() -> bpy.types.Object:
     """Import clean_poly.obj (with all 25 original usemtl assignments) and run Blender Solutions 1+3+4."""
     print(f"[PBR 1/2] Importing authoritative clean_poly OBJ {IN_CLEAN_POLY_OBJ}", flush=True)
@@ -257,6 +349,8 @@ def _clean_whole_from_obj() -> bpy.types.Object:
     obj = bpy.context.active_object
     obj.name = "MAIN_INFRA_WHOLE_Building"
     obj.data.name = "MAIN_INFRA_WHOLE_Building_mesh"
+
+    _extend_north_trough_cover_inline_bmesh(obj)
 
     bm = bmesh.new()
     bm.from_mesh(obj.data)
@@ -502,6 +596,25 @@ def upgrade_standalone_pbr() -> dict[str, object]:
     for fn, eye, tgt, lens in standalone_shots:
         _aim(cam, eye, tgt, lens)
         bpy.context.scene.render.filepath = str(QA_PBR_DIR / fn)
+        bpy.ops.render.render(write_still=True)
+
+    # Dedicated Workbench cavity close-ups at exact user concrete-angle viewpoints
+    nx_a, ny_a = 0.31622776601683794, 0.9486832980505138
+
+    def _y_ang(x_val: float, d_val: float) -> float:
+        return (d_val - nx_a * x_val) / ny_a
+
+    sc = bpy.context.scene
+    sc.render.engine = "BLENDER_WORKBENCH"
+    sc.display.shading.light = "STUDIO"
+    sc.display.shading.color_type = "TEXTURE"
+    sc.display.shading.show_cavity = True
+    for fn, eye, tgt, lens in (
+        ("02i_standalone_concrete_angle_x30_to_x38.png", (30.0, _y_ang(30.0, -14.5), 28.0), (38.25, _y_ang(38.25, -12.8), 29.8), 35.0),
+        ("02j_standalone_concrete_angle_x34_to_x40.png", (34.0, _y_ang(34.0, -14.0), 28.5), (40.5, _y_ang(40.5, -12.8), 29.8), 35.0),
+    ):
+        _aim(cam, eye, tgt, lens)
+        sc.render.filepath = str(QA_PBR_DIR / fn)
         bpy.ops.render.render(write_still=True)
 
     return {

@@ -3251,12 +3251,12 @@ def repair_north_roof_ledge_and_parapet(
         x0, x1 = float(fpts[:, 0].min()), float(fpts[:, 0].max())
         mn = mesh.materials[int(mesh.face_material[fi])].lower()
 
-        # 1. Remove old Z=29.75..30.00 roof trough cover faces inside [d_pent_out, d_parapet_in]
+        # 1. Remove old Z=29.75..30.00 roof trough cover/step faces inside [d_pent_in, d_parapet_in]
         if (
             has_north_trough
             and z0 >= z_trough_lo - 0.015
             and z1 <= z_trough_hi + 0.015
-            and d0 >= d_pent_out - 0.005
+            and d0 >= d_pent_in - 0.005
             and d1 <= d_parapet_in + 0.005
             and t0 >= 10.45
             and t1 <= 47.60
@@ -3377,10 +3377,12 @@ def repair_north_roof_ledge_and_parapet(
 
     trough_added = 0
     if has_north_trough:
-        # Rebuild exact zero-gap Z=29.75..30.00 trough cover flush to [d_pent_out, d_parapet_in] and X_east
-        p_wi = np.array([x_west, _y_on(x_west, d_pent_out)], dtype=np.float64)
+        # Rebuild exact zero-gap Z=29.75..30.00 trough cover extended flush to inline penthouse inner edge d_pent_in
+        p_wi = np.array([x_west, _y_on(x_west, d_pent_in)], dtype=np.float64)
+        p_wtop_i = np.array([x_west, _y_on(x_west, d_pent_out)], dtype=np.float64)
         p_wo = np.array([x_west_outer, _y_on(x_west_outer, d_parapet_in)], dtype=np.float64)
-        p_ei = np.array([x_east, _y_on(x_east, d_pent_out)], dtype=np.float64)
+        p_ei = np.array([x_east, _y_on(x_east, d_pent_in)], dtype=np.float64)
+        p_etop_i = np.array([x_east, _y_on(x_east, d_pent_out)], dtype=np.float64)
         p_eo = np.array([x_east, _y_on(x_east, d_parapet_in)], dtype=np.float64)
 
         b_wi = np.array([p_wi[0], p_wi[1], z_trough_lo])
@@ -3389,15 +3391,17 @@ def repair_north_roof_ledge_and_parapet(
         b_eo = np.array([p_eo[0], p_eo[1], z_trough_lo])
 
         t_wi = np.array([p_wi[0], p_wi[1], z_trough_hi])
+        t_wtop_i = np.array([p_wtop_i[0], p_wtop_i[1], z_trough_hi])
         t_wo = np.array([p_wo[0], p_wo[1], z_trough_hi])
         t_ei = np.array([p_ei[0], p_ei[1], z_trough_hi])
+        t_etop_i = np.array([p_etop_i[0], p_etop_i[1], z_trough_hi])
         t_eo = np.array([p_eo[0], p_eo[1], z_trough_hi])
 
-        # Bottom soffit (-Z), Top cap (+Z), North outer (-n_ang against parapet? No: at d_parapet_in slab exterior faces +n_ang only if exposed, inner faces -n_ang!
-        # Exterior slab faces: bottom (-Z), top (+Z), inner step at d_pent_out (+n_ang), outer wall at d_parapet_in (-n_ang -> flush into inner parapet), West & East end caps)
+        # Bottom soffit (-Z) across [d_pent_in, d_parapet_in] & exterior top cap (+Z) strictly on [d_pent_out, d_parapet_in]
         trough_added += _emit_quad(b_wi, b_ei, b_eo, b_wo, np.array([0.0, 0.0, -1.0]), mat_idx)
-        trough_added += _emit_quad(t_wi, t_wo, t_eo, t_ei, np.array([0.0, 0.0, +1.0]), mat_idx)
-        trough_added += _emit_quad(b_wi, b_ei, t_ei, t_wi, np.array([nx, ny, 0.0]), mat_idx)
+        trough_added += _emit_quad(t_wtop_i, t_wo, t_eo, t_etop_i, np.array([0.0, 0.0, +1.0]), mat_idx)
+        # Inner inline vertical drop face at d_pent_in (normal facing South/inside -n_ang, coplanar with penthouse inner wall)
+        trough_added += _emit_quad(b_wi, b_ei, t_ei, t_wi, np.array([-nx, -ny, 0.0]), mat_idx)
         trough_added += _emit_quad(b_wo, b_eo, t_eo, t_wo, np.array([-nx, -ny, 0.0]), mat_idx)
         w_edge = p_wo - p_wi
         w_out = np.array([-w_edge[1], w_edge[0], 0.0])  # outward (pointing West away from slab)
