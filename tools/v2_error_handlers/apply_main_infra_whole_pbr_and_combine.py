@@ -1,9 +1,10 @@
-r"""Upgrade MAIN_INFRA_WHOLE v1.4.8 (1F Gym-MainInfra connector + North trough inline angle + 12 Campus PBR
+r"""Upgrade MAIN_INFRA_WHOLE v1.4.9 (1F Gym-MainInfra connector + North trough inline angle + 12 Campus PBR
 + SKP_Bridge_Only duplicate cleanup + 4F red track floor + West platform bridge + connected white ceilings)
-and integrate cleanly into the Full 8-Building UC Campus master (.blend ALL8 v2.0.9, campus-synced UVs
+and integrate cleanly into the Full 8-Building UC Campus master (.blend ALL8 v2.0.10, campus-synced UVs
 + NW handrail z-fight cleanup + PE1 flap fix + Courtyard granite alignment + 2F/3F West terrace 0-deg sync
-& parapet cap fix + BRS 5F bridge gap closure & BRS-MainInfra concrete wall cladding + Arch missing stair
-risers + campus-wide ceiling unification + white floor-line/coplanar dissolve + sharp_edge cleanup).
+& 3F West parapet stub cut/cap + 3F/2F seam Z-flatten/overlap trim + BRS 5F bridge gap closure &
+courtyard/BRS-MainInfra concrete wall cladding + Arch missing stair risers + campus-wide ceiling unification
++ white floor-line/coplanar dissolve + sharp_edge cleanup).
 
 Run headless via:
   "C:\Program Files\Blender Foundation\Blender 5.1\blender.exe" -b --factory-startup --python tools/v2_error_handlers/apply_main_infra_whole_pbr_and_combine.py
@@ -50,7 +51,7 @@ IN_MAIN_INFRA_V2_1F_BLEND = pathlib.Path(
 IN_WHOLE_BLEND = WHOLE_DIR / "MAIN_INFRA_WHOLE_Building.blend"
 OUT_WHOLE_GLB = WHOLE_DIR / "MAIN_INFRA_WHOLE_Building.glb"
 OUT_STANDALONE_PBR_BLEND = pathlib.Path(
-    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Whole-CleanPBR-v1.4.8-20261211.blend"
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Whole-CleanPBR-v1.4.9-20261212.blend"
 )
 OUT_CANONICAL_ALIAS_BLEND = pathlib.Path(
     r"D:\PROJECTS\06-Environment-Authoring\BLENDER\BUILDINGS\MAIN_INFRA_WHOLE_EngineV2.blend"
@@ -63,9 +64,9 @@ _IN_ALL8_ROOT = pathlib.Path(
 )
 IN_ALL8_V19_BLEND = _IN_ALL8_BASELINES if _IN_ALL8_BASELINES.is_file() else _IN_ALL8_ROOT
 OUT_ALL8_V20_BLEND = pathlib.Path(
-    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.9-20261211.blend"
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.10-20261212.blend"
 )
-QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v148_all8v209_qa\pbr")
+QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v149_all8v2010_qa\pbr")
 DUP_SUFFIX_RE = re.compile(r"\.\d{3}$")
 
 CAMPUS_ROT_RAD = math.pi * 0.5 + math.atan(1.0 / 3.0)
@@ -1816,9 +1817,39 @@ def _fix_all8_adjacent_seams(uc_tiles: dict[str, float]) -> dict[str, int]:
             xs = [p.x for p in pts]
             ys = [p.y for p in pts]
             zs = [p.z for p in pts]
-            if 43.05 <= min(xs) and max(xs) <= 44.16 and -588.90 <= min(ys) and max(ys) <= -572.90 and 48.20 <= min(zs) and max(zs) <= 68.30:
+            if 43.05 <= min(xs) and max(xs) <= 44.16 and -588.90 <= min(ys) and max(ys) <= -571.40 and 38.00 <= min(zs) and max(zs) <= 68.30:
                 f.material_index = idx_wh_m
                 recol.append(f)
+        if m_on == "MAIN_BUILDING":
+            # Bug 3 (v2.0.10): Close the courtyard ground-to-5F recessed wall hole behind BRS_1st_floor_obj parapet
+            # (x=[43.610, 44.160], y=[-575.147, -571.628/-571.811], z=[36.200, 54.200]) flush with BRS & MAIN_INFRA.
+            sw = (43.610, -575.147)
+            se = (44.160, -575.147)
+            ne = (44.160, -571.628)
+            nw = (43.610, -571.811)
+            z0, z1 = 36.200, 54.200
+            b_sw = bm.verts.new(mw_inv @ Vector((sw[0], sw[1], z0)))
+            b_se = bm.verts.new(mw_inv @ Vector((se[0], se[1], z0)))
+            b_ne = bm.verts.new(mw_inv @ Vector((ne[0], ne[1], z0)))
+            b_nw = bm.verts.new(mw_inv @ Vector((nw[0], nw[1], z0)))
+            t_sw = bm.verts.new(mw_inv @ Vector((sw[0], sw[1], z1)))
+            t_se = bm.verts.new(mw_inv @ Vector((se[0], se[1], z1)))
+            t_ne = bm.verts.new(mw_inv @ Vector((ne[0], ne[1], z1)))
+            t_nw = bm.verts.new(mw_inv @ Vector((nw[0], nw[1], z1)))
+            cy_wall_faces = []
+            for quad in (
+                (t_sw, t_se, t_ne, t_nw),
+                (b_sw, b_nw, b_ne, b_se),
+                (b_sw, b_se, t_se, t_sw),
+                (b_se, b_ne, t_ne, t_se),
+                (b_ne, b_nw, t_nw, t_ne),
+                (b_nw, b_sw, t_sw, t_nw),
+            ):
+                nf = bm.faces.new(quad)
+                nf.material_index = idx_wh_m
+                cy_wall_faces.append(nf)
+            bmesh.ops.recalc_face_normals(bm, faces=cy_wall_faces)
+            recol.extend(cy_wall_faces)
         if m_on == "Main_6ft_Floor_obj":
             # Build flush watertight concrete cladding box across the recessed 5F-6F bay (y=-586.80..-573.80, z=54.70..64.20)
             # at x=[43.36, 44.115] for y=[-586.80,-582.53] and y=[-582.53,-573.80] z=[59.20,64.20]
@@ -2015,6 +2046,291 @@ def _fix_all8_adjacent_seams(uc_tiles: dict[str, float]) -> dict[str, int]:
         bobj.data.update()
         print(f"  [BRS_AUDIT] {bobj.name:20s} polys={len(bobj.data.polygons)} removed={len(rem_f)}", flush=True)
 
+    # Fix B3 (v2.0.10): Bug 1 (3F West parapet protruding stub cut & cap flush at MAIN_INFRA West parapet)
+    # and Bug 2 (3F Z=44.200 & 2F Z=39.200 Main_* / MAIN_BUILDING ceramic floor Z-flatten & seam overlap trim).
+    counts["bug1_parapet_stub_cut"] = 0
+    counts["bug2_floor_seam_trimmed"] = 0
+    p_cut_3f = Vector((24.078, -544.459, 44.700))
+    n_in_3f = Vector((0.9486833, 0.3162278, 0.0)).normalized()
+    t_par_3f = Vector((-0.3162278, 0.9486833, 0.0)).normalized()
+
+    p_seam_3f = Vector((24.000, -544.618, 44.200))
+    p_seam_2f = Vector((21.628, -548.570, 39.200))
+    n_seam_north = Vector((-0.316228, 0.948683, 0.0)).normalized()
+
+    def _trim_flat_ceramic_seam(
+        ob: bpy.types.Object, target_z: float, seam_pt: Vector, seam_n_out: Vector
+    ) -> int:
+        bm = bmesh.new()
+        bm.from_mesh(ob.data)
+        mw = ob.matrix_world
+        mw_inv = mw.inverted()
+        rot_mw = mw.to_3x3()
+        idx_cer_f = _ensure_mat_slot(ob, "PBR_ARCH_uc_floor_ceramic_40cm")
+        cer_faces = []
+        for f in bm.faces:
+            if f.material_index != idx_cer_f:
+                continue
+            wn = (rot_mw @ f.normal).normalized()
+            if wn.z <= 0.85:
+                continue
+            w_vs = [mw @ v.co for v in f.verts]
+            zs = [p.z for p in w_vs]
+            avg_z = sum(zs) / len(zs)
+            if (target_z - 0.08) <= avg_z <= (target_z + 0.08) and (max(zs) - min(zs)) <= 0.08:
+                cer_faces.append(f)
+        if not cer_faces:
+            bm.free()
+            return 0
+        cer_set = set(cer_faces)
+        bnd_edges = [e for f in cer_faces for e in f.edges if any(lf not in cer_set for lf in e.link_faces)]
+        if bnd_edges:
+            bmesh.ops.split_edges(bm, edges=bnd_edges)
+        cer_verts = {v for f in cer_faces if f.is_valid for v in f.verts}
+        for v in cer_verts:
+            wco = mw @ v.co
+            v.co = mw_inv @ Vector((wco.x, wco.y, target_z))
+        # Isolate only ceramic faces near/north of the seam (within 4m south of seam) for safe bisect
+        seam_faces = [
+            f for f in cer_faces
+            if f.is_valid and max(((mw @ v.co - seam_pt).dot(seam_n_out)) for v in f.verts) > -4.0
+        ]
+        # Only bisect faces that actually cross or lie North of seam_pt
+        trim_faces = [
+            f for f in seam_faces
+            if max(((mw @ v.co - seam_pt).dot(seam_n_out)) for v in f.verts) > 0.002
+        ]
+        if trim_faces:
+            trim_set = set(trim_faces)
+            trim_bnd = [
+                e for f in trim_faces for e in f.edges
+                if any(lf not in trim_set for lf in e.link_faces)
+            ]
+            if trim_bnd:
+                bmesh.ops.split_edges(bm, edges=trim_bnd)
+            trim_edges = {e for f in trim_faces if f.is_valid for e in f.edges}
+            trim_verts = {v for f in trim_faces if f.is_valid for v in f.verts}
+            geom_t = [g for g in trim_faces if g.is_valid] + list(trim_edges) + list(trim_verts)
+            bmesh.ops.bisect_plane(
+                bm,
+                geom=geom_t,
+                plane_co=mw_inv @ seam_pt,
+                plane_no=(mw_inv.to_3x3() @ seam_n_out).normalized(),
+                clear_outer=True,
+                use_snap_center=False,
+            )
+            tiny_c = [f for f in bm.faces if f.is_valid and f in cer_set and f.calc_area() < 0.005]
+            if tiny_c:
+                bmesh.ops.delete(bm, geom=tiny_c, context="FACES")
+            surv_verts = [v for f in cer_faces if f.is_valid for v in f.verts]
+            surv_verts = list(dict.fromkeys(surv_verts))
+            if surv_verts:
+                bmesh.ops.remove_doubles(bm, verts=surv_verts, dist=0.001)
+            reproj = [f for f in cer_faces if f.is_valid and f.material_index == idx_cer_f]
+            if reproj:
+                _project_faces_campus_box_uv(
+                    bm, reproj, mw, uc_tiles.get("uc_floor_ceramic_40cm", 0.8), world_axis=True
+                )
+        else:
+            _project_faces_campus_box_uv(
+                bm, [f for f in cer_faces if f.is_valid], mw, uc_tiles.get("uc_floor_ceramic_40cm", 0.8), world_axis=True
+            )
+        _prune_loose_verts(bm)
+        bm.normal_update()
+        bm.to_mesh(ob.data)
+        bm.free()
+        assert not ob.data.validate(verbose=False), f"{ob.name} failed mesh.validate() after Bug 2 seam trim"
+        ob.data.update()
+        return len(trim_faces) + len(cer_faces)
+
+    m3_ob = bpy.data.objects.get("Main_3RD_Floor_obj1")
+    if m3_ob is not None and m3_ob.type == "MESH":
+        bm = bmesh.new()
+        bm.from_mesh(m3_ob.data)
+        mw = m3_ob.matrix_world
+        mw_inv = mw.inverted()
+        rot_mw = mw.to_3x3()
+        par_faces = []
+        for f in bm.faces:
+            m_f = m3_ob.data.materials[f.material_index] if 0 <= f.material_index < len(m3_ob.data.materials) else None
+            mn_f = m_f.name if m_f else ""
+            pts = [mw @ v.co for v in f.verts]
+            zs = [p.z for p in pts]
+            xs = [p.x for p in pts]
+            ys = [p.y for p in pts]
+            if not (min(xs) >= 14.5 and max(xs) <= 25.5 and min(ys) >= -556.0 and max(ys) <= -543.5):
+                continue
+            if max((p - p_cut_3f).dot(n_in_3f) for p in pts) <= 0.005:
+                continue
+            is_parapet_body = min(zs) >= 44.15 and 44.25 <= max(zs) <= 45.35
+            is_parapet_base = (
+                mn_f == "PBR_ARCH_uc_plinth_uc_darkgreen"
+                and min(zs) >= 43.15
+                and 44.15 <= max(zs) <= 44.25
+            )
+            if is_parapet_body or is_parapet_base:
+                par_faces.append(f)
+        if par_faces:
+            par_set = set(par_faces)
+            bnd = [e for f in par_faces for e in f.edges if any(lf not in par_set for lf in e.link_faces)]
+            if bnd:
+                bmesh.ops.split_edges(bm, edges=bnd)
+            par_edges = {e for f in par_faces if f.is_valid for e in f.edges}
+            par_verts = {v for f in par_faces if f.is_valid for v in f.verts}
+            geom_p = [f for f in par_faces if f.is_valid] + list(par_edges) + list(par_verts)
+            bmesh.ops.bisect_plane(
+                bm,
+                geom=geom_p,
+                plane_co=mw_inv @ p_cut_3f,
+                plane_no=(mw_inv.to_3x3() @ n_in_3f).normalized(),
+                clear_outer=True,
+                use_snap_center=False,
+            )
+            # Measure cut cross-section along t_par_3f to build clean closed end-cap quads
+            cut_pts = []
+            for v in bm.verts:
+                if not v.is_valid or not v.link_faces:
+                    continue
+                wco = mw @ v.co
+                if (
+                    abs((wco - p_cut_3f).dot(n_in_3f)) <= 0.02
+                    and 44.18 <= wco.z <= 45.22
+                    and 23.4 <= wco.x <= 24.6
+                    and -545.2 <= wco.y <= -543.8
+                ):
+                    cut_pts.append(wco)
+            if len(cut_pts) >= 4:
+                ts_lo = [((p - p_cut_3f).dot(t_par_3f)) for p in cut_pts if p.z <= 44.97]
+                ts_hi = [((p - p_cut_3f).dot(t_par_3f)) for p in cut_pts if p.z >= 44.93]
+                t_lo = (min(ts_lo), max(ts_lo)) if len(ts_lo) >= 2 else None
+                t_hi = (min(ts_hi), max(ts_hi)) if len(ts_hi) >= 2 else None
+                idx_dg_3f = _ensure_mat_slot(m3_ob, "PBR_ARCH_uc_plinth_uc_darkgreen")
+                idx_wh_3f = _ensure_mat_slot(m3_ob, "PBR_ARCH_uc_ext_harrison_white")
+                base_c = Vector((p_cut_3f.x, p_cut_3f.y, 0.0))
+                cap_dg = []
+                cap_wh = []
+                if t_lo and (t_lo[1] - t_lo[0]) > 0.05:
+                    q = [
+                        bm.verts.new(mw_inv @ (base_c + t_par_3f * t_lo[0] + Vector((0.0, 0.0, 44.200)))),
+                        bm.verts.new(mw_inv @ (base_c + t_par_3f * t_lo[1] + Vector((0.0, 0.0, 44.200)))),
+                        bm.verts.new(mw_inv @ (base_c + t_par_3f * t_lo[1] + Vector((0.0, 0.0, 44.950)))),
+                        bm.verts.new(mw_inv @ (base_c + t_par_3f * t_lo[0] + Vector((0.0, 0.0, 44.950)))),
+                    ]
+                    nf = bm.faces.new(q)
+                    if (rot_mw @ nf.normal).dot(n_in_3f) < 0:
+                        nf.normal_flip()
+                    nf.material_index = idx_dg_3f
+                    cap_dg.append(nf)
+                if t_hi and (t_hi[1] - t_hi[0]) > 0.05:
+                    q = [
+                        bm.verts.new(mw_inv @ (base_c + t_par_3f * t_hi[0] + Vector((0.0, 0.0, 44.950)))),
+                        bm.verts.new(mw_inv @ (base_c + t_par_3f * t_hi[1] + Vector((0.0, 0.0, 44.950)))),
+                        bm.verts.new(mw_inv @ (base_c + t_par_3f * t_hi[1] + Vector((0.0, 0.0, 45.200)))),
+                        bm.verts.new(mw_inv @ (base_c + t_par_3f * t_hi[0] + Vector((0.0, 0.0, 45.200)))),
+                    ]
+                    nf = bm.faces.new(q)
+                    if (rot_mw @ nf.normal).dot(n_in_3f) < 0:
+                        nf.normal_flip()
+                    nf.material_index = idx_wh_3f
+                    cap_wh.append(nf)
+                if cap_dg:
+                    _project_faces_campus_box_uv(
+                        bm, cap_dg, mw, uc_tiles.get("uc_plinth_uc_darkgreen", 2.4), world_axis=False
+                    )
+                if cap_wh:
+                    _project_faces_campus_box_uv(
+                        bm, cap_wh, mw, uc_tiles.get("uc_ext_harrison_white", 2.4), world_axis=False
+                    )
+            counts["bug1_parapet_stub_cut"] += len(par_faces)
+        _prune_loose_verts(bm)
+        bm.normal_update()
+        bm.to_mesh(m3_ob.data)
+        bm.free()
+        assert not m3_ob.data.validate(verbose=False), "Main_3RD_Floor_obj1 failed mesh.validate() after Bug 1 cut"
+        m3_ob.data.update()
+        counts["bug2_floor_seam_trimmed"] += _trim_flat_ceramic_seam(m3_ob, 44.200, p_seam_3f, n_seam_north)
+        # Fill the 10cm 3F floor trench exposed after cutting the parapet base stub (p2911/p2917) back to p_cut_3f
+        bm_f = bmesh.new()
+        bm_f.from_mesh(m3_ob.data)
+        mw_f = m3_ob.matrix_world
+        mw_f_inv = mw_f.inverted()
+        rot_f = mw_f.to_3x3()
+        idx_cer_3f = _ensure_mat_slot(m3_ob, "PBR_ARCH_uc_floor_ceramic_40cm")
+        trench_pts = (
+            Vector((23.8830, -544.8046, 44.2000)),
+            Vector((25.3552, -544.2941, 44.2000)),
+            Vector((25.3552, -544.1663, 44.2000)),
+            Vector((23.9998, -544.6176, 44.2000)),
+        )
+        trench_vs = [bm_f.verts.new(mw_f_inv @ p) for p in trench_pts]
+        nf_trench = bm_f.faces.new(trench_vs)
+        if (rot_f @ nf_trench.normal).z < 0:
+            nf_trench.normal_flip()
+        nf_trench.material_index = idx_cer_3f
+        _project_faces_campus_box_uv(
+            bm_f, [nf_trench], mw_f, uc_tiles.get("uc_floor_ceramic_40cm", 0.8), world_axis=True
+        )
+        weld_vs = [
+            v for v in bm_f.verts
+            if v.is_valid and (23.7 <= (mw_f @ v.co).x <= 25.5 and -545.0 <= (mw_f @ v.co).y <= -544.0 and abs((mw_f @ v.co).z - 44.200) <= 0.02)
+        ]
+        if weld_vs:
+            bmesh.ops.remove_doubles(bm_f, verts=weld_vs, dist=0.001)
+        _prune_loose_verts(bm_f)
+        bm_f.normal_update()
+        bm_f.to_mesh(m3_ob.data)
+        bm_f.free()
+        assert not m3_ob.data.validate(verbose=False), "Main_3RD_Floor_obj1 failed mesh.validate() after Bug 1 trench fill"
+        m3_ob.data.update()
+        counts["bug1_parapet_stub_cut"] += 1
+
+    mb_b3 = bpy.data.objects.get("MAIN_BUILDING")
+    if mb_b3 is not None and mb_b3.type == "MESH":
+        bm = bmesh.new()
+        bm.from_mesh(mb_b3.data)
+        mw = mb_b3.matrix_world
+        rot_mw = mw.to_3x3()
+        idx_cer_mb3 = _ensure_mat_slot(mb_b3, "PBR_ARCH_uc_floor_ceramic_40cm")
+        del_mb = []
+        for f in bm.faces:
+            pts = [mw @ v.co for v in f.verts]
+            xs = [p.x for p in pts]
+            ys = [p.y for p in pts]
+            zs = [p.z for p in pts]
+            if (
+                min(zs) >= 44.18
+                and max(zs) <= 45.35
+                and min(xs) >= 24.80
+                and max(xs) <= 25.20
+                and min(ys) >= -544.40
+                and max(ys) <= -543.90
+            ):
+                del_mb.append(f)
+                continue
+            if (
+                f.material_index == idx_cer_mb3
+                and (rot_mw @ f.normal).normalized().z > 0.85
+                and 44.15 <= (sum(zs) / len(zs)) <= 44.25
+                and min(xs) >= 17.5
+                and max(xs) <= 26.0
+                and min(ys) >= -547.5
+                and max(ys) <= -543.5
+            ):
+                del_mb.append(f)
+        if del_mb:
+            bmesh.ops.delete(bm, geom=del_mb, context="FACES")
+            counts["bug1_parapet_stub_cut"] += len(del_mb)
+        _prune_loose_verts(bm)
+        bm.normal_update()
+        bm.to_mesh(mb_b3.data)
+        bm.free()
+        assert not mb_b3.data.validate(verbose=False), "MAIN_BUILDING failed mesh.validate() after Bug 1/2 cleanup"
+        mb_b3.data.update()
+
+    m2_ob = bpy.data.objects.get("Main_2nd_Floor_obj")
+    if m2_ob is not None and m2_ob.type == "MESH":
+        counts["bug2_floor_seam_trimmed"] += _trim_flat_ceramic_seam(m2_ob, 39.200, p_seam_2f, n_seam_north)
+
     print(f"[ALL8 SEAM FIXES] {counts}", flush=True)
     return counts
 
@@ -2130,13 +2446,13 @@ def _fix_all8_campus_wide_cleanup(scene: bpy.types.Scene, uc_tiles: dict[str, fl
             if f.material_index != idx_cer:
                 continue
             wn = (rot_mw @ f.normal).normalized()
-            if wn.z < 0.92:
+            if wn.z < 0.90:
                 continue
             w_vs = [mw @ v.co for v in f.verts]
             zc = sum(p.z for p in w_vs) / len(w_vs)
             best_cz = min(canon_floor_zs, key=lambda cz: abs(cz - zc))
             d = abs(zc - best_cz)
-            if 0.0005 < d <= 0.025 and (max(p.z for p in w_vs) - min(p.z for p in w_vs)) <= 0.025:
+            if 0.0005 < d <= 0.050 and (max(p.z for p in w_vs) - min(p.z for p in w_vs)) <= 0.050:
                 snap_targets_f.append((f, best_cz))
                 for e in f.edges:
                     for lf in e.link_faces:
@@ -2154,7 +2470,7 @@ def _fix_all8_campus_wide_cleanup(scene: bpy.types.Scene, uc_tiles: dict[str, fl
                 continue
             for v in f.verts:
                 wco = mw @ v.co
-                if abs(wco.z - best_cz) <= 0.028:
+                if abs(wco.z - best_cz) <= 0.055:
                     v.co = mw_inv @ Vector((wco.x, wco.y, best_cz))
             stats["ceramic_floor_z_snapped"] += 1
         bm.normal_update()
