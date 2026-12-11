@@ -44,10 +44,12 @@ This checklist makes you apply them before the first line of code, and again bef
   and paste its verdict.
 - Your report lists every rule from §3-6 that the change touches, and the measurement for each.
 
-## Whole-Building Clean Planar Boolean v1.3.0 Laws (`engine/fixes/planar_architectural_clean.py`)
+## Whole-Building Clean Planar Boolean v1.4.1 Laws (`engine/fixes/planar_architectural_clean.py`)
 
 - **`EXP_OUTSIDE` + `_protect_axis_quad_pairs`**: Never purge `128`-dir `EXP_OUTSIDE` faces or drop one half-triangle of an axis-aligned 2-triangle quad sharing a diagonal edge (`east_tower_x49_diag_edges == 0`).
-- **Mitre-Safe Snap Close (`_safe_snap_close`, `mitre_limit=5.0`)**: Only accept `buffer(+eps).buffer(-eps)` when `closed_area >= 0.95 * orig_area`, and never run `.simplify()` independently per piece after `_slice_polygon_hole_free` (`100.00%` outer facade, `0` torn seams).
+- **Mitre-Safe Snap Close (`_safe_snap_close`, `mitre_limit=5.0`)**: Only accept `buffer(+eps).buffer(-eps)` when `closed_area >= 0.95 * orig_area`, and never run `.simplify()` independently per piece after `_slice_polygon_hole_free` (`99.99–100.00%` outer facade, `0` torn seams).
 - **Memory-Bounded Embree (`_ChunkedEmbreeCaster`, `chunk_size=131072`)**: Run `compute_whole_building_visibility` before allocating strict-visibility casters/sample arrays on `400k+`-tri intact buildings.
 - **Smooth 32-Seg Circular Pillars & 4-Pass `flicker_pairs` Convergence**: Keep `use_smooth=True` strictly on `g SMOOTH_PILLARS`, inset healed floor-crack rings `-0.0002 m`, and converge `remove_coplanar_overlaps(rebuild=True, dist_tol=0.12, allow_same_plane_back_to_back=False)` + `flicker_pairs` victim resolver (`0` diff / `0` same, `0` reversed, `0` slivers, `0` floor cracks).
-- **Harness² Edit-Mode Gate + Mesh Baker 3.40.2 (Paid)**: Enforce `measure_clean_poly_edit_mode_probes`, `invalid=False`, `has_sharp_attr=0`, 6-view wireframe QA, live `JevDecider`, and Opaque Atlas + Transparent Glass bucketing (`<= 2` draw calls).
+- **`1 mm` Weld + Exterior-Guarded Micro-Fragment Purge (`purge_loose_micro_fragments`)**: Always pass `weld_tol_m=0.001, protect_exterior=True` and invoke BEFORE `finalize_planar_parity_and_heal` so real `EXP_OUTSIDE` louver trim caps are never deleted and face winding is re-verified (`0` torn seams, `0` reversed normals).
+- **Harness² Edit-Mode Gate + Mesh Baker 3.40.2 (Paid)**: Enforce `measure_clean_poly_edit_mode_probes`, `invalid=False`, `has_sharp_attr=0`, wireframe + PBR QA renders, live `JevDecider`, and Opaque Atlas + Transparent Glass bucketing (`<= 2` draw calls).
+- **Post-Blender `zeux/meshoptimizer` (`gltfpack v1.3`) Boundary**: Use `D:/PROJECTS/01-Corllenium-Agent-Hub/bin/gltfpack.ps1` (`D:\SOFTWARE\MESHOPTIMIZER\gltfpack.exe`) **strictly post-Blender on exported `.glb` deliverables** (`web-compat`, `web-meshopt`, `unity-lod`); NEVER run pre-Blender on raw `.obj` or master `.blend` quads.
