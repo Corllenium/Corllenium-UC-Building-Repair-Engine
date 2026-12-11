@@ -1,5 +1,5 @@
-"""Upgrade MAIN_INFRA_WHOLE v1.4.0 to Campus Studio PBR (matched to all 25 original textures)
-and integrate cleanly into the Full 8-Building UC Campus master (.blend ALL8 v2.0.0).
+"""Upgrade MAIN_INFRA_WHOLE v1.4.2 to Campus Studio PBR (matched to all 25 original textures)
+and integrate cleanly into the Full 8-Building UC Campus master (.blend ALL8 v2.0.2).
 
 Run headless via:
   "C:\Program Files\Blender Foundation\Blender 5.1\blender.exe" -b --factory-startup --python tools/v2_error_handlers/apply_main_infra_whole_pbr_and_combine.py
@@ -42,15 +42,15 @@ WHOLE_DIR = pathlib.Path(
 IN_WHOLE_BLEND = WHOLE_DIR / "MAIN_INFRA_WHOLE_Building.blend"
 OUT_WHOLE_GLB = WHOLE_DIR / "MAIN_INFRA_WHOLE_Building.glb"
 OUT_STANDALONE_PBR_BLEND = pathlib.Path(
-    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Whole-CleanPBR-v1.4.1-20261210.blend"
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Whole-CleanPBR-v1.4.2-20261211.blend"
 )
 IN_ALL8_V19_BLEND = pathlib.Path(
     r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v1.9.0-20261209.blend"
 )
 OUT_ALL8_V20_BLEND = pathlib.Path(
-    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.1-20261210.blend"
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.2-20261211.blend"
 )
-QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v141_qa\pbr")
+QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v142_qa\pbr")
 DUP_SUFFIX_RE = re.compile(r"\.\d{3}$")
 
 # Exact 25-material original-texture-faithful PBR map (based on measured sRGB & architectural role)
@@ -306,6 +306,10 @@ def upgrade_standalone_pbr() -> dict[str, object]:
 
     _aim(cam, (46.0, -17.0, 36.2), (28.0, -24.5, 33.4), 38.0)
     bpy.context.scene.render.filepath = str(QA_PBR_DIR / "02d_standalone_pbr_north_parapet_green_roof.png")
+    bpy.ops.render.render(write_still=True)
+
+    _aim(cam, (46.4, -15.0, 14.3), (45.05, -16.40, 14.0), 60.0)
+    bpy.context.scene.render.filepath = str(QA_PBR_DIR / "02e_standalone_pbr_east_groove_corner_45_m16.png")
     bpy.ops.render.render(write_still=True)
 
     return {

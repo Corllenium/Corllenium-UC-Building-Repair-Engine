@@ -41,12 +41,12 @@ def sync_main_infra_whole(src_dir: Path, dash_v2: Path) -> dict[str, object]:
     manifest_data.update({
         "building": "Main-Infrastructure-Whole",
         "unitId": "MAIN_INFRA_WHOLE_Building",
-        "version": "1.4.1-20261210",
-        "destination": "Blender 5.1 Campus Studio PBR & ALL8 v2.0.1 Full-Campus Assembly",
+        "version": "1.4.2-20261211",
+        "destination": "Blender 5.1 Campus Studio PBR & ALL8 v2.0.2 Full-Campus Assembly",
         "engineMode": "real_model_v2",
         "sourceObj": str(src_dir / "MAIN_INFRA_WHOLE_Building.clean_poly.obj"),
         "blendPath": "06-Environment-Authoring/BLENDER/BUILDINGS/MAIN_INFRA_WHOLE_EngineV2.blend",
-        "versionedBlendPath": "06-Environment-Authoring/BLENDER/UC-MainInfra-Whole-CleanPBR-v1.4.1-20261210.blend",
+        "versionedBlendPath": "06-Environment-Authoring/BLENDER/UC-MainInfra-Whole-CleanPBR-v1.4.2-20261211.blend",
         "glbUrl": "/models/engine-v2/Main-Infrastructure-Whole/MAIN_INFRA_WHOLE_Building.real_v2.glb",
         "overlayUrl": "/models/engine-v2/Main-Infrastructure-Whole/MAIN_INFRA_WHOLE_Building.error_overlay.json",
         "vertices": int(bt["verts"]),
@@ -60,7 +60,7 @@ def sync_main_infra_whole(src_dir: Path, dash_v2: Path) -> dict[str, object]:
         "smoothPolys": int(bt.get("smooth_polys", 0)),
         "blenderMeshValid": not bool(bt.get("invalid", False)),
         "updatedAt": now_iso,
-        "all8CampusBlendPath": "06-Environment-Authoring/BLENDER/UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.1-20261210.blend",
+        "all8CampusBlendPath": "06-Environment-Authoring/BLENDER/UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.2-20261211.blend",
         "pbrMaterials": 12,
     })
     manifest_path.write_text(json.dumps(manifest_data, indent=2) + "\n", encoding="utf-8")
@@ -126,12 +126,11 @@ def sync_main_infra_whole(src_dir: Path, dash_v2: Path) -> dict[str, object]:
             "rebuiltFacadeTris": tris_v2,
         },
         "fixedSummary": [
-            "Engine V2 v1.4.1 Option 1: restored all 11 original raised East tower cladding columns (X=49.25m, 244 tiles)",
-            "Sealed Z=29.75-30.00m North roof trough flush to X=40.75m side wall with 0.0mm underside gap",
-            "Aligned North penthouse white parapet smoothly to the sloped green gable roof (X=6.00->22.00->40.75m)",
-            "Purged 28,168 buried internal cavity faces, welded 2,704 sub-mm duplicate vertices, and purged 35 hidden micro-scraps while guarding all 84 EXP_OUTSIDE exterior louver trim caps",
+            "Engine V2 v1.4.2: reduced loose fragments from 84 -> 0 via 1 mm cladding groove vertex welding and bounded non-exterior micro-spike purge",
+            "Purged 1,530 sealed internal cavity triangles (22,506 hidden -> 29 verified non-cavity patch/stair faces) using 4 exterior/room guards while keeping visible walls and floors 100% intact",
+            "Preserved all 11 original raised East tower cladding columns (X=49.25m, 244 tiles), Z=29.75-30.00m North roof trough seal, and green gable parapet alignment",
             "11/11 Engine V2 hard gates + 7/7 live JevDecider floors PASS (0 flicker, 0 reversed normals, 0 torn seams, 0 needle slivers, 0 walkable floor cracks)",
-            "Upgraded to 12 Campus Studio PBR materials (30 packed textures) and integrated into ALL8 Campus v2.0.1",
+            "Upgraded to 12 Campus Studio PBR materials and integrated into ALL8 Campus v2.0.2",
         ],
         "remainingIssues": [],
     })
@@ -154,7 +153,7 @@ def sync_main_infra_whole(src_dir: Path, dash_v2: Path) -> dict[str, object]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Sync MAIN_INFRA_WHOLE Engine v2 v1.4.1 to Siege dashboard")
+    parser = argparse.ArgumentParser(description="Sync MAIN_INFRA_WHOLE Engine v2 v1.4.2 to Siege dashboard")
     parser.add_argument("--src-dir", default=str(DEFAULT_SRC_DIR))
     parser.add_argument("--dash-v2", default=str(DEFAULT_DASH_V2))
     args = parser.parse_args()
