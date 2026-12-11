@@ -435,12 +435,23 @@ def test_repair_north_roof_ledge_and_parapet_closes_trough_and_slopes_parapet() 
     pos = np.asarray(out.positions, dtype=np.float64)
     fv = np.asarray(out.face_v, dtype=np.int64)
     pts = pos[fv]
-    # Zero gap at d=-13.282 and trough reaches X=40.75 side shape
+    # Zero gap & flush inline extension to d=-13.756 (inner penthouse wall) and X=40.75 side shape
     trough_bot = pts[np.abs(pts[:, :, 2].mean(axis=1) - 29.75) < 0.01]
     assert trough_bot[:, :, 0].max() >= 40.749
     d_bot = trough_bot[:, :, 0] * nx + trough_bot[:, :, 1] * ny
-    assert abs(float(d_bot.min()) - (-13.282)) < 0.002
+    assert abs(float(d_bot.min()) - (-13.756)) < 0.002
     assert abs(float(d_bot.max()) - (-12.333)) < 0.002
+    # Assert no face with Z_max <= 30.005 lies on d_pent_out=-13.282 with normal (+nx, +ny, 0)
+    for fi in range(out.n_faces):
+        fpts = pts[fi]
+        if float(fpts[:, 2].max()) <= 30.005:
+            df = fpts[:, 0] * nx + fpts[:, 1] * ny
+            cr = np.cross(fpts[1] - fpts[0], fpts[2] - fpts[0])
+            cl = float(np.linalg.norm(cr))
+            if cl > 1e-9:
+                fn = cr / cl
+                is_old_step = abs(float(df.min()) - (-13.282)) < 0.002 and abs(float(df.max()) - (-13.282)) < 0.002
+                assert not (is_old_step and (fn[0] * nx + fn[1] * ny) > 0.9), "Old d=-13.282 step face must not exist"
     # Ridge peak X=22.0 reaches Z=34.000 smoothly
     assert abs(float(pts[:, :, 2].max()) - 34.000) < 0.002
 

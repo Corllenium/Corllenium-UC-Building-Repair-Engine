@@ -1,4 +1,4 @@
-"""Sync verified MAIN_INFRA_WHOLE Engine v2 v1.4.3 artifacts to the Siege dashboard."""
+"""Sync verified MAIN_INFRA_WHOLE Engine v2 v1.4.4 artifacts to the Siege dashboard."""
 from __future__ import annotations
 
 import argparse
@@ -16,12 +16,12 @@ DEFAULT_DASH_V2 = Path(
 
 
 DEFAULT_PBR_SUMMARY = Path(
-    r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v143_qa\pbr\pbr_and_combine_summary.json"
+    r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v144_qa\pbr\pbr_and_combine_summary.json"
 )
 
 
 def sync_main_infra_whole(src_dir: Path, dash_v2: Path) -> dict[str, object]:
-    """Copy MAIN_INFRA_WHOLE v1.4.3 GLB + error overlay and update manifest & index.json."""
+    """Copy MAIN_INFRA_WHOLE v1.4.4 GLB + error overlay and update manifest & index.json."""
     report = json.loads((src_dir / "v2_integrity_report.json").read_text(encoding="utf-8"))
     dest_dir = dash_v2 / "Main-Infrastructure-Whole"
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -47,12 +47,12 @@ def sync_main_infra_whole(src_dir: Path, dash_v2: Path) -> dict[str, object]:
     manifest_data.update({
         "building": "Main-Infrastructure-Whole",
         "unitId": "MAIN_INFRA_WHOLE_Building",
-        "version": "1.4.3-20261211",
-        "destination": "Blender 5.1 Campus Studio PBR & ALL8 v2.0.3 Full-Campus Assembly",
+        "version": "1.4.4-20261211",
+        "destination": "Blender 5.1 Campus Studio PBR & ALL8 v2.0.4 Full-Campus Assembly",
         "engineMode": "real_model_v2",
         "sourceObj": str(src_dir / "MAIN_INFRA_WHOLE_Building.clean_poly.obj"),
         "blendPath": "06-Environment-Authoring/BLENDER/BUILDINGS/MAIN_INFRA_WHOLE_EngineV2.blend",
-        "versionedBlendPath": "06-Environment-Authoring/BLENDER/UC-MainInfra-Whole-CleanPBR-v1.4.3-20261211.blend",
+        "versionedBlendPath": "06-Environment-Authoring/BLENDER/UC-MainInfra-Whole-CleanPBR-v1.4.4-20261211.blend",
         "glbUrl": "/models/engine-v2/Main-Infrastructure-Whole/MAIN_INFRA_WHOLE_Building.real_v2.glb",
         "overlayUrl": "/models/engine-v2/Main-Infrastructure-Whole/MAIN_INFRA_WHOLE_Building.error_overlay.json",
         "vertices": int(pbr_summary.get("verts") or bt["verts"]),
@@ -66,7 +66,7 @@ def sync_main_infra_whole(src_dir: Path, dash_v2: Path) -> dict[str, object]:
         "smoothPolys": int(pbr_summary.get("smooth_polys") or bt.get("smooth_polys", 0)),
         "blenderMeshValid": not bool(bt.get("invalid", False)),
         "updatedAt": now_iso,
-        "all8CampusBlendPath": "06-Environment-Authoring/BLENDER/UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.3-20261211.blend",
+        "all8CampusBlendPath": "06-Environment-Authoring/BLENDER/UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.4-20261211.blend",
         "pbrMaterials": len(pbr_summary.get("pbr_materials") or []) or 12,
     })
     manifest_path.write_text(json.dumps(manifest_data, indent=2) + "\n", encoding="utf-8")
@@ -132,11 +132,11 @@ def sync_main_infra_whole(src_dir: Path, dash_v2: Path) -> dict[str, object]:
             "rebuiltFacadeTris": tris_v2,
         },
         "fixedSummary": [
-            "Engine V2 v1.4.3: fetched & cleaned Engine V2 1st floor (Main_Infrustructure_1st_floor, Z=30.20-35.20m) at exact 0.0000m alignment into unified 1F-7F MAIN_INFRA_WHOLE_Building and removed old broken 1F from ALL8 v2.0.3",
-            "Fixed materials.clear() material-index wipe bug so all 25 original usemtl assignments map cleanly onto all 12 Campus Studio PBR materials (green roof, darkgreen plinth, dark anodized metal, ceramic floors, wood, granite, amber, charcoal, sage green, glass) with building-local metric UVs",
+            "Engine V2 v1.4.4: extended North roof trough underside concrete cover (Z=29.75m) flush to the inline inner penthouse wall (d=-13.756m), eliminating the 0.25m recessed step for one clean 90-degree corner",
+            "Engine V2 v1.4.3: merged Engine V2 1st floor (Main_Infrustructure_1st_floor, Z=30.20-35.20m) at exact 0.0000m alignment into unified 1F-7F MAIN_INFRA_WHOLE_Building and removed old broken 1F from ALL8 v2.0.4",
+            "Restored all 25 original usemtl assignments onto all 12 Campus Studio PBR materials (30 packed textures) with building-local metric UVs",
             "Engine V2 v1.4.2 geometry fixes: loose fragments 84 -> 0 and buried internal cavity triangles 22,506 -> 29 verified non-cavity faces while keeping visible walls and floors 100% intact",
             "11/11 Engine V2 hard gates + 7/7 live JevDecider floors PASS (0 flicker, 0 reversed normals, 0 torn seams, 0 needle slivers, 0 walkable floor cracks)",
-            "Integrated unified 1F-7F Campus Studio PBR mesh into ALL8 Campus v2.0.3",
         ],
         "remainingIssues": [],
     })
@@ -159,7 +159,7 @@ def sync_main_infra_whole(src_dir: Path, dash_v2: Path) -> dict[str, object]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Sync MAIN_INFRA_WHOLE Engine v2 v1.4.3 to Siege dashboard")
+    parser = argparse.ArgumentParser(description="Sync MAIN_INFRA_WHOLE Engine v2 v1.4.4 to Siege dashboard")
     parser.add_argument("--src-dir", default=str(DEFAULT_SRC_DIR))
     parser.add_argument("--dash-v2", default=str(DEFAULT_DASH_V2))
     args = parser.parse_args()
