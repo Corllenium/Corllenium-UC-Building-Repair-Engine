@@ -16,7 +16,7 @@ DEFAULT_DASH_V2 = Path(
 
 
 DEFAULT_PBR_SUMMARY = Path(
-    r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v145_qa\pbr\pbr_and_combine_summary.json"
+    r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v145_all8v206_qa\pbr\pbr_and_combine_summary.json"
 )
 
 
@@ -48,7 +48,7 @@ def sync_main_infra_whole(src_dir: Path, dash_v2: Path) -> dict[str, object]:
         "building": "Main-Infrastructure-Whole",
         "unitId": "MAIN_INFRA_WHOLE_Building",
         "version": "1.4.5-20261211",
-        "destination": "Blender 5.1 Campus Studio PBR & ALL8 v2.0.5 Full-Campus Assembly",
+        "destination": "Blender 5.1 Campus Studio PBR & ALL8 v2.0.6 Full-Campus Assembly",
         "engineMode": "real_model_v2",
         "sourceObj": str(src_dir / "MAIN_INFRA_WHOLE_Building.clean_poly.obj"),
         "blendPath": "06-Environment-Authoring/BLENDER/BUILDINGS/MAIN_INFRA_WHOLE_EngineV2.blend",
@@ -66,7 +66,7 @@ def sync_main_infra_whole(src_dir: Path, dash_v2: Path) -> dict[str, object]:
         "smoothPolys": int(pbr_summary.get("smooth_polys") or bt.get("smooth_polys", 0)),
         "blenderMeshValid": not bool(bt.get("invalid", False)),
         "updatedAt": now_iso,
-        "all8CampusBlendPath": "06-Environment-Authoring/BLENDER/UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.5-20261211.blend",
+        "all8CampusBlendPath": "06-Environment-Authoring/BLENDER/UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.6-20261211.blend",
         "pbrMaterials": len(pbr_summary.get("pbr_materials") or []) or 12,
     })
     manifest_path.write_text(json.dumps(manifest_data, indent=2) + "\n", encoding="utf-8")
