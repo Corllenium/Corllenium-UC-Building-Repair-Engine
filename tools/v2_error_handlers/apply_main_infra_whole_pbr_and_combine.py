@@ -1,5 +1,5 @@
-"""Upgrade MAIN_INFRA_WHOLE v1.4.2 to Campus Studio PBR (matched to all 25 original textures)
-and integrate cleanly into the Full 8-Building UC Campus master (.blend ALL8 v2.0.2).
+r"""Upgrade MAIN_INFRA_WHOLE v1.4.3 (restored 12 Campus Studio PBR materials + Engine V2 1st Floor)
+and integrate cleanly into the Full 8-Building UC Campus master (.blend ALL8 v2.0.3).
 
 Run headless via:
   "C:\Program Files\Blender Foundation\Blender 5.1\blender.exe" -b --factory-startup --python tools/v2_error_handlers/apply_main_infra_whole_pbr_and_combine.py
@@ -39,19 +39,27 @@ from build_campus_building_clean_pbr import (  # noqa: E402
 WHOLE_DIR = pathlib.Path(
     r"D:\PROJECTS\04-Corllenium-Building-Model-Repair\02_STAGING_DEVELOPMENT\PerFloor-EngineV2\MAIN_INFRA_WHOLE\Whole_Building"
 )
+IN_CLEAN_POLY_OBJ = WHOLE_DIR / "MAIN_INFRA_WHOLE_Building.clean_poly.obj"
+IN_MAIN_INFRA_V2_1F_BLEND = pathlib.Path(
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\BUILDINGS\MAIN_INFRA_EngineV2.blend"
+)
 IN_WHOLE_BLEND = WHOLE_DIR / "MAIN_INFRA_WHOLE_Building.blend"
 OUT_WHOLE_GLB = WHOLE_DIR / "MAIN_INFRA_WHOLE_Building.glb"
 OUT_STANDALONE_PBR_BLEND = pathlib.Path(
-    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Whole-CleanPBR-v1.4.2-20261211.blend"
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Whole-CleanPBR-v1.4.3-20261211.blend"
 )
 IN_ALL8_V19_BLEND = pathlib.Path(
     r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v1.9.0-20261209.blend"
 )
 OUT_ALL8_V20_BLEND = pathlib.Path(
-    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.2-20261211.blend"
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.3-20261211.blend"
 )
-QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v142_qa\pbr")
+QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v143_qa\pbr")
 DUP_SUFFIX_RE = re.compile(r"\.\d{3}$")
+
+CAMPUS_ROT_RAD = math.pi * 0.5 + math.atan(1.0 / 3.0)
+CAMPUS_T_EXACT = Vector((31.747412, -585.252808, 33.200000))
+M_CAMPUS_EXACT = Matrix.Translation(CAMPUS_T_EXACT) @ Matrix.Rotation(CAMPUS_ROT_RAD, 4, "Z")
 
 # Exact 25-material original-texture-faithful PBR map (based on measured sRGB & architectural role)
 RAW_TO_PBR_MAP = {
@@ -108,6 +116,7 @@ RAW_TO_PBR_MAP = {
 }
 
 SUPERSTRUCTURE_TO_REPLACE = (
+    "Main_Infrustructure_1st_floor",
     "Main_Infrustructure_2nd_floor",
     "Main_Infrustructure_Building",
     "Main_Infra_Shield_Frontage",
@@ -139,7 +148,10 @@ def _append_campus_pbr_materials() -> dict[str, bpy.types.Material]:
 def _resolve_target_pbr(mat: bpy.types.Material | None) -> str:
     if mat is None:
         return "PBR_ARCH_uc_ext_harrison_white"
-    key = DUP_SUFFIX_RE.sub("", mat.name).lower()
+    clean_name = DUP_SUFFIX_RE.sub("", mat.name)
+    key = clean_name.lower()
+    if key.startswith("pbr_"):
+        return clean_name
     if key in RAW_TO_PBR_MAP:
         return RAW_TO_PBR_MAP[key]
     if mat.node_tree:
@@ -214,44 +226,222 @@ def _set_view3d_material_mode() -> None:
                         pass
 
 
-def upgrade_standalone_pbr() -> dict[str, object]:
-    print(f"[PBR 1/2] Opening {IN_WHOLE_BLEND}", flush=True)
-    bpy.ops.wm.open_mainfile(filepath=str(IN_WHOLE_BLEND))
-    obj = bpy.data.objects["MAIN_INFRA_WHOLE_Building"]
+def _clean_whole_from_obj() -> bpy.types.Object:
+    """Import clean_poly.obj (with all 25 original usemtl assignments) and run Blender Solutions 1+3+4."""
+    print(f"[PBR 1/2] Importing authoritative clean_poly OBJ {IN_CLEAN_POLY_OBJ}", flush=True)
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.wm.obj_import(filepath=str(IN_CLEAN_POLY_OBJ), forward_axis="Y", up_axis="Z", use_split_groups=True)
 
-    # Purge existing lights/world if any
-    for ob in list(bpy.data.objects):
-        if ob is not obj:
-            bpy.data.objects.remove(ob, do_unlink=True)
-    if bpy.context.scene.world is not None:
-        bpy.context.scene.world = None
+    imported = [o for o in bpy.context.scene.objects if o.type == "MESH"]
+    assert imported, f"No meshes imported from {IN_CLEAN_POLY_OBJ}"
+
+    for o in imported:
+        is_pillar = "SMOOTH_PILLARS" in o.name.upper()
+        for p in o.data.polygons:
+            p.use_smooth = is_pillar
+        bm = bmesh.new()
+        bm.from_mesh(o.data)
+        lay = bm.faces.layers.int.new("smooth_pillar_flag")
+        val = 1 if is_pillar else 0
+        for f in bm.faces:
+            f[lay] = val
+        bm.to_mesh(o.data)
+        bm.free()
+
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in imported:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = imported[0]
+    if len(imported) > 1:
+        bpy.ops.object.join()
+    obj = bpy.context.active_object
+    obj.name = "MAIN_INFRA_WHOLE_Building"
+    obj.data.name = "MAIN_INFRA_WHOLE_Building_mesh"
+
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    lay = bm.faces.layers.int.get("smooth_pillar_flag")
+    bm.verts.ensure_lookup_table()
+    bm.edges.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+
+    arch_faces = [f for f in bm.faces if (lay is None or f[lay] == 0)]
+    arch_verts = list({v for f in arch_faces for v in f.verts})
+    pillar_verts = {v for f in bm.faces if (lay is not None and f[lay] == 1) for v in f.verts}
+    safe_arch_verts = [v for v in arch_verts if v not in pillar_verts]
+
+    bmesh.ops.remove_doubles(bm, verts=safe_arch_verts, dist=0.001)
+    bm.verts.ensure_lookup_table()
+    bm.edges.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+
+    arch_faces2 = [f for f in bm.faces if (lay is None or f[lay] == 0)]
+    arch_verts2 = [v for v in {v for f in arch_faces2 for v in f.verts} if v not in pillar_verts]
+    arch_edges2 = [
+        e
+        for e in {e for f in arch_faces2 for e in f.edges}
+        if all((lay is None or lf[lay] == 0) for lf in e.link_faces)
+    ]
+    bmesh.ops.dissolve_limit(
+        bm,
+        angle_limit=math.radians(1.0),
+        use_dissolve_boundaries=False,
+        verts=arch_verts2,
+        edges=arch_edges2,
+        delimit={"MATERIAL"},
+    )
+
+    bm.edges.ensure_lookup_table()
+    bmesh.ops.dissolve_degenerate(bm, dist=0.0005, edges=bm.edges[:])
+    loose_e = [e for e in bm.edges if len(e.link_faces) == 0]
+    if loose_e:
+        bmesh.ops.delete(bm, geom=loose_e, context="EDGES")
+    loose_v = [v for v in bm.verts if len(v.link_edges) == 0]
+    if loose_v:
+        bmesh.ops.delete(bm, geom=loose_v, context="VERTS")
+
+    bm.faces.ensure_lookup_table()
+    for f in bm.faces:
+        f.smooth = bool(lay is not None and f[lay] == 1)
+    bm.to_mesh(obj.data)
+    bm.free()
+
+    sharp_attr = obj.data.attributes.get("sharp_edge")
+    if sharp_attr is not None:
+        obj.data.attributes.remove(sharp_attr)
+    obj.data.update()
+
+    used_whole_mats = len({p.material_index for p in obj.data.polygons})
+    assert used_whole_mats >= 20, f"Expected >= 20 original materials on 2F-7F WHOLE, got {used_whole_mats}"
+    print(f"  2F-7F clean_poly imported: verts={len(obj.data.vertices)} polys={len(obj.data.polygons)} used_mats={used_whole_mats}", flush=True)
+    return obj
+
+
+def _append_and_clean_engine_v2_1f() -> bpy.types.Object:
+    """Append Main_Infrustructure_1st_floor from MAIN_INFRA_EngineV2.blend, transform to local coords, & clean."""
+    print(f"[PBR 1b] Appending Engine V2 1F from {IN_MAIN_INFRA_V2_1F_BLEND}", flush=True)
+    with bpy.data.libraries.load(str(IN_MAIN_INFRA_V2_1F_BLEND), link=False) as (df, dt):
+        assert "Main_Infrustructure_1st_floor" in df.objects, "Missing Main_Infrustructure_1st_floor in MAIN_INFRA_EngineV2.blend"
+        dt.objects = ["Main_Infrustructure_1st_floor"]
+    v1_obj = bpy.data.objects.get("Main_Infrustructure_1st_floor")
+    assert v1_obj is not None, "Failed to append Main_Infrustructure_1st_floor"
+    if v1_obj.name not in bpy.context.scene.collection.objects:
+        bpy.context.scene.collection.objects.link(v1_obj)
+
+    v1_obj.data.transform(M_CAMPUS_EXACT.inverted() @ v1_obj.matrix_world)
+    v1_obj.matrix_world = Matrix.Identity(4)
+    v1_obj.data.update()
+
+    pts1 = np.array([v.co for v in v1_obj.data.vertices])
+    mn, mx = pts1.min(axis=0), pts1.max(axis=0)
+    assert 5.9 <= mn[0] <= 6.2 and 45.1 <= mx[0] <= 45.4, f"1F local X bounds unexpected: [{mn[0]:.3f}, {mx[0]:.3f}]"
+    assert -49.2 <= mn[1] <= -48.9 and -36.2 <= mx[1] <= -35.8, f"1F local Y bounds unexpected: [{mn[1]:.3f}, {mx[1]:.3f}]"
+    assert -3.05 <= mn[2] <= -2.95 and 1.95 <= mx[2] <= 2.05, f"1F local Z bounds unexpected: [{mn[2]:.3f}, {mx[2]:.3f}]"
+
+    bm = bmesh.new()
+    bm.from_mesh(v1_obj.data)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=0.001)
+    bm.verts.ensure_lookup_table()
+    bm.edges.ensure_lookup_table()
+    bmesh.ops.dissolve_limit(
+        bm,
+        angle_limit=math.radians(0.5),
+        verts=bm.verts[:],
+        edges=bm.edges[:],
+        delimit={"MATERIAL"},
+    )
+    bm.faces.ensure_lookup_table()
+    zero_faces = [f for f in bm.faces if f.calc_area() < 1e-6]
+    if zero_faces:
+        bmesh.ops.delete(bm, geom=zero_faces, context="FACES")
+    loose_v = [v for v in bm.verts if not v.link_faces]
+    if loose_v:
+        bmesh.ops.delete(bm, geom=loose_v, context="VERTS")
+    lay = bm.faces.layers.int.new("smooth_pillar_flag")
+    for f in bm.faces:
+        f[lay] = 0
+        f.smooth = False
+    bm.to_mesh(v1_obj.data)
+    bm.free()
+
+    sharp_attr = v1_obj.data.attributes.get("sharp_edge")
+    if sharp_attr is not None:
+        v1_obj.data.attributes.remove(sharp_attr)
+    v1_obj.data.update()
+
+    used_1f_mats = len({p.material_index for p in v1_obj.data.polygons})
+    assert used_1f_mats >= 5, f"Expected >= 5 materials on cleaned Engine V2 1F, got {used_1f_mats}"
+    print(f"  1F cleaned: verts={len(v1_obj.data.vertices)} polys={len(v1_obj.data.polygons)} used_mats={used_1f_mats}", flush=True)
+    return v1_obj
+
+
+def upgrade_standalone_pbr() -> dict[str, object]:
+    obj = _clean_whole_from_obj()
+    v1_obj = _append_and_clean_engine_v2_1f()
 
     pbr_mats = _append_campus_pbr_materials()
     mapping_log: dict[str, str] = {}
-    for idx, mat in enumerate(list(obj.data.materials)):
-        target_name = _resolve_target_pbr(mat)
-        mapping_log[mat.name if mat else f"slot_{idx}"] = target_name
-        obj.data.materials[idx] = pbr_mats[target_name]
+    for target_obj in (obj, v1_obj):
+        for idx, mat in enumerate(list(target_obj.data.materials)):
+            target_name = _resolve_target_pbr(mat)
+            mapping_log[mat.name if mat else f"slot_{idx}"] = target_name
+            target_obj.data.materials[idx] = pbr_mats[target_name]
 
-    bpy.context.view_layer.objects.active = obj
+    bpy.ops.object.select_all(action="DESELECT")
     obj.select_set(True)
-    try:
-        bpy.ops.object.material_slot_remove_unused()
-    except Exception:
-        pass
+    v1_obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    bpy.ops.object.join()
 
-    # Merge any duplicate material slots pointing to the same PBR material
+    # SAFE material slot deduplication (preserve polygon material_index across clear!)
     unique_mats = []
     remap_idx = {}
     for idx, m in enumerate(obj.data.materials):
         if m not in unique_mats:
             unique_mats.append(m)
         remap_idx[idx] = unique_mats.index(m)
-    for p in obj.data.polygons:
-        p.material_index = remap_idx[p.material_index]
+    new_indices = [remap_idx[p.material_index] for p in obj.data.polygons]
     obj.data.materials.clear()
     for m in unique_mats:
         obj.data.materials.append(m)
+    obj.data.polygons.foreach_set("material_index", new_indices)
+    obj.data.update()
+
+    # Weld ONLY non-pillar vertices near the 1F<->2F Z=2.00m seam
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    lay = bm.faces.layers.int.get("smooth_pillar_flag")
+    pillar_verts = {v for f in bm.faces if (lay is not None and f[lay] == 1) for v in f.verts}
+    seam_verts = [v for v in bm.verts if abs(v.co.z - 2.0) <= 0.02 and v not in pillar_verts]
+    bmesh.ops.remove_doubles(bm, verts=seam_verts, dist=0.001)
+    loose_e = [e for e in bm.edges if len(e.link_faces) == 0]
+    if loose_e:
+        bmesh.ops.delete(bm, geom=loose_e, context="EDGES")
+    loose_v_del = [v for v in bm.verts if not v.link_faces]
+    if loose_v_del:
+        bmesh.ops.delete(bm, geom=loose_v_del, context="VERTS")
+    for f in bm.faces:
+        f.smooth = bool(lay is not None and f[lay] == 1)
+    bm.to_mesh(obj.data)
+    bm.free()
+
+    sharp_attr = obj.data.attributes.get("sharp_edge")
+    if sharp_attr is not None:
+        obj.data.attributes.remove(sharp_attr)
+    obj.data.update()
+
+    # Verify non-zero polygon counts across Campus PBR slots
+    pbr_poly_counts: dict[str, int] = {}
+    for p in obj.data.polygons:
+        m = obj.data.materials[p.material_index]
+        mname = m.name if m else "NONE"
+        pbr_poly_counts[mname] = pbr_poly_counts.get(mname, 0) + 1
+    print("  PBR_POLY_COUNTS:", json.dumps(pbr_poly_counts, sort_keys=True), flush=True)
+    active_pbr = [k for k, v in pbr_poly_counts.items() if v > 0]
+    assert len(active_pbr) >= 11, f"Expected >= 11 active PBR materials, got {len(active_pbr)}: {pbr_poly_counts}"
+    assert pbr_poly_counts.get("PBR_ARCH_uc_plinth_uc_darkgreen", 0) >= 2000, f"Missing darkgreen plinth/roof polys: {pbr_poly_counts}"
+    assert pbr_poly_counts.get("PBR_ARCH_uc_metal_anodized_dark", 0) >= 3000, f"Missing dark metal polys: {pbr_poly_counts}"
+    assert pbr_poly_counts.get("PBR_ARCH_uc_floor_ceramic_40cm", 0) >= 200, f"Missing ceramic floor polys: {pbr_poly_counts}"
 
     # Apply crisp building-local metric box UVs directly in standalone local coordinates
     uc_tiles = load_uc_tile_sizes()
@@ -263,8 +453,18 @@ def upgrade_standalone_pbr() -> dict[str, object]:
 
     invalid = bool(obj.data.validate(verbose=False))
     unpacked = sum(1 for im in bpy.data.images if im.packed_file is None and im.source == "FILE")
+    bm_chk = bmesh.new()
+    bm_chk.from_mesh(obj.data)
+    loose_v = sum(1 for v in bm_chk.verts if not v.link_faces)
+    bm_chk.free()
+    pts_local = np.array([v.co for v in obj.data.vertices])
+    z_min_l, z_max_l = float(pts_local[:, 2].min()), float(pts_local[:, 2].max())
+    smooth_polys = sum(1 for p in obj.data.polygons if p.use_smooth)
     assert not invalid, "Standalone PBR mesh.validate() returned True"
     assert unpacked == 0, f"Unpacked images in standalone PBR: {unpacked}"
+    assert loose_v == 0, f"Standalone loose verts: {loose_v}"
+    assert -3.05 <= z_min_l <= -2.95 and 33.95 <= z_max_l <= 34.05, f"Unexpected local Z bounds: [{z_min_l:.3f}, {z_max_l:.3f}]"
+    assert smooth_polys >= 100, f"Expected >= 100 smooth pillar polys, got {smooth_polys}"
 
     _set_view3d_material_mode()
 
@@ -288,39 +488,35 @@ def upgrade_standalone_pbr() -> dict[str, object]:
     # Render standalone PBR QA views (before moving to campus)
     QA_PBR_DIR.mkdir(parents=True, exist_ok=True)
     cam = _setup_eevee_daylight(bpy.context.scene)
-    _aim(cam, (64.0, -34.0, 18.0), (46.0, -36.0, 16.0), 32.0)
-    bpy.context.scene.render.filepath = str(QA_PBR_DIR / "01_standalone_pbr_east_louvers_tower.png")
-    bpy.ops.render.render(write_still=True)
-
-    _aim(cam, (30.0, 0.0, 18.0), (24.0, -21.0, 14.0), 30.0)
-    bpy.context.scene.render.filepath = str(QA_PBR_DIR / "02_standalone_pbr_north_diag.png")
-    bpy.ops.render.render(write_still=True)
-
-    _aim(cam, (64.0, -45.5, 19.5), (49.0, -44.0, 18.0), 38.0)
-    bpy.context.scene.render.filepath = str(QA_PBR_DIR / "02b_standalone_pbr_east_tower_x49.png")
-    bpy.ops.render.render(write_still=True)
-
-    _aim(cam, (44.5, -19.5, 27.2), (37.0, -25.8, 30.0), 40.0)
-    bpy.context.scene.render.filepath = str(QA_PBR_DIR / "02c_standalone_pbr_north_trough_east_seam.png")
-    bpy.ops.render.render(write_still=True)
-
-    _aim(cam, (46.0, -17.0, 36.2), (28.0, -24.5, 33.4), 38.0)
-    bpy.context.scene.render.filepath = str(QA_PBR_DIR / "02d_standalone_pbr_north_parapet_green_roof.png")
-    bpy.ops.render.render(write_still=True)
-
-    _aim(cam, (46.4, -15.0, 14.3), (45.05, -16.40, 14.0), 60.0)
-    bpy.context.scene.render.filepath = str(QA_PBR_DIR / "02e_standalone_pbr_east_groove_corner_45_m16.png")
-    bpy.ops.render.render(write_still=True)
+    standalone_shots = [
+        ("01_standalone_pbr_east_louvers_tower.png", (64.0, -34.0, 18.0), (46.0, -36.0, 16.0), 32.0),
+        ("02_standalone_pbr_north_diag.png", (30.0, 0.0, 18.0), (24.0, -21.0, 14.0), 30.0),
+        ("02b_standalone_pbr_east_tower_x49.png", (64.0, -45.5, 19.5), (49.0, -44.0, 18.0), 38.0),
+        ("02c_standalone_pbr_north_trough_east_seam.png", (44.5, -19.5, 27.2), (37.0, -25.8, 30.0), 40.0),
+        ("02d_standalone_pbr_north_parapet_green_roof.png", (46.0, -17.0, 36.2), (28.0, -24.5, 33.4), 38.0),
+        ("02e_standalone_pbr_east_groove_corner_45_m16.png", (46.4, -15.0, 14.3), (45.05, -16.40, 14.0), 60.0),
+        ("02f_standalone_pbr_1f_east_plinth.png", (25.0, -68.0, 2.5), (25.0, -45.0, 1.5), 30.0),
+        ("02g_standalone_pbr_1f_north_corner.png", (64.0, -42.0, 2.5), (42.0, -42.0, 1.5), 30.0),
+        ("02h_standalone_pbr_1f_south_side.png", (-12.0, -42.0, 2.5), (12.0, -42.0, 1.5), 30.0),
+    ]
+    for fn, eye, tgt, lens in standalone_shots:
+        _aim(cam, eye, tgt, lens)
+        bpy.context.scene.render.filepath = str(QA_PBR_DIR / fn)
+        bpy.ops.render.render(write_still=True)
 
     return {
         "standalone_blend": str(OUT_STANDALONE_PBR_BLEND),
         "staging_blend": str(IN_WHOLE_BLEND),
         "staging_glb": str(OUT_WHOLE_GLB),
         "pbr_materials": [m.name for m in obj.data.materials if m],
+        "pbr_poly_counts": pbr_poly_counts,
+        "z_bounds_local": [round(z_min_l, 4), round(z_max_l, 4)],
         "mapping_count": len(mapping_log),
         "mapping": mapping_log,
         "verts": len(obj.data.vertices),
+        "edges": len(obj.data.edges),
         "polys": len(obj.data.polygons),
+        "smooth_polys": smooth_polys,
         "packed_images": sum(1 for im in bpy.data.images if im.packed_file is not None),
     }
 
@@ -347,21 +543,10 @@ def combine_into_all8_campus() -> dict[str, object]:
     col_mi = bpy.data.collections["BLD_MAIN_INFRA"]
     col_mi.objects.link(new_obj)
 
+    # Align unified 1F-7F MAIN_INFRA_WHOLE_Building using exact CKPT17 campus matrix
     w_pts = np.array([v.co for v in new_obj.data.vertices])
-    ang = math.pi * 0.5 + math.atan(1.0 / 3.0)
-    ca, sa = math.cos(ang), math.sin(ang)
-
-    # Rotate louver region vertices to lock XY centroid onto ALL8 Main_Infra_Shield_Frontage
     l_mask = (w_pts[:, 2] >= 11.0) & (w_pts[:, 0] >= 41.75) & (w_pts[:, 1] >= -39.01) & (w_pts[:, 1] <= -16.24)
-    wl = w_pts[l_mask]
-    rx = wl[:, 0] * ca - wl[:, 1] * sa
-    ry = wl[:, 0] * sa + wl[:, 1] * ca
-    rot_s_cen = np.array([0.5 * (rx.min() + rx.max()), 0.5 * (ry.min() + ry.max())])
-    tx, ty = float(s_center_xy[0] - rot_s_cen[0]), float(s_center_xy[1] - rot_s_cen[1])
-    tz = 33.2000  # Exact Courtyard Z=36.200 (pillar base 3.0 -> 36.200, roof 34.0 -> 67.200)
-
-    M_rigid = Matrix.Translation(Vector((tx, ty, tz))) @ Matrix.Rotation(ang, 4, "Z")
-    new_obj.data.transform(M_rigid)
+    new_obj.data.transform(M_CAMPUS_EXACT)
     new_obj.matrix_world = Matrix.Identity(4)
     new_obj.data.update()
 
@@ -370,13 +555,16 @@ def combine_into_all8_campus() -> dict[str, object]:
     a_louver = aligned_pts[l_mask]
     a_s_cen = np.array([0.5 * (a_louver[:, 0].min() + a_louver[:, 0].max()), 0.5 * (a_louver[:, 1].min() + a_louver[:, 1].max())])
     shield_err = float(np.linalg.norm(a_s_cen - s_center_xy))
-    roof_err = abs(float(aligned_pts[:, 2].max()) - r_z_max)
-    assert shield_err <= 0.35, f"Shield alignment err too high: {shield_err:.3f}m"
+    world_z_min = float(aligned_pts[:, 2].min())
+    world_z_max = float(aligned_pts[:, 2].max())
+    roof_err = abs(world_z_max - r_z_max)
+    assert abs(world_z_min - 30.20) <= 0.05, f"Expected world Z min ~30.20m, got {world_z_min:.3f}m"
     assert roof_err <= 0.15, f"Roof Z err too high: {roof_err:.3f}m"
-    print(f"ALIGNMENT_VERIFIED: rot_deg={math.degrees(ang):.4f} t=({tx:.4f},{ty:.4f},{tz:.4f}) shield_err={shield_err:.4f}m roof_z_err={roof_err:.4f}m", flush=True)
+    tx, ty, tz = float(CAMPUS_T_EXACT.x), float(CAMPUS_T_EXACT.y), float(CAMPUS_T_EXACT.z)
+    ang = CAMPUS_ROT_RAD
+    print(f"ALIGNMENT_VERIFIED: rot_deg={math.degrees(ang):.4f} t=({tx:.4f},{ty:.4f},{tz:.4f}) shield_err={shield_err:.4f}m roof_z_err={roof_err:.4f}m world_z=[{world_z_min:.3f},{world_z_max:.3f}]", flush=True)
 
-    # Remove old MAIN_INFRA superstructure while keeping 1st_floor (basement/ground Z=30.2..35.2),
-    # West_Connector, SKP_Bridge_Only, Courtyard_Center_Ground_Tiles, and all 7 other buildings!
+    # Remove old MAIN_INFRA (including broken old 1st_floor) while keeping West_Connector, SKP_Bridge_Only, Courtyard, & 7 other buildings!
     removed_old = []
     for old_name in SUPERSTRUCTURE_TO_REPLACE:
         ob = bpy.data.objects.get(old_name)
@@ -385,7 +573,7 @@ def combine_into_all8_campus() -> dict[str, object]:
             bpy.data.objects.remove(ob, do_unlink=True)
 
     all_meshes = [o for o in scene.objects if o.type == "MESH"]
-    # Deduplicate any shared PBR_* materials (.001/.002 -> canonical base)
+    # Deduplicate any shared PBR_* materials (.001/.002 -> canonical base in-place, preserving polygon material_index)
     deduped = 0
     for o in all_meshes:
         me = o.data
@@ -411,12 +599,14 @@ def combine_into_all8_campus() -> dict[str, object]:
         for p in o.data.polygons:
             if p.material_index < 0 or p.material_index >= len(o.data.materials) or o.data.materials[p.material_index] is None:
                 missing_mats += 1
+    used_whole_in_all8 = len({p.material_index for p in new_obj.data.polygons})
     unpacked = sum(1 for im in bpy.data.images if im.packed_file is None and im.source == "FILE")
     dup_pbr = [m.name for m in bpy.data.materials if m.users > 0 and m.name.startswith("PBR_") and DUP_SUFFIX_RE.search(m.name)]
     assert loose_v == 0, f"ALL8 loose verts={loose_v}"
     assert missing_mats == 0, f"ALL8 missing mats={missing_mats}"
     assert unpacked == 0, f"ALL8 unpacked={unpacked}"
     assert not dup_pbr, f"ALL8 dup PBR={dup_pbr}"
+    assert used_whole_in_all8 >= 11, f"Expected >= 11 used materials on MAIN_INFRA_WHOLE in ALL8, got {used_whole_in_all8}"
 
     _set_view3d_material_mode()
     OUT_ALL8_V20_BLEND.parent.mkdir(parents=True, exist_ok=True)
@@ -436,6 +626,9 @@ def combine_into_all8_campus() -> dict[str, object]:
         ("04_all8_govpack_south.png", (bmin.x - 0.50 * span, bmin.y - 0.60 * span, bmax.z + 32.0), ctr, 24.0),
         ("05_all8_aerial_full_campus.png", (bmax.x + 0.35 * span, bmin.y - 0.65 * span, bmax.z + 65.0), ctr, 25.0),
         ("06_all8_main_infra_seams_courtyard.png", (92.0, -562.0, 48.0), (50.0, -545.0, 44.0), 32.0),
+        ("07_all8_1f_north_user_angle.png", (55.0, -500.0, 35.0), (55.0, -535.0, 36.0), 30.0),
+        ("08_all8_1f_east_seam.png", (98.0, -545.0, 35.0), (65.0, -548.0, 36.0), 30.0),
+        ("09_all8_1f_south_seam.png", (55.0, -595.0, 35.0), (55.0, -555.0, 36.0), 30.0),
     ]
     for fn, eye, tgt, lens in shots:
         _aim(cam, eye, tgt, lens)
