@@ -1,5 +1,5 @@
 r"""Upgrade MAIN_INFRA_WHOLE v1.4.5 (1F Gym-MainInfra connector + North trough inline angle + 12 Campus PBR)
-and integrate cleanly into the Full 8-Building UC Campus master (.blend ALL8 v2.0.5).
+and integrate cleanly into the Full 8-Building UC Campus master (.blend ALL8 v2.0.6, campus-synced UVs).
 
 Run headless via:
   "C:\Program Files\Blender Foundation\Blender 5.1\blender.exe" -b --factory-startup --python tools/v2_error_handlers/apply_main_infra_whole_pbr_and_combine.py
@@ -51,13 +51,17 @@ OUT_STANDALONE_PBR_BLEND = pathlib.Path(
 OUT_CANONICAL_ALIAS_BLEND = pathlib.Path(
     r"D:\PROJECTS\06-Environment-Authoring\BLENDER\BUILDINGS\MAIN_INFRA_WHOLE_EngineV2.blend"
 )
-IN_ALL8_V19_BLEND = pathlib.Path(
+_IN_ALL8_BASELINES = pathlib.Path(
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\_BASELINES\UC-Campus-Repaired-Combined-ALL8-FullCampus-v1.9.0-20261209.blend"
+)
+_IN_ALL8_ROOT = pathlib.Path(
     r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v1.9.0-20261209.blend"
 )
+IN_ALL8_V19_BLEND = _IN_ALL8_BASELINES if _IN_ALL8_BASELINES.is_file() else _IN_ALL8_ROOT
 OUT_ALL8_V20_BLEND = pathlib.Path(
-    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.5-20261211.blend"
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.6-20261211.blend"
 )
-QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v145_qa\pbr")
+QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v145_all8v206_qa\pbr")
 DUP_SUFFIX_RE = re.compile(r"\.\d{3}$")
 
 CAMPUS_ROT_RAD = math.pi * 0.5 + math.atan(1.0 / 3.0)
@@ -868,6 +872,8 @@ def combine_into_all8_campus() -> dict[str, object]:
     new_obj.data.transform(M_CAMPUS_EXACT)
     new_obj.matrix_world = Matrix.Identity(4)
     new_obj.data.update()
+    # Sync world-space UVs onto the Campus metric grid so floors/ceilings align 0.000mm with Archi & Gym
+    apply_local_metric_box_uvs(new_obj, load_uc_tile_sizes())
 
     # Quantify alignment vs landmarks before removing old superstructure
     aligned_pts = np.array([v.co for v in new_obj.data.vertices])
