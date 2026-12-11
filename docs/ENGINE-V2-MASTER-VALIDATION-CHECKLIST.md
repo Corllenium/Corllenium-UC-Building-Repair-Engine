@@ -81,19 +81,21 @@ Before marking ANY floor ready for Jev or production:
 
 ---
 
-## 4B. Whole-Building Clean Planar Rebuild (`v1.4.0`, Campus PBR & `ALL8` Handoff)
+## 4B. Whole-Building Clean Planar Rebuild (`v1.4.1`, Campus PBR, `ALL8 v2.0.1` & `gltfpack v1.3` Handoff)
 
-Full reference records: `docs/reports/MAIN-INFRA-WHOLE-V1.4.0-ENGINE-V2-RECORD.md` (`v1.4.0`) and `docs/reports/MAIN-INFRA-WHOLE-V1.3.0-ENGINE-V2-RECORD.md` (`v1.3.0`).
+Full reference records: `docs/reports/MAIN-INFRA-WHOLE-V1.4.1-ENGINE-V2-RECORD.md` (`v1.4.1`), `docs/reports/MAIN-INFRA-WHOLE-V1.4.0-ENGINE-V2-RECORD.md` (`v1.4.0`), and `docs/reports/MAIN-INFRA-WHOLE-V1.3.0-ENGINE-V2-RECORD.md` (`v1.3.0`).
 
 1. **Core Kernels (`engine/fixes/planar_architectural_clean.py`):**
-   - `purge_raw_buried_and_cavity_faces(..., include_all_whole_buried=True)`: strips internal block-stack wall cavities (`-28,168` tris in `v1.4.0`) while locking `EXP_OUTSIDE` (128-dir), 3-height interior `viewpoints.interior_probes` (256-dir), `_protect_axis_quad_pairs`, and ray guards.
-   - `rebuild_clean_planar_boolean`: exact 3D centroid sum `c_sum` (`0.00 mm` lever-arm drift), `plane_tol_m=0.0011` + exact merged vertex deviation guard (`<= 1.35 mm` tilted / `<= 1.505 mm` parallel), minimal binary hole-splitting `_split_binary_hole_free` + `_greedy_merge_hole_free_polys`, and `_safe_snap_close(..., mitre_limit=5.0)`.
-   - `strip_redundant_grid_cladding_panels`: strips detached `3.125 cm` LittleTiles panel cladding sitting over intact backing walls (`10` layers, `-1,490` polys / `east_tower_x49_diag_edges == 0`).
-   - `smooth_circular_pillars(..., segments=32)` + `finalize_planar_parity_and_heal`: recursive `_geom_to_polys` and multi-pass `[heal_walkable_floor_cracks_dual -> overlap/sliver/reversed cleanup]` convergence (`0` diff / `0` same, `0` reversed, `0` slivers, `0` floor cracks).
-2. **Tooling, PBR & Campus Integration (`v1.4.0`):**
-   - Verified with **`google-research/harness2`**, **`EL4CTEO/rust-blender-mcp` (`v0.5.5`, `bmcp_bridge.dll`)**, **`@clipy/mcp` (`0.24.0`)**, `blender_fix_monitor_addon.py`, `icm-architect`, `apply_main_infra_whole_pbr_and_combine.py` (`25 -> 12` Campus Studio `PBR_ARCH_*`/`PBR_GYM_*` materials, `ALL8 v2.0.0` at `rot_z=108.4349°`, `shield_err=0.0000m`, `roof_z_err=0.0034m`), and 6-view wireframe + 6-view PBR QA PNGs inspected via `read_file`.
+   - `purge_raw_buried_and_cavity_faces(..., include_all_whole_buried=True, max_passes=1)`: strips internal block-stack wall cavities (`-28,168` tris) while locking `EXP_OUTSIDE` (128-dir), 3-height interior `viewpoints.interior_probes` (256-dir), `_protect_axis_quad_pairs`, and ray guards.
+   - `repair_north_roof_ledge_and_parapet`: seals the `Z=29.75..30.00` North roof trough flush to the `X=40.75` side wall (`0.0 mm` underside gap) and aligns the upper penthouse white parapet smoothly to the 2-segment sloped green roof (`X=6.00 -> 22.00 -> 40.75`).
+   - `rebuild_clean_planar_boolean` (with Option 1 original LittleTiles cladding preserved at `X=49.25`, `x49_25_tiles=244`): exact 3D centroid sum `c_sum` (`0.00 mm` lever-arm drift), `plane_tol_m=0.0011` + exact merged vertex deviation guard (`<= 1.35 mm` tilted / `<= 1.505 mm` parallel), minimal binary hole-splitting `_split_binary_hole_free` + `_greedy_merge_hole_free_polys`, and `_safe_snap_close(..., mitre_limit=5.0)`.
+   - `smooth_circular_pillars(..., segments=32)` -> `purge_loose_micro_fragments(..., max_area_m2=0.005, weld_tol_m=0.001, protect_exterior=True)` -> `finalize_planar_parity_and_heal`: collapses `<1 mm` duplicate vertices (`-2,704` verts), purges buried micro-scraps, protects all `EXP_OUTSIDE` louver trim caps (`84`), and converges `[heal_walkable_floor_cracks_dual -> overlap/sliver/reversed cleanup]` (`0` diff / `0` same, `0` reversed, `0` torn seams, `0` slivers, `0` floor cracks).
+2. **Tooling, PBR & Campus Integration (`v1.4.1` / `ALL8 v2.0.1`):**
+   - Verified with **`google-research/harness2`**, **`EL4CTEO/rust-blender-mcp` (`v0.5.5`, `bmcp_bridge.dll`)**, **`@clipy/mcp` (`0.24.0`)**, `blender_fix_monitor_addon.py`, `icm-architect`, `apply_main_infra_whole_pbr_and_combine.py` (`25 -> 12` Campus Studio `PBR_ARCH_*`/`PBR_GYM_*` materials, `30` packed textures, `ALL8 v2.0.1` at `rot_z=108.4349°`, `shield_err=0.0000m`, `roof_z_err=0.0034m`), `tools/sync_main_infra_whole_to_dashboard.py`, and wireframe + PBR/Campus QA PNGs inspected via `read_file`.
 3. **Post-Blender → Unity 6 URP Gate (**Mesh Baker 3.40.2 Paid Only**):**
    - Export native `.blend` + `.glb` (`pack_all()`, `"sharp_edge"` attribute stripped, `mesh.validate() -> invalid=False`), normalize integer UVs, prune unused material slots, and bake Opaque submeshes with **`Consider Mesh UVs = ON` + `Generate Lightmap UVs = ON`** into **1 Opaque URP Atlas + 1 Transparent Glass material (`<= 2` draw calls)**.
+4. **Post-Blender `zeux/meshoptimizer` (`gltfpack v1.3`) Web & Unity LOD Contract:**
+   - Binary `D:\SOFTWARE\MESHOPTIMIZER\gltfpack.exe` wrapped by `D:/PROJECTS/01-Corllenium-Agent-Hub/bin/gltfpack.ps1`; run **strictly post-Blender on exported `.glb` files only** (`-Preset web-compat`, `-Preset web-meshopt`, `-Preset unity-lod`) — never pre-Blender on raw `.obj` or master `.blend` quads.
 
 ---
 
