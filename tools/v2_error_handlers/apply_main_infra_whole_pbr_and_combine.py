@@ -1,5 +1,7 @@
-r"""Upgrade MAIN_INFRA_WHOLE v1.4.5 (1F Gym-MainInfra connector + North trough inline angle + 12 Campus PBR)
-and integrate cleanly into the Full 8-Building UC Campus master (.blend ALL8 v2.0.6, campus-synced UVs).
+r"""Upgrade MAIN_INFRA_WHOLE v1.4.6 (1F Gym-MainInfra connector + North trough inline angle + 12 Campus PBR
++ SKP_Bridge_Only duplicate cleanup + 4F red track floor + West platform bridge)
+and integrate cleanly into the Full 8-Building UC Campus master (.blend ALL8 v2.0.7, campus-synced UVs
++ NW handrail z-fight cleanup + PE1 flap fix + Courtyard granite alignment).
 
 Run headless via:
   "C:\Program Files\Blender Foundation\Blender 5.1\blender.exe" -b --factory-startup --python tools/v2_error_handlers/apply_main_infra_whole_pbr_and_combine.py
@@ -46,7 +48,7 @@ IN_MAIN_INFRA_V2_1F_BLEND = pathlib.Path(
 IN_WHOLE_BLEND = WHOLE_DIR / "MAIN_INFRA_WHOLE_Building.blend"
 OUT_WHOLE_GLB = WHOLE_DIR / "MAIN_INFRA_WHOLE_Building.glb"
 OUT_STANDALONE_PBR_BLEND = pathlib.Path(
-    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Whole-CleanPBR-v1.4.5-20261211.blend"
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Whole-CleanPBR-v1.4.6-20261211.blend"
 )
 OUT_CANONICAL_ALIAS_BLEND = pathlib.Path(
     r"D:\PROJECTS\06-Environment-Authoring\BLENDER\BUILDINGS\MAIN_INFRA_WHOLE_EngineV2.blend"
@@ -59,9 +61,9 @@ _IN_ALL8_ROOT = pathlib.Path(
 )
 IN_ALL8_V19_BLEND = _IN_ALL8_BASELINES if _IN_ALL8_BASELINES.is_file() else _IN_ALL8_ROOT
 OUT_ALL8_V20_BLEND = pathlib.Path(
-    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.6-20261211.blend"
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.7-20261211.blend"
 )
-QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v145_all8v206_qa\pbr")
+QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v146_all8v207_qa\pbr")
 DUP_SUFFIX_RE = re.compile(r"\.\d{3}$")
 
 CAMPUS_ROT_RAD = math.pi * 0.5 + math.atan(1.0 / 3.0)
@@ -138,7 +140,8 @@ SUPERSTRUCTURE_TO_REPLACE = (
 
 def _append_campus_pbr_materials() -> dict[str, bpy.types.Material]:
     mats: dict[str, bpy.types.Material] = {}
-    for bp, names in ((ARCHI_V23_BLEND, ARCHI_MAT_NAMES), (GYM_V10_BLEND, GYM_EXTRA_MAT_NAMES)):
+    gym_names = list(dict.fromkeys(list(GYM_EXTRA_MAT_NAMES) + ["PBR_GYM_court_track_red"]))
+    for bp, names in ((ARCHI_V23_BLEND, ARCHI_MAT_NAMES), (GYM_V10_BLEND, gym_names)):
         with bpy.data.libraries.load(str(bp), link=False) as (df, dt):
             dt.materials = [m for m in names if m in df.materials]
         for n in names:
@@ -432,6 +435,214 @@ def _build_gym_1f_connector_section_bmesh(obj: bpy.types.Object) -> tuple[int, i
     return n_removed, n_added
 
 
+def _remove_skp_bridge_duplicates_bmesh(obj: bpy.types.Object) -> tuple[int, int]:
+    """Delete ONLY the two small MAIN_INFRA_WHOLE_Building sections duplicating already-placed SKP_Bridge_Only geometry:
+    1) 4F South-East duplicate railing/ramp (lX=[3.00,4.25], lY=[-50.00,-48.625], lZ=[13.00,14.50]) causing black clash.
+    2) 6F South-East skybridge top roof panel (lX=[3.00,6.25], lY=[-48.00,-44.50], lZ=[28.25,28.86], sagegreen).
+    """
+    mat_names = [m.name if m else "" for m in obj.data.materials]
+    railing_mats = {
+        "PBR_ARCH_uc_ext_harrison_white",
+        "PBR_ARCH_uc_metal_anodized_dark",
+        "PBR_ARCH_uc_ext_harrison_charcoal",
+    }
+
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bm.faces.ensure_lookup_table()
+
+    del_4f_railing: list[bmesh.types.BMFace] = []
+    del_6f_roof: list[bmesh.types.BMFace] = []
+    for f in bm.faces:
+        mn = mat_names[f.material_index] if 0 <= f.material_index < len(mat_names) else ""
+        vs = [v.co for v in f.verts]
+        xs = [float(v.x) for v in vs]
+        ys = [float(v.y) for v in vs]
+        zs = [float(v.z) for v in vs]
+        # 1) 4F South-East duplicate railing + ramp colliding with SKP_Bridge_Only
+        if (
+            mn in railing_mats
+            and min(xs) >= 2.98
+            and max(xs) <= 4.27
+            and min(ys) >= -50.02
+            and max(ys) <= -48.60
+            and min(zs) >= 12.98
+            and max(zs) <= 14.52
+        ):
+            del_4f_railing.append(f)
+            continue
+        # 2) 6F South-East duplicate skybridge sagegreen roof colliding with SKP_Bridge_Only
+        if (
+            mn == "PBR_GYM_uc_accent_uc_sagegreen"
+            and min(xs) >= 2.98
+            and max(xs) <= 6.27
+            and min(ys) >= -48.02
+            and max(ys) <= -44.48
+            and min(zs) >= 28.20
+            and max(zs) <= 28.90
+        ):
+            del_6f_roof.append(f)
+
+    n_4f = len(del_4f_railing)
+    n_6f = len(del_6f_roof)
+    to_del = del_4f_railing + del_6f_roof
+    if to_del:
+        bmesh.ops.delete(bm, geom=to_del, context="FACES")
+    loose_e = [e for e in bm.edges if len(e.link_faces) == 0]
+    if loose_e:
+        bmesh.ops.delete(bm, geom=loose_e, context="EDGES")
+    loose_v = [v for v in bm.verts if len(v.link_edges) == 0]
+    if loose_v:
+        bmesh.ops.delete(bm, geom=loose_v, context="VERTS")
+
+    bm.to_mesh(obj.data)
+    bm.free()
+    obj.data.update()
+    assert n_4f >= 18, f"Expected >= 18 4F duplicate railing faces removed, got {n_4f}"
+    assert n_6f >= 7, f"Expected >= 7 6F duplicate skybridge roof faces removed, got {n_6f}"
+    print(f"  _remove_skp_bridge_duplicates_bmesh: removed_4f_railing={n_4f}, removed_6f_roof={n_6f}", flush=True)
+    return n_4f, n_6f
+
+
+def _recolor_4f_corridor_to_red_track(obj: bpy.types.Object, pbr_mats: dict[str, bpy.types.Material]) -> int:
+    """Recolor the 4F Main Infra corridor wood plank strip (lY=[-50.0,-48.25], lZ=[12.93,13.38])
+    to PBR_GYM_court_track_red so it matches Gymnasium_4th_floor_obj seamlessly.
+    """
+    red_mat = pbr_mats["PBR_GYM_court_track_red"]
+    mats = list(obj.data.materials)
+    if red_mat not in mats:
+        obj.data.materials.append(red_mat)
+        mats.append(red_mat)
+    m_red = mats.index(red_mat)
+
+    m_wood = -1
+    for idx, m in enumerate(mats):
+        if m is not None and m.name == "PBR_ARCH_uc_room_wood_plank_warm":
+            m_wood = idx
+            break
+    assert m_wood >= 0, "Expected PBR_ARCH_uc_room_wood_plank_warm slot on MAIN_INFRA_WHOLE_Building"
+
+    recolored = 0
+    remaining_wood = 0
+    verts = obj.data.vertices
+    for p in obj.data.polygons:
+        if p.material_index != m_wood:
+            continue
+        vs = [verts[vi].co for vi in p.vertices]
+        if max(float(v.y) for v in vs) <= -48.00 and min(float(v.z) for v in vs) >= 12.80 and max(float(v.z) for v in vs) <= 13.50:
+            p.material_index = m_red
+            recolored += 1
+        else:
+            remaining_wood += 1
+
+    obj.data.update()
+    assert 9 <= recolored <= 15, f"Expected ~11 4F corridor faces recolored to red track, got {recolored}"
+    assert remaining_wood >= 25, f"Expected interior room wood partitions preserved (>=25), got {remaining_wood}"
+    print(f"  _recolor_4f_corridor_to_red_track: recolored={recolored}, remaining_wood={remaining_wood}", flush=True)
+    return recolored
+
+
+def _build_west_platform_connector_bmesh(obj: bpy.types.Object) -> tuple[int, int]:
+    """Extend MAIN_INFRA_WHOLE_Building's 2F deck (lZ=[4.75,6.00]) across lY=[-5.00,-2.00], lX=[38.00,45.25]
+    to connect flush with EDS_1st_Floor (which ends at lY=-2.00, lX=[31.94,45.25], lZ=6.00).
+    """
+    mat_idx = {m.name: idx for idx, m in enumerate(obj.data.materials) if m is not None}
+    m_floor = mat_idx["PBR_ARCH_uc_floor_ceramic_40cm"]
+    m_white = mat_idx["PBR_ARCH_uc_ext_harrison_white"]
+    m_cove = mat_idx.get("PBR_ARCH_uc_ceiling_6f_cove_drywall", m_white)
+
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    lay = bm.faces.layers.int.get("smooth_pillar_flag")
+    bm.faces.ensure_lookup_table()
+
+    # Remove the old vertical end-cap at lY=-5.00 (lX=[38.00,45.50], lZ=[4.75,6.00], +Y)
+    to_del = []
+    for f in bm.faces:
+        vs = [v.co for v in f.verts]
+        xs = [float(v.x) for v in vs]
+        ys = [float(v.y) for v in vs]
+        zs = [float(v.z) for v in vs]
+        if (
+            f.normal.y > 0.9
+            and abs(min(ys) + 5.0) <= 0.02
+            and abs(max(ys) + 5.0) <= 0.02
+            and min(xs) >= 37.98
+            and max(xs) <= 45.52
+            and min(zs) >= 4.73
+            and max(zs) <= 6.02
+        ):
+            to_del.append(f)
+
+    n_removed = len(to_del)
+    if to_del:
+        bmesh.ops.delete(bm, geom=to_del, context="FACES")
+    loose_v = [v for v in bm.verts if not v.link_faces]
+    if loose_v:
+        bmesh.ops.delete(bm, geom=loose_v, context="VERTS")
+
+    n_added = 0
+
+    def _add_face(coords: list[tuple[float, float, float]], expected_n: Vector, m_id: int) -> None:
+        nonlocal n_added
+        bvs = [bm.verts.new(Vector(c)) for c in coords]
+        f = bm.faces.new(bvs)
+        f.normal_update()
+        if f.normal.dot(expected_n) < 0.0:
+            f.normal_flip()
+            f.normal_update()
+        assert f.normal.dot(expected_n) > 0.5, f"Bad normal {f.normal} vs expected {expected_n}"
+        f.material_index = m_id
+        f.smooth = False
+        if lay is not None:
+            f[lay] = 0
+        n_added += 1
+
+    # 1. Top ceramic walkway (lZ=6.00, +Z) bridging lY=[-5.00,-2.00], lX=[38.00,45.25]
+    _add_face(
+        [(38.00, -5.00, 6.00), (45.25, -5.00, 6.00), (45.25, -2.00, 6.00), (38.00, -2.00, 6.00)],
+        Vector((0.0, 0.0, 1.0)),
+        m_floor,
+    )
+    # 2. Underside ceiling soffit (lZ=4.75, -Z)
+    _add_face(
+        [(38.00, -5.00, 4.75), (38.00, -2.00, 4.75), (45.25, -2.00, 4.75), (45.25, -5.00, 4.75)],
+        Vector((0.0, 0.0, -1.0)),
+        m_cove,
+    )
+    # 3. Exterior North/Harrison side rim (lX=45.25, +X)
+    _add_face(
+        [(45.25, -5.00, 4.75), (45.25, -2.00, 4.75), (45.25, -2.00, 6.00), (45.25, -5.00, 6.00)],
+        Vector((1.0, 0.0, 0.0)),
+        m_white,
+    )
+    # 4. South/Main Building side rim (lX=38.00, -X)
+    _add_face(
+        [(38.00, -5.00, 4.75), (38.00, -5.00, 6.00), (38.00, -2.00, 6.00), (38.00, -2.00, 4.75)],
+        Vector((-1.0, 0.0, 0.0)),
+        m_white,
+    )
+    # 5. West EDS mating cap (lY=-2.00, +Y)
+    _add_face(
+        [(38.00, -2.00, 4.75), (38.00, -2.00, 6.00), (45.25, -2.00, 6.00), (45.25, -2.00, 4.75)],
+        Vector((0.0, 1.0, 0.0)),
+        m_white,
+    )
+    # 6. Close the 0.25m shoulder at lY=-5.00, lX=[45.25,45.50] where MAIN_INFRA widens past EDS_1st_Floor (lX=45.25)
+    _add_face(
+        [(45.25, -5.00, 4.75), (45.50, -5.00, 4.75), (45.50, -5.00, 6.00), (45.25, -5.00, 6.00)],
+        Vector((0.0, 1.0, 0.0)),
+        m_white,
+    )
+
+    bm.to_mesh(obj.data)
+    bm.free()
+    obj.data.update()
+    assert n_removed >= 1, f"Expected MI:5808 removed at lY=-5.00, got {n_removed}"
+    print(f"  _build_west_platform_connector_bmesh: removed={n_removed}, added={n_added}", flush=True)
+    return n_removed, n_added
+
+
 def _extend_north_trough_cover_inline_bmesh(obj: bpy.types.Object) -> tuple[int, int]:
     """Extend North roof trough underside soffit (Z=29.75..30.00) flush to inner penthouse wall d=-13.756."""
     nx, ny = 0.31622776601683794, 0.9486832980505138
@@ -708,13 +919,25 @@ def upgrade_standalone_pbr() -> dict[str, object]:
     obj.data.update()
 
     _build_gym_1f_connector_section_bmesh(obj)
+    _remove_skp_bridge_duplicates_bmesh(obj)
+    _recolor_4f_corridor_to_red_track(obj, pbr_mats)
+    _build_west_platform_connector_bmesh(obj)
 
-    # Weld ONLY non-pillar vertices near the 1F<->2F Z=2.00m seam & 1F Gym-MainInfra connector seam (lY <= -48.95)
+    # Weld ONLY non-pillar vertices near the 1F<->2F Z=2.00m seam, Gym connector seam (lY<=-48.95), & West connector seam (lY=-5)
     bm = bmesh.new()
     bm.from_mesh(obj.data)
     lay = bm.faces.layers.int.get("smooth_pillar_flag")
     pillar_verts = {v for f in bm.faces if (lay is not None and f[lay] == 1) for v in f.verts}
-    seam_verts = [v for v in bm.verts if (abs(v.co.z - 2.0) <= 0.02 or v.co.y <= -48.95) and v not in pillar_verts]
+    seam_verts = [
+        v
+        for v in bm.verts
+        if v not in pillar_verts
+        and (
+            abs(v.co.z - 2.0) <= 0.02
+            or v.co.y <= -48.95
+            or (abs(v.co.y + 5.0) <= 0.02 and v.co.x >= 37.98)
+        )
+    ]
     bmesh.ops.remove_doubles(bm, verts=seam_verts, dist=0.001)
     loose_e = [e for e in bm.edges if len(e.link_faces) == 0]
     if loose_e:
@@ -772,6 +995,7 @@ def upgrade_standalone_pbr() -> dict[str, object]:
 
     OUT_STANDALONE_PBR_BLEND.parent.mkdir(parents=True, exist_ok=True)
     OUT_CANONICAL_ALIAS_BLEND.parent.mkdir(parents=True, exist_ok=True)
+    bpy.context.preferences.filepaths.save_version = 0
     bpy.ops.wm.save_as_mainfile(filepath=str(OUT_STANDALONE_PBR_BLEND))
     bpy.ops.wm.save_as_mainfile(filepath=str(OUT_CANONICAL_ALIAS_BLEND))
     bpy.ops.wm.save_as_mainfile(filepath=str(IN_WHOLE_BLEND))
@@ -844,6 +1068,232 @@ def upgrade_standalone_pbr() -> dict[str, object]:
     }
 
 
+def _ensure_mat_slot(ob: bpy.types.Object, mat_name: str) -> int:
+    for idx, m in enumerate(ob.data.materials):
+        if m and m.name == mat_name:
+            return idx
+    mat = bpy.data.materials.get(mat_name)
+    if mat is None:
+        raise RuntimeError(f"Missing required material {mat_name!r} for {ob.name}")
+    ob.data.materials.append(mat)
+    return len(ob.data.materials) - 1
+
+
+def _prune_loose_verts(bm: bmesh.types.BMesh) -> int:
+    loose = [v for v in bm.verts if not v.link_faces]
+    if loose:
+        bmesh.ops.delete(bm, geom=loose, context="VERTS")
+    return len(loose)
+
+
+def _fix_all8_adjacent_seams(uc_tiles: dict[str, float]) -> dict[str, int]:
+    """Repair documented ALL8 adjacent-building z-fighting, courtyard seam, and platform overlap defects."""
+    m_inv = M_CAMPUS_EXACT.inverted()
+    counts = {
+        "north_handrail_caps_rebuilt": 0,
+        "north_handrail_faces_removed": 0,
+        "gym2f_stray_courtyard_tile_removed": 0,
+        "courtyard_verts_snapped_flattened": 0,
+        "pe1_bowtie_flap_replaced": 0,
+        "west_connector_overlap_faces_removed": 0,
+        "west_connector_verts_clamped": 0,
+    }
+
+    # 1. Defect 1: Main North balcony handrail caps (MAIN_BUILDING Z=50.2/55.2, Main_6ft Z=60.2, Main_7th Z=65.2)
+    cap_targets = [
+        ("MAIN_BUILDING", 50.200),
+        ("MAIN_BUILDING", 55.200),
+        ("Main_6ft_Floor_obj", 60.200),
+        ("Main_7th_Floor_obj", 65.200),
+    ]
+    white_name = "PBR_ARCH_uc_ext_harrison_white"
+    white_tile = uc_tiles.get(white_name, 1.2)
+    cap_corners_xy = [
+        (27.105, -544.688),
+        (44.105, -538.803),
+        (44.105, -538.554),
+        (27.105, -544.439),
+    ]
+    slope = 5.885 / 17.0
+    for obj_name, z_cap in cap_targets:
+        ob = bpy.data.objects.get(obj_name)
+        if ob is None or ob.type != "MESH":
+            continue
+        white_idx = _ensure_mat_slot(ob, white_name)
+        mw = ob.matrix_world
+        inv_mw = mw.inverted()
+        rm = mw.to_3x3()
+        mats = [m.name if m else "" for m in ob.data.materials]
+        bm = bmesh.new()
+        bm.from_mesh(ob.data)
+        bad_faces = []
+        for f in bm.faces:
+            mn = mats[f.material_index] if f.material_index < len(mats) else ""
+            if mn != white_name:
+                continue
+            if abs((rm @ f.normal).normalized().z) < 0.70:
+                continue
+            pts_w = [mw @ v.co for v in f.verts]
+            if all(
+                27.08 <= p.x <= 44.13
+                and abs(p.y - (-544.5635 + slope * (p.x - 27.105))) <= 0.22
+                and (z_cap - 0.04) <= p.z <= (z_cap + 0.04)
+                for p in pts_w
+            ):
+                bad_faces.append(f)
+        if bad_faces:
+            bmesh.ops.delete(bm, geom=bad_faces, context="FACES_ONLY")
+            counts["north_handrail_faces_removed"] += len(bad_faces)
+            uv_layer = bm.loops.layers.uv.verify()
+            verts_new = [bm.verts.new(inv_mw @ Vector((wx, wy, z_cap))) for wx, wy in cap_corners_xy]
+            f_new = bm.faces.new(verts_new)
+            f_new.material_index = white_idx
+            bm.normal_update()
+            if (rm @ f_new.normal).z < 0.0:
+                f_new.normal_flip()
+            for lp in f_new.loops:
+                wco = mw @ lp.vert.co
+                lp[uv_layer].uv = (wco.x / white_tile, wco.y / white_tile)
+            counts["north_handrail_caps_rebuilt"] += 1
+        _prune_loose_verts(bm)
+        bm.normal_update()
+        bm.to_mesh(ob.data)
+        bm.free()
+        ob.data.update()
+
+    # 2. Defect 5: Stray Gymnasium_2nd_floor_obj ceramic tile + Courtyard_Center_Ground_Tiles perimeter & Z flatten
+    gym2 = bpy.data.objects.get("Gymnasium_2nd_floor_obj")
+    if gym2 is not None and gym2.type == "MESH":
+        mw = gym2.matrix_world
+        mats = [m.name if m else "" for m in gym2.data.materials]
+        bm = bmesh.new()
+        bm.from_mesh(gym2.data)
+        stray_faces = []
+        for f in bm.faces:
+            mn = mats[f.material_index] if f.material_index < len(mats) else ""
+            if mn != "PBR_ARCH_uc_floor_ceramic_40cm" or f.calc_area() >= 1.5:
+                continue
+            pts_l = [m_inv @ (mw @ v.co) for v in f.verts]
+            if all(4.6 <= p.x <= 5.9 and -49.0 <= p.y <= -47.5 and 2.95 <= p.z <= 3.05 for p in pts_l):
+                stray_faces.append(f)
+        if stray_faces:
+            bmesh.ops.delete(bm, geom=stray_faces, context="FACES_ONLY")
+            counts["gym2f_stray_courtyard_tile_removed"] += len(stray_faces)
+        _prune_loose_verts(bm)
+        bm.normal_update()
+        bm.to_mesh(gym2.data)
+        bm.free()
+        gym2.data.update()
+
+    ct = bpy.data.objects.get("Courtyard_Center_Ground_Tiles")
+    if ct is not None and ct.type == "MESH":
+        mw = ct.matrix_world
+        inv_mw = mw.inverted()
+        snap_targets = [
+            ((5.001, -49.000), (5.000, -49.000)),
+            ((5.003, -48.000), (5.000, -48.000)),
+            ((5.751, -49.000), (5.750, -49.000)),
+            ((5.752, -48.000), (5.750, -48.000)),
+            ((5.751, -43.000), (5.750, -43.000)),
+            ((5.502, -43.000), (5.500, -43.000)),
+            ((5.533, -42.751), (5.500, -42.750)),
+        ]
+        bm = bmesh.new()
+        bm.from_mesh(ct.data)
+        for v in bm.verts:
+            lco = m_inv @ (mw @ v.co)
+            lco.z = 3.006
+            for (sx, sy), (tx, ty) in snap_targets:
+                if math.hypot(lco.x - sx, lco.y - sy) < 0.12:
+                    lco.x, lco.y = tx, ty
+                    break
+            v.co = inv_mw @ (M_CAMPUS_EXACT @ lco)
+            counts["courtyard_verts_snapped_flattened"] += 1
+        bm.normal_update()
+        bm.to_mesh(ct.data)
+        bm.free()
+        ct.data.update()
+        apply_local_metric_box_uvs(ct, uc_tiles)
+
+    # 3. Defect 6: PE_1st_Floor hanging bow-tie plinth flap (poly 1149)
+    pe1 = bpy.data.objects.get("PE_1st_Floor")
+    if pe1 is not None and pe1.type == "MESH":
+        plinth_name = "PBR_ARCH_uc_plinth_uc_darkgreen"
+        plinth_tile = uc_tiles.get(plinth_name, 1.2)
+        plinth_idx = _ensure_mat_slot(pe1, plinth_name)
+        mw = pe1.matrix_world
+        inv_mw = mw.inverted()
+        rm = mw.to_3x3()
+        mats = [m.name if m else "" for m in pe1.data.materials]
+        bm = bmesh.new()
+        bm.from_mesh(pe1.data)
+        bad_pe = []
+        for f in bm.faces:
+            mn = mats[f.material_index] if f.material_index < len(mats) else ""
+            if mn != plinth_name or len(f.verts) < 5:
+                continue
+            pts_l = [m_inv @ (mw @ v.co) for v in f.verts]
+            if (
+                all(-3.10 <= p.x <= -0.90 and -51.85 <= p.y <= -50.95 and 3.98 <= p.z <= 4.03 for p in pts_l)
+                and any(p.x < -2.40 for p in pts_l)
+            ):
+                bad_pe.append(f)
+        if bad_pe:
+            bmesh.ops.delete(bm, geom=bad_pe, context="FACES_ONLY")
+            uv_layer = bm.loops.layers.uv.verify()
+            clean_pts = [
+                (-1.995, -51.758, 4.004),
+                (-0.994, -51.758, 4.004),
+                (-0.996, -51.007, 4.004),
+                (-1.995, -51.008, 4.004),
+            ]
+            verts_pe = [bm.verts.new(inv_mw @ (M_CAMPUS_EXACT @ Vector(pt))) for pt in clean_pts]
+            f_pe = bm.faces.new(verts_pe)
+            f_pe.material_index = plinth_idx
+            bm.normal_update()
+            if (rm @ f_pe.normal).z < 0.0:
+                f_pe.normal_flip()
+            for lp in f_pe.loops:
+                wco = mw @ lp.vert.co
+                lp[uv_layer].uv = (wco.x / plinth_tile, wco.y / plinth_tile)
+            counts["pe1_bowtie_flap_replaced"] += len(bad_pe)
+        _prune_loose_verts(bm)
+        bm.normal_update()
+        bm.to_mesh(pe1.data)
+        bm.free()
+        pe1.data.update()
+
+    # 4. Defect 7 Part B: Trim overlapping Main_Infrustructure_West_Connector faces
+    wc = bpy.data.objects.get("Main_Infrustructure_West_Connector")
+    if wc is not None and wc.type == "MESH":
+        mw = wc.matrix_world
+        inv_mw = mw.inverted()
+        bm = bmesh.new()
+        bm.from_mesh(wc.data)
+        trim_faces = []
+        for f in bm.faces:
+            pts_l = [m_inv @ (mw @ v.co) for v in f.verts]
+            if all(p.y <= -4.98 for p in pts_l) or all(p.z >= 4.73 for p in pts_l):
+                trim_faces.append(f)
+        if trim_faces:
+            bmesh.ops.delete(bm, geom=trim_faces, context="FACES_ONLY")
+            counts["west_connector_overlap_faces_removed"] += len(trim_faces)
+        _prune_loose_verts(bm)
+        for v in bm.verts:
+            lco = m_inv @ (mw @ v.co)
+            if lco.x > 45.26:
+                lco.x = 45.25
+                v.co = inv_mw @ (M_CAMPUS_EXACT @ lco)
+                counts["west_connector_verts_clamped"] += 1
+        bm.normal_update()
+        bm.to_mesh(wc.data)
+        bm.free()
+        wc.data.update()
+
+    print(f"[ALL8 SEAM FIXES] {counts}", flush=True)
+    return counts
+
+
 def combine_into_all8_campus() -> dict[str, object]:
     print(f"[PBR 2/2] Opening ALL8 campus {IN_ALL8_V19_BLEND}", flush=True)
     bpy.ops.wm.open_mainfile(filepath=str(IN_ALL8_V19_BLEND))
@@ -911,6 +1361,8 @@ def combine_into_all8_campus() -> dict[str, object]:
         me.update()
 
     sync_materials_and_colorspaces()
+    seam_fixes = _fix_all8_adjacent_seams(load_uc_tile_sizes())
+    all_meshes = [o for o in scene.objects if o.type == "MESH"]
     bpy.ops.outliner.orphans_purge(do_local_ids=True, do_linked_ids=True, do_recursive=True)
     bpy.ops.file.pack_all()
 
@@ -934,6 +1386,7 @@ def combine_into_all8_campus() -> dict[str, object]:
     assert used_whole_in_all8 >= 11, f"Expected >= 11 used materials on MAIN_INFRA_WHOLE in ALL8, got {used_whole_in_all8}"
 
     _set_view3d_material_mode()
+    bpy.context.preferences.filepaths.save_version = 0
     OUT_ALL8_V20_BLEND.parent.mkdir(parents=True, exist_ok=True)
     bpy.ops.wm.save_as_mainfile(filepath=str(OUT_ALL8_V20_BLEND))
     print(f"SAVED_ALL8_V20: {OUT_ALL8_V20_BLEND} objs={len(all_meshes)} deduped={deduped}", flush=True)
@@ -970,6 +1423,7 @@ def combine_into_all8_campus() -> dict[str, object]:
         "shield_center_err_m": round(shield_err, 4),
         "roof_z_err_m": round(roof_err, 4),
         "deduped_slots": deduped,
+        "adjacent_seam_fixes": seam_fixes,
         "qa_dir": str(QA_PBR_DIR),
     }
 
