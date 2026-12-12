@@ -64,9 +64,9 @@ _IN_ALL8_ROOT = pathlib.Path(
 )
 IN_ALL8_V19_BLEND = _IN_ALL8_BASELINES if _IN_ALL8_BASELINES.is_file() else _IN_ALL8_ROOT
 OUT_ALL8_V20_BLEND = pathlib.Path(
-    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.15-20261212.blend"
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.16-20261212.blend"
 )
-QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v1412_all8v2015_qa\pbr")
+QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v1412_all8v2016_qa\pbr")
 DUP_SUFFIX_RE = re.compile(r"\.\d{3}$")
 
 CAMPUS_ROT_RAD = math.pi * 0.5 + math.atan(1.0 / 3.0)
@@ -131,6 +131,7 @@ SUPERSTRUCTURE_TO_REPLACE = (
     "Main_Infrustructure_1st_floor",
     "Main_Infrustructure_2nd_floor",
     "Main_Infrustructure_Building",
+    "Main_Infrustructure_West_Connector",
     "Main_Infra_Shield_Frontage",
     "Main_Infra_Roof_Ceiling",
     "Sciene_A_Floor_plan_2_obj",
@@ -4566,15 +4567,15 @@ def combine_into_all8_campus() -> dict[str, object]:
     seam_fixes.update(_restore_eds_auditorium_original_pbr())
 
     def _fix_all8_v2015_owner_defects() -> dict[str, int]:
-        """Apply the 6 owner-identified geometry & texture repairs cleanly before finalizing v2.0.15."""
-        from mathutils.kdtree import KDTree
-
+        """Apply owner-identified geometry & texture repairs cleanly before finalizing v2.0.16."""
         stats: dict[str, int] = {
             "m8_skewed_removed": 0,
             "m8_cornice_built": 0,
+            "m8_protruding_tucked": 0,
             "eds_entrance_teal_brick": 0,
             "eds_entrance_olive_conc": 0,
-            "eds_entrance_tan_stone": 0,
+            "eds_entrance_ceramic": 0,
+            "eds_entrance_white": 0,
             "eds_entrance_granite_grey": 0,
             "m3_corner_plate_removed": 0,
             "m3_corner_post_faces": 0,
@@ -4636,68 +4637,163 @@ def combine_into_all8_campus() -> dict[str, object]:
             bmesh.ops.recalc_face_normals(bm_in, faces=created)
             return created
 
-        # --- FIX 1: Main_8th_Floor_obj South Roof Eave Skewed Cornice & Fascia ---
+        # --- FIX 1: Main_8th_Floor_obj South Roof Eave Alignment, 3rd Fascia Step & Voxel Tuck ---
+        # Follow the building's true straight diagonal cornice (dy/dx = -0.1142564):
+        # 1) Remove coplanar harrison_white duplicate underside plates (Z=70.20, 70.45, 70.70).
+        # 2) Pull SW corners of Z=70.20 / 70.45 sagegreen soffits + Z=70.70 eave onto parallel diagonals.
+        # 3) Add crisp 3rd sagegreen fascia step (Z=70.70..70.92) + tuck interior voxel/shell vertices behind the sloped roof plane.
         m8 = bpy.data.objects.get("Main_8th_Floor_obj")
         if m8 is not None and m8.type == "MESH":
             bm = bmesh.new()
             bm.from_mesh(m8.data)
             mw = m8.matrix_world
             mw_inv = mw.inverted()
-            s_sage = _ensure_mat_slot(m8, "PBR_GYM_uc_accent_uc_sagegreen")
-            s_white = _ensure_mat_slot(m8, "PBR_ARCH_uc_ext_harrison_white")
+            s_sage_8 = _ensure_mat_slot(m8, "PBR_GYM_uc_accent_uc_sagegreen")
+
+            def _y_step1(xv: float) -> float:
+                return -600.161 - 0.1142564 * (xv - 16.605)
+
+            def _y_step2(xv: float) -> float:
+                return -600.382 - 0.1142564 * (xv - 16.355)
+
+            def _y_step3(xv: float) -> float:
+                return -600.605 - 0.1142564 * (xv - 16.105)
 
             to_del_m8: list[bmesh.types.BMFace] = []
             for f in bm.faces:
+                mn = m8.data.materials[f.material_index].name if f.material_index < len(m8.data.materials) else ""
+                if mn != "PBR_ARCH_uc_ext_harrison_white":
+                    continue
+                if f.normal.z >= -0.90:
+                    continue
                 vs = [mw @ v.co for v in f.verts]
                 xs = [v.x for v in vs]
                 ys = [v.y for v in vs]
-                zs = [v.z for v in vs]
-                if max(xs) <= 36.15 and min(xs) >= 16.25 and max(zs) <= 70.725 and min(zs) >= 69.92:
-                    mn = m8.data.materials[f.material_index].name if f.material_index < len(m8.data.materials) else ""
-                    if "sagereen" in mn.lower() and max(ys) <= -587.75 and min(ys) <= -599.5:
+                avg_z = sum(v.z for v in vs) / len(vs)
+                if min(xs) >= 16.05 and max(xs) <= 46.00 and min(ys) <= -600.05:
+                    if 70.17 <= avg_z <= 70.23 or 70.42 <= avg_z <= 70.48 or 70.67 <= avg_z <= 70.73:
                         to_del_m8.append(f)
-                    elif "harrison_white" in mn.lower() and max(ys) <= -587.75 and min(ys) <= -600.05 and max(zs) <= 70.48:
-                        if max(xs) <= 35.95:
-                            to_del_m8.append(f)
             if to_del_m8:
                 bmesh.ops.delete(bm, geom=to_del_m8, context="FACES")
                 stats["m8_skewed_removed"] = len(to_del_m8)
 
-            # Rebuild clean L-shaped 3-stepped South+West eave cornice flush under Y=-601.802 roof edge
-            # Upper sagegreen step: Z=[70.450, 70.700], X=[16.355..35.855], Y_south=-601.802, Y_north=-587.804
-            # Mid sagegreen step:   Z=[70.200, 70.450], X=[16.605..35.855], Y_south=-601.553, Y_north=-587.804
-            # Lower white soffit:   Z=[69.950, 70.200], X=[16.855..35.855], Y_south=-601.304, Y_north=-587.804
-            new_m8: list[bmesh.types.BMFace] = []
-            cornice_boxes = [
-                # (slot, x0, x1, y0, y1, z0, z1)
-                (s_sage, 16.355, 35.855, -601.802, -598.600, 70.450, 70.695),
-                (s_sage, 16.355, 17.200, -598.600, -587.804, 70.450, 70.695),
-                (s_sage, 16.605, 35.855, -601.553, -598.400, 70.200, 70.450),
-                (s_sage, 16.605, 17.200, -598.400, -587.804, 70.200, 70.450),
-                (s_white, 16.855, 35.855, -601.304, -598.200, 69.950, 70.200),
-                (s_white, 16.855, 17.300, -598.200, -587.804, 69.950, 70.200),
-            ]
-            for slot, x0, x1, y0, y1, z0, z1 in cornice_boxes:
-                pts = [
-                    mw_inv @ Vector((x0, y0, z0)),
-                    mw_inv @ Vector((x1, y0, z0)),
-                    mw_inv @ Vector((x1, y1, z0)),
-                    mw_inv @ Vector((x0, y1, z0)),
-                    mw_inv @ Vector((x0, y0, z1)),
-                    mw_inv @ Vector((x1, y0, z1)),
-                    mw_inv @ Vector((x1, y1, z1)),
-                    mw_inv @ Vector((x0, y1, z1)),
+            moved_verts: set[bmesh.types.BMVert] = set()
+            for v in bm.verts:
+                p = mw @ v.co
+                if abs(p.z - 70.200) <= 0.025 and 16.0 <= p.x <= 35.88 and -603.50 <= p.y < _y_step1(p.x) - 0.02:
+                    v.co = mw_inv @ Vector((p.x, _y_step1(p.x), p.z))
+                    moved_verts.add(v)
+                elif abs(p.z - 70.450) <= 0.025 and 16.0 <= p.x <= 35.88 and -603.50 <= p.y < _y_step2(p.x) - 0.02:
+                    v.co = mw_inv @ Vector((p.x, _y_step2(p.x), p.z))
+                    moved_verts.add(v)
+                elif abs(p.z - 70.700) <= 0.025 and abs(p.y - (-601.802)) <= 0.03:
+                    new_y = None
+                    if abs(p.x - 16.105) <= 0.03:
+                        new_y = -600.605
+                    elif 35.84 <= p.x <= 35.88:
+                        new_y = -602.862
+                    if new_y is not None:
+                        v.co = mw_inv @ Vector((p.x, new_y, p.z))
+                        moved_verts.add(v)
+
+            if moved_verts:
+                slope_ngons = [
+                    f
+                    for f in bm.faces
+                    if f.is_valid
+                    and len(f.verts) > 3
+                    and any(v in moved_verts for v in f.verts)
+                    and f.normal.z > 0.30
+                    and f.normal.y < -0.30
                 ]
-                new_m8.extend(_add_box(bm, pts, slot))
-            _box_uv(bm, new_m8, mw, 2.0, world_axis=True)
-            stats["m8_cornice_built"] = len(new_m8)
+                if slope_ngons:
+                    bmesh.ops.triangulate(bm, faces=slope_ngons)
+
+            # Collect outer South pitched roof slope vertices before building 3rd fascia step
+            outer_roof_verts: set[bmesh.types.BMVert] = set()
+            for f in bm.faces:
+                if not f.is_valid:
+                    continue
+                if f.normal.z > 0.30 and f.normal.y < -0.30:
+                    vs = [mw @ v.co for v in f.verts]
+                    if any(
+                        abs(p.z - 70.700) <= 0.03
+                        and ((abs(p.x - 16.105) <= 0.04 and abs(p.y - (-600.605)) <= 0.04) or (35.84 <= p.x <= 35.88 and abs(p.y - (-602.862)) <= 0.04))
+                        for p in vs
+                    ):
+                        outer_roof_verts.update(f.verts)
+
+            # Tuck inner roof shell and stepped interior voxel vertices safely behind the outer diagonal roof plane
+            p_a = Vector((16.105, -600.605, 70.700))
+            p_b = Vector((35.855, -602.862, 70.700))
+            p_r = Vector((31.105, -593.804, 78.200))
+            plane_n = (p_b - p_a).cross(p_r - p_a).normalized()
+            if plane_n.z < 0.0:
+                plane_n = -plane_n
+
+            tucked_verts: set[bmesh.types.BMVert] = set()
+            for v in bm.verts:
+                if v in outer_roof_verts:
+                    continue
+                p = mw @ v.co
+                if 16.05 <= p.x <= 35.87 and -603.20 <= p.y <= -593.60:
+                    if abs(p.z - 70.700) <= 0.025 and p.y < _y_step3(p.x) + 0.25:
+                        v.co = mw_inv @ Vector((p.x, _y_step3(p.x) + 0.35, p.z))
+                        tucked_verts.add(v)
+                    elif 70.72 <= p.z <= 78.18:
+                        d_pl = (p - p_a).dot(plane_n)
+                        thresh = -0.75 if (16.25 <= p.x <= 35.80 and 71.00 <= p.z <= 77.60) else -0.10
+                        if d_pl > thresh:
+                            y_on_plane = p_a.y - ((p.x - p_a.x) * plane_n.x + (p.z - p_a.z) * plane_n.z) / plane_n.y
+                            offset_n = 0.72 if (16.25 <= p.x <= 35.80 and 71.00 <= p.z <= 77.60) else 0.22
+                            new_y = min(y_on_plane + offset_n, -593.50)
+                            if new_y > p.y:
+                                v.co = mw_inv @ Vector((p.x, new_y, p.z))
+                                tucked_verts.add(v)
+            stats["m8_protruding_tucked"] = len(tucked_verts)
+
+            # Add crisp 3rd sagegreen fascia step (Z=70.70..70.92 South diagonal; low Z=70.70..70.75 West return under slope)
+            fascia_faces: list[bmesh.types.BMFace] = []
+            z0_f, z1_f = 70.700, 70.920
+            dx_n, dy_n = 0.25 * 0.1135, 0.25 * 0.9935  # 0.25m inward perpendicular to South eave
+            south_fascia_pts = [
+                Vector((16.105, -600.605, z0_f)),
+                Vector((35.855, -602.862, z0_f)),
+                Vector((35.855 + dx_n, -602.862 + dy_n, z0_f)),
+                Vector((16.105 + dx_n, -600.605 + dy_n, z0_f)),
+                Vector((16.105, -600.605, z1_f)),
+                Vector((35.855, -602.862, z1_f)),
+                Vector((35.855 + dx_n, -602.862 + dy_n, z1_f)),
+                Vector((16.105 + dx_n, -600.605 + dy_n, z1_f)),
+            ]
+            fascia_faces.extend(_add_box(bm, [mw_inv @ p for p in south_fascia_pts], s_sage_8))
+            z1_w = 70.750
+            west_fascia_pts = [
+                Vector((16.105, -600.605, z0_f)),
+                Vector((16.205, -600.593, z0_f)),
+                Vector((16.205, -587.804, z0_f)),
+                Vector((16.105, -587.804, z0_f)),
+                Vector((16.105, -600.605, z1_w)),
+                Vector((16.205, -600.593, z1_w)),
+                Vector((16.205, -587.804, z1_w)),
+                Vector((16.105, -587.804, z1_w)),
+            ]
+            fascia_faces.extend(_add_box(bm, [mw_inv @ p for p in west_fascia_pts], s_sage_8))
+
+            all_touched_v = moved_verts | tucked_verts
+            touched_faces = [f for f in bm.faces if f.is_valid and any(v in all_touched_v for v in f.verts)]
+            recalc_all = touched_faces + fascia_faces
+            if recalc_all:
+                bmesh.ops.recalc_face_normals(bm, faces=recalc_all)
+                _box_uv(bm, recalc_all, mw, 2.0, world_axis=True)
+            stats["m8_cornice_built"] = len(moved_verts) + len(fascia_faces)
+
             _prune_loose_verts(bm)
-            bmesh.ops.recalc_face_normals(bm, faces=new_m8)
             bm.to_mesh(m8.data)
             m8.data.update()
             bm.free()
 
-        # --- FIX 2: EDS South Street Entrance Original Textures (v3-20261119) ---
+        # --- FIX 2: EDS South Street Entrance Clean Group-of-Sides Textures (ZERO brown) ---
         v3_blend = pathlib.Path(r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Game-Merged-Buildings-Sidewalk-v3-20261119.blend")
         eds_names = ("EDS_3rd_Floor", "EDS_4th_Floor", "Eds_5ft_Floor_obj")
         loaded_v3_objs: list[bpy.types.Object] = []
@@ -4753,121 +4849,199 @@ def combine_into_all8_campus() -> dict[str, object]:
             nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
             return mat
 
-        if loaded_v3_objs:
-            m_teal = _ensure_eds_entrance_pbr("PBR_EDS_entrance_teal_brick", "29_minecraft_prismarine_dark", 0.78, 0.14)
-            m_olive = _ensure_eds_entrance_pbr("PBR_EDS_entrance_olive_concrete", "34_minecraft_concrete_green", 0.84, 0.10)
-            m_tan = _ensure_eds_entrance_pbr("PBR_EDS_entrance_tan_stone", "3_minecraft_quartz_block_top", 0.72, 0.12)
+        m_teal = _ensure_eds_entrance_pbr("PBR_EDS_entrance_teal_brick", "29_minecraft_prismarine_dark", 0.78, 0.14)
+        m_olive = _ensure_eds_entrance_pbr("PBR_EDS_entrance_olive_concrete", "34_minecraft_concrete_green", 0.84, 0.10)
+        for v3_ob in loaded_v3_objs:
+            bpy.data.objects.remove(v3_ob, do_unlink=True)
 
-            def _classify_v3_eds_mat(mat: bpy.types.Material | None) -> str | None:
-                if mat is None:
-                    return None
-                hints = [mat.name.lower()]
-                if mat.node_tree:
-                    for nd in mat.node_tree.nodes:
-                        if nd.type == "TEX_IMAGE" and nd.image is not None:
-                            hints.append(nd.image.name.lower())
-                            hints.append(pathlib.Path(nd.image.filepath).name.lower())
-                blob = " ".join(hints)
-                if "prismarine_dark" in blob:
-                    return "PBR_EDS_entrance_teal_brick" if m_teal else None
-                if "concrete_green" in blob:
-                    return "PBR_EDS_entrance_olive_concrete" if m_olive else None
-                if any(k in blob for k in ("quartz_block", "littletiles_ltstone")):
-                    return "PBR_EDS_entrance_tan_stone" if m_tan else None
-                if any(k in blob for k in ("ltcolored0", "concrete_silver")):
-                    return "PBR_ARCH_uc_stone_granite_grey"
-                if "concrete_white_-119" in blob:
-                    return "KEEP_DARKGREEN"
-                return None
+        # Deterministic architectural group-of-sides assignment (zero brown, zero patchy per-face noise)
+        def _bisect_filtered_faces(
+            bm_b: bmesh.types.BMesh,
+            mw_b: Matrix,
+            pred_fn,
+            plane_co_w: Vector,
+            plane_no_w: Vector,
+        ) -> None:
+            mw_bi = mw_b.inverted()
+            n_loc = (mw_bi.to_3x3() @ plane_no_w).normalized()
+            p_loc = mw_bi @ plane_co_w
+            f_sel = [f for f in bm_b.faces if f.is_valid and pred_fn(f, mw_b)]
+            if not f_sel:
+                return
+            e_sel = list({e for f in f_sel for e in f.edges})
+            v_sel = list({v for f in f_sel for v in f.verts})
+            bmesh.ops.bisect_plane(
+                bm_b,
+                geom=f_sel + e_sel + v_sel,
+                dist=1e-4,
+                plane_co=p_loc,
+                plane_no=n_loc,
+                use_snap_center=False,
+                clear_outer=False,
+                clear_inner=False,
+            )
 
-            v3_samples: list[tuple[Vector, Vector, str]] = []
-            for v3_ob in loaded_v3_objs:
-                bm_v3 = bmesh.new()
-                bm_v3.from_mesh(v3_ob.data)
-                mw_v3 = v3_ob.matrix_world
-                rot_v3 = mw_v3.to_3x3()
-                for f in bm_v3.faces:
-                    c = mw_v3 @ f.calc_center_median()
-                    if (c.y <= -603.0 and c.z <= 60.8) or (-22.0 <= c.x <= 4.0 and -605.0 <= c.y <= -599.5 and 53.8 <= c.z <= 54.6):
-                        m_v3 = v3_ob.data.materials[f.material_index] if f.material_index < len(v3_ob.data.materials) else None
-                        tag = _classify_v3_eds_mat(m_v3)
-                        if tag is not None:
-                            n = (rot_v3 @ f.normal).normalized() if f.normal.length > 1e-8 else Vector((0, 0, 1))
-                            v3_samples.append((c, n, tag))
-                bm_v3.free()
+        for eds_name in eds_names:
+            ob = bpy.data.objects.get(eds_name)
+            if ob is None or ob.type != "MESH":
+                continue
+            bm = bmesh.new()
+            bm.from_mesh(ob.data)
+            mw = ob.matrix_world
+            rot_mw = mw.to_3x3()
 
-            if v3_samples:
-                kd = KDTree(len(v3_samples))
-                for idx, (c, _, _) in enumerate(v3_samples):
-                    kd.insert(c, idx)
-                kd.balance()
+            if eds_name == "EDS_3rd_Floor":
+                def _pred_3f_curb(f_in: bmesh.types.BMFace, mw_in: Matrix) -> bool:
+                    vs_i = [mw_in @ v.co for v in f_in.verts]
+                    xs_i = [v.x for v in vs_i]
+                    ys_i = [v.y for v in vs_i]
+                    zs_i = [v.z for v in vs_i]
+                    return min(xs_i) < -9.20 and max(xs_i) > -8.80 and min(ys_i) >= -608.40 and max(ys_i) <= -608.10 and min(zs_i) >= 53.65 and max(zs_i) <= 54.25
 
-                for eds_name in eds_names:
-                    ob = bpy.data.objects.get(eds_name)
-                    if ob is None or ob.type != "MESH":
-                        continue
-                    bm = bmesh.new()
-                    bm.from_mesh(ob.data)
-                    mw = ob.matrix_world
-                    rot_mw = mw.to_3x3()
-                    tagged_faces: dict[str, list[bmesh.types.BMFace]] = {}
-                    for f in bm.faces:
-                        c = mw @ f.calc_center_median()
-                        in_porch = (c.y <= -603.2 and c.z <= 56.8) or (-22.0 <= c.x <= 4.0 and -605.0 <= c.y <= -599.5 and 53.8 <= c.z <= 54.6)
-                        in_upper_front = (c.y <= -604.5 and c.z <= 60.6)
-                        if not (in_porch or in_upper_front):
-                            continue
-                        cur_mat = ob.data.materials[f.material_index].name if f.material_index < len(ob.data.materials) else ""
-                        if "charcoal" in cur_mat.lower() or "glass" in cur_mat.lower() or "metal" in cur_mat.lower():
-                            continue
-                        # Explicit canopy slab override on Eds_5ft_Floor_obj (speckled granite grey concrete)
-                        if eds_name == "Eds_5ft_Floor_obj" and -20.0 <= c.x <= 5.0 and c.y <= -606.2 and 59.4 <= c.z <= 60.5:
-                            slot_g = _ensure_mat_slot(ob, "PBR_ARCH_uc_stone_granite_grey")
-                            f.material_index = slot_g
-                            tagged_faces.setdefault("PBR_ARCH_uc_stone_granite_grey", []).append(f)
-                            stats["eds_entrance_granite_grey"] += 1
-                            continue
-                        n = (rot_mw @ f.normal).normalized() if f.normal.length > 1e-8 else Vector((0, 0, 1))
-                        best_tag = None
-                        best_score = 1e9
-                        for _, idx, dist in kd.find_n(c, 8):
-                            if dist > 0.45:
-                                continue
-                            _, n_v3, tag_v3 = v3_samples[idx]
-                            dot = n.dot(n_v3)
-                            if dot < 0.35:
-                                continue
-                            score = dist + (1.0 - dot) * 0.20
-                            if score < best_score:
-                                best_score = score
-                                best_tag = tag_v3
-                        if best_tag == "KEEP_DARKGREEN" or best_tag is None:
-                            continue
-                        # Protect white upper facade wall panels from turning grey granite
-                        if best_tag == "PBR_ARCH_uc_stone_granite_grey" and c.z >= 59.2 and c.y > -606.8:
-                            continue
-                        if cur_mat == "PBR_ARCH_uc_plinth_uc_darkgreen" and c.z >= 56.5 and best_tag != "PBR_EDS_entrance_teal_brick":
-                            continue
-                        slot_t = _ensure_mat_slot(ob, best_tag)
-                        f.material_index = slot_t
-                        tagged_faces.setdefault(best_tag, []).append(f)
-                        if best_tag == "PBR_EDS_entrance_teal_brick":
-                            stats["eds_entrance_teal_brick"] += 1
-                        elif best_tag == "PBR_EDS_entrance_olive_concrete":
-                            stats["eds_entrance_olive_conc"] += 1
-                        elif best_tag == "PBR_EDS_entrance_tan_stone":
-                            stats["eds_entrance_tan_stone"] += 1
-                        elif best_tag == "PBR_ARCH_uc_stone_granite_grey":
-                            stats["eds_entrance_granite_grey"] += 1
-                    for mname_uv, flist in tagged_faces.items():
-                        tile_m = 2.0 if "granite" in mname_uv else 1.0
-                        _box_uv(bm, flist, mw, tile_m, world_axis=False)
-                    bm.to_mesh(ob.data)
-                    ob.data.update()
-                    bm.free()
+                for x_cut in (-9.14, -8.89):
+                    _bisect_filtered_faces(bm, mw, _pred_3f_curb, Vector((x_cut, 0.0, 0.0)), Vector((1.0, 0.0, 0.0)))
+            elif eds_name == "EDS_4th_Floor":
+                def _pred_4f_caps(f_in: bmesh.types.BMFace, mw_in: Matrix) -> bool:
+                    vs_i = [mw_in @ v.co for v in f_in.verts]
+                    xs_i = [v.x for v in vs_i]
+                    ys_i = [v.y for v in vs_i]
+                    zs_i = [v.z for v in vs_i]
+                    return (
+                        min(xs_i) >= -22.5 and max(xs_i) <= 15.5
+                        and min(ys_i) < -604.85 and max(ys_i) > -604.75
+                        and min(zs_i) >= 55.15 and max(zs_i) <= 56.25
+                        and abs((mw_in.to_3x3() @ f_in.normal).normalized().z) > 0.70
+                    )
 
-            for v3_ob in loaded_v3_objs:
-                bpy.data.objects.remove(v3_ob, do_unlink=True)
+                _bisect_filtered_faces(bm, mw, _pred_4f_caps, Vector((0.0, -604.80, 0.0)), Vector((0.0, 1.0, 0.0)))
+
+                def _pred_4f_wing_y(f_in: bmesh.types.BMFace, mw_in: Matrix) -> bool:
+                    vs_i = [mw_in @ v.co for v in f_in.verts]
+                    xs_i = [v.x for v in vs_i]
+                    ys_i = [v.y for v in vs_i]
+                    return (
+                        -8.92 <= min(xs_i) and max(xs_i) <= -8.86
+                        and min(ys_i) < -605.0 and max(ys_i) > -604.5
+                        and abs((mw_in.to_3x3() @ f_in.normal).normalized().x) > 0.70
+                    )
+
+                def _pred_4f_wing_z(f_in: bmesh.types.BMFace, mw_in: Matrix) -> bool:
+                    vs_i = [mw_in @ v.co for v in f_in.verts]
+                    xs_i = [v.x for v in vs_i]
+                    ys_i = [v.y for v in vs_i]
+                    zs_i = [v.z for v in vs_i]
+                    return (
+                        -8.92 <= min(xs_i) and max(xs_i) <= -8.86
+                        and max(ys_i) <= -604.70
+                        and min(zs_i) < 55.65 and max(zs_i) > 55.75
+                        and abs((mw_in.to_3x3() @ f_in.normal).normalized().x) > 0.70
+                    )
+
+                _bisect_filtered_faces(bm, mw, _pred_4f_wing_y, Vector((0.0, -604.80, 0.0)), Vector((0.0, 1.0, 0.0)))
+                _bisect_filtered_faces(bm, mw, _pred_4f_wing_z, Vector((0.0, 0.0, 55.70)), Vector((0.0, 0.0, 1.0)))
+
+            bm.faces.ensure_lookup_table()
+            tagged_faces: dict[str, list[bmesh.types.BMFace]] = {}
+            flipped_faces: list[bmesh.types.BMFace] = []
+            for f in bm.faces:
+                vs = [mw @ v.co for v in f.verts]
+                xs = [v.x for v in vs]
+                ys = [v.y for v in vs]
+                zs = [v.z for v in vs]
+                x0, x1 = min(xs), max(xs)
+                y0, y1 = min(ys), max(ys)
+                z0, z1 = min(zs), max(zs)
+                c = sum(vs, Vector()) / len(vs)
+                n = (rot_mw @ f.normal).normalized() if f.normal.length > 1e-8 else Vector((0, 0, 1))
+                cur_mat = ob.data.materials[f.material_index].name if f.material_index < len(ob.data.materials) else ""
+                if "glass" in cur_mat.lower() or "metal" in cur_mat.lower():
+                    continue
+
+                target_mat: str | None = None
+                if eds_name == "Eds_5ft_Floor_obj":
+                    if -20.0 <= c.x <= 5.0 and c.y <= -606.2 and 59.4 <= c.z <= 60.5:
+                        target_mat = "PBR_ARCH_uc_stone_granite_grey"
+                elif -24.92 <= c.x <= 15.20 and c.y <= -604.70 and 53.15 <= c.z <= 56.30:
+                    # 1) Far-west darkgreen structural corner pillar
+                    if x1 <= -24.74 and y0 <= -606.0:
+                        target_mat = "PBR_ARCH_uc_plinth_uc_darkgreen"
+                    # 2) Center entrance stairs & far-left steps (treads ceramic, risers/cheeks white)
+                    elif (-8.88 <= c.x <= -4.42 and c.y <= -605.75 and 53.15 <= c.z <= 55.25) or (
+                        -24.75 <= c.x <= -21.88 and -607.60 <= c.y <= -605.75 and 54.15 <= c.z <= 55.25
+                    ):
+                        target_mat = "PBR_ARCH_uc_floor_ceramic_40cm" if n.z > 0.60 else "PBR_ARCH_uc_ext_harrison_white"
+                        if eds_name == "EDS_3rd_Floor" and -608.35 <= c.y <= -608.15 and 53.68 <= c.z <= 54.22 and n.y > 0.70:
+                            f.normal_flip()
+                            flipped_faces.append(f)
+                    # 3) Lower street-level ledge & below-curb facade on EDS_3rd_Floor
+                    elif eds_name == "EDS_3rd_Floor" and z1 <= 54.22 and c.y <= -606.25:
+                        if -4.95 <= c.x <= -3.85 and -608.60 <= c.y <= -608.25 and 54.15 <= c.z <= 54.25 and n.z > 0.60:
+                            target_mat = "PBR_ARCH_uc_ext_harrison_white"
+                        elif -24.78 <= c.x <= -8.88 and -608.35 <= c.y <= -608.15 and 53.68 <= c.z <= 54.22:
+                            if n.z > 0.60:
+                                target_mat = "PBR_EDS_entrance_olive_concrete" if m_olive else None
+                            else:
+                                target_mat = "PBR_EDS_entrance_teal_brick" if m_teal else None
+                        elif -24.78 <= c.x <= -8.88 and -608.32 <= c.y <= -606.78 and z0 >= 54.15 and n.z > 0.60:
+                            target_mat = "PBR_EDS_entrance_olive_concrete" if m_olive else None
+                        elif c.x >= 1.10 and y0 >= -606.85 and abs(n.z) < 0.60:
+                            target_mat = "PBR_EDS_entrance_teal_brick" if m_teal else None
+                        elif n.z > 0.60:
+                            target_mat = "PBR_ARCH_uc_floor_ceramic_40cm"
+                        elif abs(n.z) < 0.60:
+                            target_mat = "PBR_ARCH_uc_ext_harrison_white"
+                        elif n.z <= -0.60 and -24.78 <= c.x <= -8.88 and -608.35 <= c.y <= -608.15:
+                            target_mat = "PBR_EDS_entrance_teal_brick" if m_teal else None
+                    # 4) EDS_4th_Floor planter boxes, ADA ramp & retaining walls
+                    elif eds_name == "EDS_4th_Floor" and 54.18 <= c.z <= 56.25 and c.y <= -604.75:
+                        in_west_planter = -24.78 <= c.x <= -8.86 and -608.58 <= c.y <= -604.78
+                        in_east_planter = -4.42 <= c.x <= 15.15 and -608.58 <= c.y <= -604.75
+                        # Lobby / entry ceramic top slabs remain ceramic
+                        if n.z > 0.60 and (
+                            (-16.45 <= c.x <= -15.35 and -606.35 <= c.y <= -603.75 and c.z >= 55.10)
+                            or (c.y > -605.28 and -8.88 <= c.x <= -4.40)
+                            or (c.z >= 55.15 and c.y > -606.82 and c.x <= -18.90)
+                        ):
+                            target_mat = "PBR_ARCH_uc_floor_ceramic_40cm"
+                        elif n.z > 0.60 and c.z >= 55.15 and (in_west_planter or in_east_planter):
+                            target_mat = "PBR_EDS_entrance_teal_brick" if m_teal else None
+                        elif (n.z > 0.55 or (n.z < -0.55 and z1 > 54.21)) and c.z < 55.15 and (
+                            (-24.78 <= c.x <= -9.12 and -608.32 <= c.y <= -606.78)
+                            or (-4.16 <= c.x <= 15.15 and -608.58 <= c.y <= -605.28)
+                        ):
+                            target_mat = "PBR_EDS_entrance_olive_concrete" if m_olive else None
+                            if n.z < 0.0:
+                                f.normal_flip()
+                                flipped_faces.append(f)
+                        elif abs(n.z) <= 0.55 and (in_west_planter or in_east_planter):
+                            target_mat = "PBR_EDS_entrance_teal_brick" if m_teal else None
+                        elif n.z < -0.55 and (in_west_planter or in_east_planter):
+                            target_mat = "PBR_EDS_entrance_teal_brick" if m_teal else None
+                        elif n.z > 0.60:
+                            target_mat = "PBR_ARCH_uc_floor_ceramic_40cm"
+
+                if target_mat is None:
+                    continue
+                slot_t = _ensure_mat_slot(ob, target_mat)
+                f.material_index = slot_t
+                tagged_faces.setdefault(target_mat, []).append(f)
+                if target_mat == "PBR_EDS_entrance_teal_brick":
+                    stats["eds_entrance_teal_brick"] += 1
+                elif target_mat == "PBR_EDS_entrance_olive_concrete":
+                    stats["eds_entrance_olive_conc"] += 1
+                elif target_mat == "PBR_ARCH_uc_floor_ceramic_40cm":
+                    stats["eds_entrance_ceramic"] += 1
+                elif target_mat == "PBR_ARCH_uc_ext_harrison_white":
+                    stats["eds_entrance_white"] += 1
+                elif target_mat == "PBR_ARCH_uc_stone_granite_grey":
+                    stats["eds_entrance_granite_grey"] += 1
+
+            for mname_uv, flist in tagged_faces.items():
+                tile_m = 1.0 if ("teal_brick" in mname_uv or "olive_concrete" in mname_uv) else 2.0
+                _box_uv(bm, flist, mw, tile_m, world_axis=True)
+            bm.to_mesh(ob.data)
+            ob.data.update()
+            bm.free()
 
         # --- FIX 3 & 4: Main_3RD_Floor_obj1 NW Corner Overhang + Standing Post + Z=44.20 Ceramic Strip ---
         m3 = bpy.data.objects.get("Main_3RD_Floor_obj1")
@@ -5161,7 +5335,7 @@ def combine_into_all8_campus() -> dict[str, object]:
             g4.data.update()
             bm.free()
 
-        print(f"[ALL8 v2.0.15 OWNER FIXES] {stats}", flush=True)
+        print(f"[ALL8 v2.0.16 OWNER FIXES] {stats}", flush=True)
         return stats
 
     seam_fixes.update(_fix_all8_v2015_owner_defects())
@@ -5176,9 +5350,7 @@ def combine_into_all8_campus() -> dict[str, object]:
 
     # Quantitative gates for Items 7, 8, & Fixes #1-#3
     assert all(not o.data.has_custom_normals for o in all_meshes), "ALL8 still has custom normals"
-    wc_chk = bpy.data.objects.get("Main_Infrustructure_West_Connector")
-    assert wc_chk is not None, "Main_Infrustructure_West_Connector missing"
-    assert all((wc_chk.matrix_world @ v.co).z >= 38.18 for v in wc_chk.data.vertices), "WC still has verts below wZ=38.20"
+    assert bpy.data.objects.get("Main_Infrustructure_West_Connector") is None, "Legacy duplicate Main_Infrustructure_West_Connector must be removed"
     bpy.context.view_layer.update()
     dg_chk = bpy.context.evaluated_depsgraph_get()
     plaza_holes = 0
@@ -5331,22 +5503,81 @@ def combine_into_all8_campus() -> dict[str, object]:
     assert eds9_upward_wood_remaining == 0, f"Eds_9th_Floor_obj still has {eds9_upward_wood_remaining} upward wood_plank_warm polys"
     assert eds9_wood_remaining <= 100, f"Eds_9th_Floor_obj total wood_plank_warm too high: {eds9_wood_remaining}"
 
-    # v2.0.15 Owner 6-Defect Quantitative Gates
-    m8_skewed_rem = 0
+    # v2.0.16 Owner Defect Quantitative Gates
+    m8_coplanar_white_rem = 0
+    m8_old_eave_rem = 0
+    m8_west_aligned = 0
+    m8_east_aligned = 0
+    m8_soffit_protrude = 0
+    m8_voxel_protrude = 0
     if "Main_8th_Floor_obj" in bpy.data.objects:
         _ob = bpy.data.objects["Main_8th_Floor_obj"]
         _bm = bmesh.new(); _bm.from_mesh(_ob.data); _mw = _ob.matrix_world
+        _pa = Vector((16.105, -600.605, 70.700))
+        _pb = Vector((35.855, -602.862, 70.700))
+        _pr = Vector((31.105, -593.804, 78.200))
+        _pn = (_pb - _pa).cross(_pr - _pa).normalized()
+        if _pn.z < 0.0:
+            _pn = -_pn
+        _outer_vs = set()
+        for _f in _bm.faces:
+            if _f.normal.z > 0.30 and _f.normal.y < -0.30:
+                _vs = [_mw @ _v.co for _v in _f.verts]
+                if any(abs(_p.z - 70.700) <= 0.03 and ((abs(_p.x - 16.105) <= 0.04 and abs(_p.y - (-600.605)) <= 0.04) or (35.84 <= _p.x <= 35.88 and abs(_p.y - (-602.862)) <= 0.04)) for _p in _vs):
+                    _outer_vs.update(_f.verts)
         for _f in _bm.faces:
             _mn = _ob.data.materials[_f.material_index].name if _f.material_index < len(_ob.data.materials) else ""
-            if "sagereen" in _mn.lower():
+            if _mn == "PBR_ARCH_uc_ext_harrison_white" and _f.normal.z < -0.90:
                 _vs = [_mw @ _v.co for _v in _f.verts]
-                if min(_v.y for _v in _vs) < -601.85 and min(_v.z for _v in _vs) > 70.18 and max(_v.x for _v in _vs) < 36.0:
-                    m8_skewed_rem += 1
+                _az = sum(_v.z for _v in _vs) / len(_vs)
+                if min(_v.x for _v in _vs) >= 16.05 and max(_v.x for _v in _vs) <= 46.00 and min(_v.y for _v in _vs) <= -600.05:
+                    if 70.17 <= _az <= 70.23 or 70.42 <= _az <= 70.48 or 70.67 <= _az <= 70.73:
+                        m8_coplanar_white_rem += 1
+        for _v in _bm.verts:
+            _p = _mw @ _v.co
+            if abs(_p.z - 70.200) <= 0.025 and 16.0 <= _p.x <= 35.88 and -603.50 <= _p.y < (-600.161 - 0.1142564 * (_p.x - 16.605)) - 0.02:
+                m8_soffit_protrude += 1
+            if abs(_p.z - 70.450) <= 0.025 and 16.0 <= _p.x <= 35.88 and -603.50 <= _p.y < (-600.382 - 0.1142564 * (_p.x - 16.355)) - 0.02:
+                m8_soffit_protrude += 1
+            if abs(_p.z - 70.700) <= 0.025:
+                if abs(_p.x - 16.105) <= 0.03 and abs(_p.y - (-601.802)) <= 0.03:
+                    m8_old_eave_rem += 1
+                if abs(_p.x - 16.105) <= 0.03 and abs(_p.y - (-600.605)) <= 0.03:
+                    m8_west_aligned += 1
+                if 35.84 <= _p.x <= 35.88 and abs(_p.y - (-602.862)) <= 0.03:
+                    m8_east_aligned += 1
+            if _v not in _outer_vs and 16.25 <= _p.x <= 35.80 and -603.00 <= _p.y <= -593.80 and 71.00 <= _p.z <= 77.60:
+                if (_p - _pa).dot(_pn) > -0.10:
+                    m8_voxel_protrude += 1
         _bm.free()
-    assert m8_skewed_rem == 0, f"Fix 1 failed: {m8_skewed_rem} skewed M8 sagegreen fascia faces remain"
-    assert seam_fixes.get("eds_entrance_teal_brick", 0) >= 50, f"Fix 2 failed: teal_brick={seam_fixes.get('eds_entrance_teal_brick')}"
-    assert seam_fixes.get("eds_entrance_olive_conc", 0) >= 10, f"Fix 2 failed: olive_conc={seam_fixes.get('eds_entrance_olive_conc')}"
-    assert seam_fixes.get("eds_entrance_tan_stone", 0) >= 50, f"Fix 2 failed: tan_stone={seam_fixes.get('eds_entrance_tan_stone')}"
+    assert m8_coplanar_white_rem == 0, f"Fix 1 failed: {m8_coplanar_white_rem} coplanar duplicate white faces remain on M8 cornice"
+    assert m8_soffit_protrude == 0 and m8_voxel_protrude == 0, (
+        f"Fix 1 protrusion failed: soffit={m8_soffit_protrude}, voxel={m8_voxel_protrude}"
+    )
+    assert m8_old_eave_rem == 0 and m8_west_aligned >= 1 and m8_east_aligned >= 1, (
+        f"Fix 1 roof alignment failed: old={m8_old_eave_rem}, west={m8_west_aligned}, east={m8_east_aligned}"
+    )
+    m8_skewed_rem = m8_coplanar_white_rem
+    assert bpy.data.materials.get("PBR_EDS_entrance_tan_stone") is None, "Fix 2 failed: unwanted brown tan_stone material still exists"
+    assert seam_fixes.get("eds_entrance_teal_brick", 0) >= 60, f"Fix 2 failed: teal_brick={seam_fixes.get('eds_entrance_teal_brick')}"
+    assert seam_fixes.get("eds_entrance_olive_conc", 0) >= 20, f"Fix 2 failed: olive_conc={seam_fixes.get('eds_entrance_olive_conc')}"
+    eds_bad_curb = 0
+    eds_bad_details: list[str] = []
+    for _en in ("EDS_3rd_Floor", "EDS_4th_Floor"):
+        if _en in bpy.data.objects:
+            _eob = bpy.data.objects[_en]
+            _ebm = bmesh.new(); _ebm.from_mesh(_eob.data); _emw = _eob.matrix_world
+            for _f in _ebm.faces:
+                _mn = _eob.data.materials[_f.material_index].name if _f.material_index < len(_eob.data.materials) else ""
+                _c = _emw @ _f.calc_center_median()
+                if "charcoal" in _mn.lower() and _c.y <= -607.5 and 53.6 <= _c.z <= 55.0:
+                    eds_bad_curb += 1
+                    eds_bad_details.append(f"{_en}:f={_f.index}:{_mn}:c=({_c.x:.2f},{_c.y:.2f},{_c.z:.2f}):n=({_f.normal.x:.1f},{_f.normal.y:.1f},{_f.normal.z:.1f})")
+                if _mn == "PBR_ARCH_uc_plinth_uc_darkgreen" and -4.45 <= _c.x <= 1.65 and -608.6 <= _c.y <= -604.75 and 54.2 <= _c.z <= 56.25:
+                    eds_bad_curb += 1
+                    eds_bad_details.append(f"{_en}:f={_f.index}:{_mn}:c=({_c.x:.2f},{_c.y:.2f},{_c.z:.2f}):n=({_f.normal.x:.1f},{_f.normal.y:.1f},{_f.normal.z:.1f})")
+            _ebm.free()
+    assert eds_bad_curb == 0, f"Fix 2 failed: {eds_bad_curb} charcoal/darkgreen faces remain: {eds_bad_details[:8]}"
 
     m3_plate_rem, m3_noncer_strip = 0, 0
     if "Main_3RD_Floor_obj1" in bpy.data.objects:
