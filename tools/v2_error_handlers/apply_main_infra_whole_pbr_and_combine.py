@@ -64,9 +64,9 @@ _IN_ALL8_ROOT = pathlib.Path(
 )
 IN_ALL8_V19_BLEND = _IN_ALL8_BASELINES if _IN_ALL8_BASELINES.is_file() else _IN_ALL8_ROOT
 OUT_ALL8_V20_BLEND = pathlib.Path(
-    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.13-20261212.blend"
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.14-20261212.blend"
 )
-QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v1412_all8v2013_qa\pbr")
+QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v1412_all8v2014_qa\pbr")
 DUP_SUFFIX_RE = re.compile(r"\.\d{3}$")
 
 CAMPUS_ROT_RAD = math.pi * 0.5 + math.atan(1.0 / 3.0)
@@ -4290,6 +4290,281 @@ def combine_into_all8_campus() -> dict[str, object]:
         assert len(m2_obj.data.polygons) >= 3 and all(p.area > 0.3 for p in m2_obj.data.polygons[-3:]), "Main_2nd_Floor_obj Item A quads invalid"
         m2_obj.data.update()
 
+    # EDS Auditorium Original PBR Restoration (v2.0.14):
+    # Restore maroon auditorium tiers/risers, terracotta side aisle steps, mahogany stage & acoustic wall panels,
+    # and charcoal seating chairs across Eds_9th_Floor_obj, Eds_10th_Floor_obj, and Eds_2nd_Floor_obj from EDS.blend.
+    def _restore_eds_auditorium_original_pbr() -> dict[str, int]:
+        from mathutils.bvhtree import BVHTree
+        from mathutils.geometry import tessellate_polygon
+
+        eds_orig_path = pathlib.Path(r"D:\PROJECTS\06-Environment-Authoring\BLENDER\BUILDINGS\EDS.blend")
+        assert eds_orig_path.is_file(), f"Missing original EDS reference blend: {eds_orig_path}"
+
+        def _make_tinted_pbr(dst_name: str, src_name: str, rgba: tuple[float, float, float, float]) -> bpy.types.Material:
+            ex = bpy.data.materials.get(dst_name)
+            if ex is not None:
+                return ex
+            src_m = bpy.data.materials[src_name]
+            mat_new = src_m.copy()
+            mat_new.name = dst_name
+            if mat_new.use_nodes and mat_new.node_tree:
+                nt = mat_new.node_tree
+                bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+                if bsdf is not None:
+                    bc_in = bsdf.inputs["Base Color"]
+                    mix_node = nt.nodes.new("ShaderNodeMix")
+                    mix_node.data_type = "RGBA"
+                    mix_node.blend_type = "MULTIPLY"
+                    mix_node.inputs["Factor"].default_value = 1.0
+                    mix_node.inputs[7].default_value = rgba
+                    if bc_in.links:
+                        src_sock = bc_in.links[0].from_socket
+                        nt.links.remove(bc_in.links[0])
+                        nt.links.new(src_sock, mix_node.inputs[6])
+                    else:
+                        mix_node.inputs[6].default_value = bc_in.default_value
+                    nt.links.new(mix_node.outputs[2], bc_in)
+                for nd in nt.nodes:
+                    if nd.type in ("NORMAL_MAP", "BUMP") and "Strength" in nd.inputs:
+                        nd.inputs["Strength"].default_value = 0.35
+            return mat_new
+
+        maroon_mat = _make_tinted_pbr("PBR_EDS_auditorium_maroon_tile", "PBR_ARCH_uc_floor_ceramic_40cm", (0.24, 0.052, 0.045, 1.0))
+        terra_mat = _make_tinted_pbr("PBR_EDS_auditorium_terracotta", "PBR_ARCH_uc_stone_granite_grey", (0.38, 0.135, 0.032, 1.0))
+
+        obj_names_before = {o.name for o in bpy.data.objects}
+        mesh_names_before = {m.name for m in bpy.data.meshes}
+        mat_names_before = {m.name for m in bpy.data.materials}
+
+        mahog_mat = bpy.data.materials.get("PBR_EDS_mahogany_wood")
+        if mahog_mat is None:
+            with bpy.data.libraries.load(str(eds_orig_path), link=False) as (df, dt):
+                m_cand = [m for m in df.materials if m == "material_1053_Eds_9th_Floor_obj-05-TwoSided"]
+                if not m_cand:
+                    m_cand = [m for m in df.materials if "Eds_9th_Floor_obj-05" in m]
+                dt.materials = m_cand[:1]
+            for m in list(bpy.data.materials):
+                if m.name not in mat_names_before:
+                    m.name = "PBR_EDS_mahogany_wood"
+                    mahog_mat = m
+                    break
+            assert mahog_mat is not None, "Failed to load mahogany material from EDS.blend"
+            if mahog_mat.use_nodes and mahog_mat.node_tree:
+                for nd in mahog_mat.node_tree.nodes:
+                    if nd.type == "TEX_IMAGE" and nd.image is not None:
+                        inm = nd.image.name.lower()
+                        if "rough" in inm or "norm" in inm or "orm" in inm:
+                            nd.image.colorspace_settings.name = "Non-Color"
+                        else:
+                            nd.image.colorspace_settings.name = "sRGB"
+                    elif nd.type in ("NORMAL_MAP", "BUMP") and "Strength" in nd.inputs:
+                        nd.inputs["Strength"].default_value = 0.45
+            mat_names_before.add(mahog_mat.name)
+
+        eds_floors = ("Eds_9th_Floor_obj", "Eds_10th_Floor_obj", "Eds_2nd_Floor_obj")
+        with bpy.data.libraries.load(str(eds_orig_path), link=False) as (df, dt):
+            dt.objects = [o for o in df.objects if o in eds_floors]
+
+        bvh_by_floor: dict[str, tuple[BVHTree, list[str], list[Vector]]] = {}
+        temp_objs = [o for o in bpy.data.objects if o.name not in obj_names_before]
+        for ref_ob in temp_objs:
+            base_nm = next((fn for fn in eds_floors if ref_ob.name == fn or ref_ob.name.startswith(fn + ".")), None)
+            if base_nm is None or ref_ob.type != "MESH":
+                continue
+            mw_r = ref_ob.matrix_world
+            rot_r = mw_r.to_3x3()
+            me_r = ref_ob.data
+            slot_tags: list[str] = []
+            for m in me_r.materials:
+                imgs_s = ""
+                if m is not None and m.use_nodes and m.node_tree:
+                    imgs_s = " ".join(
+                        nd.image.name.lower()
+                        for nd in m.node_tree.nodes
+                        if nd.type == "TEX_IMAGE" and nd.image is not None
+                    )
+                if "0089" in imgs_s or "0088" in imgs_s:
+                    slot_tags.append("MAROON")
+                elif "0056" in imgs_s or "0054" in imgs_s:
+                    slot_tags.append("TERRACOTTA")
+                elif "mahogany" in imgs_s:
+                    slot_tags.append("MAHOGANY")
+                elif "asphalt" in imgs_s:
+                    slot_tags.append("CHARCOAL_SEAT")
+                else:
+                    slot_tags.append("OTHER")
+            bvh_verts: list[Vector] = []
+            bvh_tris: list[tuple[int, int, int]] = []
+            tri_tags: list[str] = []
+            tri_norms: list[Vector] = []
+            up_verts: list[Vector] = []
+            up_tris: list[tuple[int, int, int]] = []
+            up_tags: list[str] = []
+            for pr in me_r.polygons:
+                if len(pr.vertices) < 3:
+                    continue
+                tag_r = slot_tags[pr.material_index] if 0 <= pr.material_index < len(slot_tags) else "OTHER"
+                wn_orig = (rot_r @ pr.normal).normalized()
+                wn_all8 = Vector((-wn_orig.x, -wn_orig.y, wn_orig.z)).normalized()
+                w_poly = []
+                for vi in pr.vertices:
+                    wv = mw_r @ me_r.vertices[vi].co
+                    w_poly.append(Vector((-wv.x, -wv.y, wv.z)))
+                base_i = len(bvh_verts)
+                bvh_verts.extend(w_poly)
+                local_tris: list[tuple[int, int, int]] = (
+                    [(0, 1, 2)] if len(w_poly) == 3 else list(tessellate_polygon([w_poly]))
+                )
+                for t in local_tris:
+                    bvh_tris.append((base_i + t[0], base_i + t[1], base_i + t[2]))
+                    tri_tags.append(tag_r)
+                    tri_norms.append(wn_all8)
+                if tag_r in ("MAROON", "TERRACOTTA", "MAHOGANY") and wn_all8.z > 0.3 and local_tris:
+                    ubase = len(up_verts)
+                    up_verts.extend(w_poly)
+                    for t in local_tris:
+                        up_tris.append((ubase + t[0], ubase + t[1], ubase + t[2]))
+                        up_tags.append(tag_r)
+            if bvh_tris:
+                bvh_aud_up = BVHTree.FromPolygons(up_verts, up_tris) if up_tris else None
+                bvh_by_floor[base_nm] = (BVHTree.FromPolygons(bvh_verts, bvh_tris), tri_tags, tri_norms, bvh_aud_up, up_tags)
+
+        # Immediately purge temporary EDS.blend objects, meshes, & raw two-sided materials
+        for o in list(bpy.data.objects):
+            if o.name not in obj_names_before:
+                bpy.data.objects.remove(o, do_unlink=True)
+        for m in list(bpy.data.meshes):
+            if m.name not in mesh_names_before:
+                bpy.data.meshes.remove(m, do_unlink=True)
+        for mt in list(bpy.data.materials):
+            if mt.name not in mat_names_before:
+                bpy.data.materials.remove(mt, do_unlink=True)
+
+        eds_stats = {
+            "eds_maroon_restored": 0,
+            "eds_terracotta_restored": 0,
+            "eds_mahogany_restored": 0,
+            "eds_charcoal_chairs_restored": 0,
+        }
+        for fn in eds_floors:
+            ob_t = bpy.data.objects.get(fn)
+            if ob_t is None or ob_t.type != "MESH" or fn not in bvh_by_floor:
+                continue
+            bvh, tri_tags, tri_norms, bvh_aud_up, up_tags = bvh_by_floor[fn]
+            idx_mar = _ensure_mat_slot(ob_t, maroon_mat.name)
+            idx_ter = _ensure_mat_slot(ob_t, terra_mat.name)
+            idx_mah = _ensure_mat_slot(ob_t, mahog_mat.name)
+            idx_cha = _ensure_mat_slot(ob_t, "PBR_ARCH_uc_ext_harrison_charcoal")
+
+            mw_t = ob_t.matrix_world
+            rot_t = mw_t.to_3x3()
+            mats_t = [m.name if m else "" for m in ob_t.data.materials]
+            bm_t = bmesh.new()
+            bm_t.from_mesh(ob_t.data)
+            bm_t.faces.ensure_lookup_table()
+            uv_faces_mar: list[bmesh.types.BMFace] = []
+            uv_faces_ter: list[bmesh.types.BMFace] = []
+            uv_faces_mah: list[bmesh.types.BMFace] = []
+            for f in bm_t.faces:
+                if not f.is_valid or len(f.verts) < 3:
+                    continue
+                mn = mats_t[f.material_index] if 0 <= f.material_index < len(mats_t) else ""
+                if mn not in (
+                    "PBR_ARCH_uc_room_wood_plank_warm",
+                    "PBR_ARCH_uc_ext_harrison_white",
+                    "PBR_ARCH_uc_stone_granite_grey",
+                ):
+                    continue
+                wn_f = (rot_t @ f.normal).normalized()
+                w_pts = [mw_t @ v.co for v in f.verts]
+                samples: list[tuple[Vector, float]] = []
+                if len(w_pts) == 3:
+                    samples.append(((w_pts[0] + w_pts[1] + w_pts[2]) / 3.0, max(f.calc_area(), 1e-4)))
+                else:
+                    from mathutils.geometry import area_tri
+
+                    tris = tessellate_polygon([w_pts])
+                    if tris:
+                        for t in tris:
+                            p0_t, p1_t, p2_t = w_pts[t[0]], w_pts[t[1]], w_pts[t[2]]
+                            samples.append(((p0_t + p1_t + p2_t) / 3.0, max(area_tri(p0_t, p1_t, p2_t), 1e-4)))
+                    else:
+                        samples.append((sum(w_pts, Vector()) / len(w_pts), max(f.calc_area(), 1e-4)))
+                votes: dict[str, float] = {}
+                for sp, wt in samples:
+                    _, _, idx_h, _ = bvh.find_nearest(sp, 0.22)
+                    if idx_h is not None and abs(tri_norms[idx_h].dot(wn_f)) >= 0.55:
+                        tg = tri_tags[idx_h]
+                        votes[tg] = votes.get(tg, 0.0) + wt
+                best_tag = max(votes.items(), key=lambda kv: kv[1])[0] if votes else ""
+                if (
+                    mn == "PBR_ARCH_uc_room_wood_plank_warm"
+                    and wn_f.z > 0.3
+                    and best_tag not in ("MAROON", "TERRACOTTA", "MAHOGANY")
+                    and bvh_aud_up is not None
+                ):
+                    fb_votes: dict[str, float] = {}
+                    for sp, wt in samples:
+                        _, _, idx_h, _ = bvh_aud_up.find_nearest(sp, 2.0)
+                        if idx_h is not None:
+                            tg = up_tags[idx_h]
+                            fb_votes[tg] = fb_votes.get(tg, 0.0) + wt
+                    if fb_votes:
+                        best_tag = max(fb_votes.items(), key=lambda kv: kv[1])[0]
+                if not best_tag:
+                    continue
+                if mn == "PBR_ARCH_uc_room_wood_plank_warm":
+                    if best_tag == "MAROON":
+                        f.material_index = idx_mar
+                        uv_faces_mar.append(f)
+                        eds_stats["eds_maroon_restored"] += 1
+                    elif best_tag == "TERRACOTTA":
+                        f.material_index = idx_ter
+                        uv_faces_ter.append(f)
+                        eds_stats["eds_terracotta_restored"] += 1
+                    elif best_tag == "MAHOGANY":
+                        f.material_index = idx_mah
+                        uv_faces_mah.append(f)
+                        eds_stats["eds_mahogany_restored"] += 1
+                elif mn == "PBR_ARCH_uc_ext_harrison_white" and best_tag == "MAHOGANY":
+                    f.material_index = idx_mah
+                    uv_faces_mah.append(f)
+                    eds_stats["eds_mahogany_restored"] += 1
+                elif mn == "PBR_ARCH_uc_stone_granite_grey" and best_tag == "CHARCOAL_SEAT":
+                    f.material_index = idx_cha
+                    eds_stats["eds_charcoal_chairs_restored"] += 1
+
+            uv_l_t = bm_t.loops.layers.uv.verify()
+            for flist, tile_m in (
+                (uv_faces_mar, 0.8),
+                (uv_faces_ter, 0.9),
+                (uv_faces_mah, 1.2),
+            ):
+                if not flist:
+                    continue
+                inv_t = 1.0 / tile_m
+                for f in flist:
+                    wn = (rot_t @ f.normal).normalized()
+                    ax, ay, az = abs(wn.x), abs(wn.y), abs(wn.z)
+                    for lp in f.loops:
+                        wc = mw_t @ lp.vert.co
+                        if az >= ax and az >= ay:
+                            lp[uv_l_t].uv = (wc.x * inv_t, wc.y * inv_t)
+                        elif ax >= ay:
+                            lp[uv_l_t].uv = (wc.y * inv_t, wc.z * inv_t)
+                        else:
+                            lp[uv_l_t].uv = (wc.x * inv_t, wc.z * inv_t)
+            bm_t.normal_update()
+            bm_t.to_mesh(ob_t.data)
+            bm_t.free()
+            assert not ob_t.data.validate(verbose=False), f"{ob_t.name} failed mesh.validate() after EDS restoration"
+            ob_t.data.update()
+
+        print(f"[EDS AUDITORIUM RESTORED] {eds_stats}", flush=True)
+        return eds_stats
+
+    seam_fixes.update(_restore_eds_auditorium_original_pbr())
+
     all_meshes = [o for o in scene.objects if o.type == "MESH"]
     shading_final = _clean_flat_shading_and_custom_normals(all_meshes)
     norm_tuned = _tune_architectural_normal_strengths()
@@ -4431,10 +4706,35 @@ def combine_into_all8_campus() -> dict[str, object]:
             ty_c += 0.25
     assert terrace_5f_north_bad == 0, f"Item C 5F North strip has {terrace_5f_north_bad} bad hits"
 
+    # Quantitative gate for EDS 9F auditorium original PBR restoration (v2.0.14)
+    eds9_chk = bpy.data.objects.get("Eds_9th_Floor_obj")
+    assert eds9_chk is not None, "Eds_9th_Floor_obj missing"
+    eds9_counts: dict[str, int] = {}
+    eds9_upward_wood_remaining = 0
+    rot_e9 = eds9_chk.matrix_world.to_3x3()
+    mats_e9 = [m.name if m else "" for m in eds9_chk.data.materials]
+    for pe9 in eds9_chk.data.polygons:
+        mn9 = mats_e9[pe9.material_index] if 0 <= pe9.material_index < len(mats_e9) else ""
+        eds9_counts[mn9] = eds9_counts.get(mn9, 0) + 1
+        if mn9 == "PBR_ARCH_uc_room_wood_plank_warm" and (rot_e9 @ pe9.normal).normalized().z > 0.3:
+            eds9_upward_wood_remaining += 1
+    eds9_maroon = eds9_counts.get("PBR_EDS_auditorium_maroon_tile", 0)
+    eds9_terracotta = eds9_counts.get("PBR_EDS_auditorium_terracotta", 0)
+    eds9_mahogany = eds9_counts.get("PBR_EDS_mahogany_wood", 0)
+    eds9_charcoal_chairs = eds9_counts.get("PBR_ARCH_uc_ext_harrison_charcoal", 0)
+    eds9_wood_remaining = eds9_counts.get("PBR_ARCH_uc_room_wood_plank_warm", 0)
+    assert eds9_maroon >= 150, f"Eds_9th_Floor_obj maroon tiers too low: {eds9_maroon}"
+    assert eds9_terracotta >= 50, f"Eds_9th_Floor_obj terracotta steps too low: {eds9_terracotta}"
+    assert eds9_mahogany >= 150, f"Eds_9th_Floor_obj mahogany wood too low: {eds9_mahogany}"
+    assert eds9_charcoal_chairs >= 500, f"Eds_9th_Floor_obj charcoal chairs too low: {eds9_charcoal_chairs}"
+    assert eds9_upward_wood_remaining == 0, f"Eds_9th_Floor_obj still has {eds9_upward_wood_remaining} upward wood_plank_warm polys"
+    assert eds9_wood_remaining <= 100, f"Eds_9th_Floor_obj total wood_plank_warm too high: {eds9_wood_remaining}"
+
     print(
         f"[ALL8 GATES PASSED] plaza_holes={plaza_holes} bal_cracks={bal_cracks} bal_dg_hits={bal_dg_hits} "
         f"corner_cutout_bad={corner_cutout_bad} pillar_flat_dups={pillar_flat_dups} pillar_smooth={pillar_smooth_cnt} "
-        f"terrace_5f_north_bad={terrace_5f_north_bad}",
+        f"terrace_5f_north_bad={terrace_5f_north_bad} eds9_maroon={eds9_maroon} eds9_terracotta={eds9_terracotta} "
+        f"eds9_mahogany={eds9_mahogany} eds9_chairs={eds9_charcoal_chairs} eds9_wood_rem={eds9_wood_remaining}",
         flush=True,
     )
     exposed_cer_ceil = 0
