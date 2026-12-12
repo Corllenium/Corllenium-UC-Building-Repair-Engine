@@ -64,9 +64,9 @@ _IN_ALL8_ROOT = pathlib.Path(
 )
 IN_ALL8_V19_BLEND = _IN_ALL8_BASELINES if _IN_ALL8_BASELINES.is_file() else _IN_ALL8_ROOT
 OUT_ALL8_V20_BLEND = pathlib.Path(
-    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.16-20261212.blend"
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.17-20261212.blend"
 )
-QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v1412_all8v2016_qa\pbr")
+QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v1412_all8v2017_qa\pbr")
 DUP_SUFFIX_RE = re.compile(r"\.\d{3}$")
 
 CAMPUS_ROT_RAD = math.pi * 0.5 + math.atan(1.0 / 3.0)
@@ -2460,12 +2460,14 @@ def _fix_all8_adjacent_seams(uc_tiles: dict[str, float]) -> dict[str, int]:
         if mob is None or mob.type != "MESH":
             continue
         idx_wh_m = _ensure_mat_slot(mob, "PBR_ARCH_uc_ext_harrison_white")
+        idx_dg_m = _ensure_mat_slot(mob, "PBR_ARCH_uc_plinth_uc_darkgreen")
         bm = bmesh.new()
         bm.from_mesh(mob.data)
         mw = mob.matrix_world
         mw_inv = mw.inverted()
         rot_mw = mw.to_3x3()
         recol = []
+        recol_dg = []
         for f in bm.faces:
             m = mob.data.materials[f.material_index] if 0 <= f.material_index < len(mob.data.materials) else None
             mname = m.name if m else ""
@@ -2481,94 +2483,50 @@ def _fix_all8_adjacent_seams(uc_tiles: dict[str, float]) -> dict[str, int]:
             if 43.05 <= min(xs) and max(xs) <= 44.16 and -588.90 <= min(ys) and max(ys) <= -571.40 and 38.00 <= min(zs) and max(zs) <= 68.30:
                 f.material_index = idx_wh_m
                 recol.append(f)
-        if m_on == "MAIN_BUILDING":
-            # Bug 3 (v2.0.10): Close the courtyard ground-to-5F recessed wall hole behind BRS_1st_floor_obj parapet
-            # (x=[43.610, 44.160], y=[-575.147, -571.628/-571.811], z=[36.200, 54.200]) flush with BRS & MAIN_INFRA.
-            sw = (43.610, -575.147)
-            se = (44.160, -575.147)
-            ne = (44.160, -571.628)
-            nw = (43.610, -571.811)
-            z0, z1 = 36.200, 54.200
-            b_sw = bm.verts.new(mw_inv @ Vector((sw[0], sw[1], z0)))
-            b_se = bm.verts.new(mw_inv @ Vector((se[0], se[1], z0)))
-            b_ne = bm.verts.new(mw_inv @ Vector((ne[0], ne[1], z0)))
-            b_nw = bm.verts.new(mw_inv @ Vector((nw[0], nw[1], z0)))
-            t_sw = bm.verts.new(mw_inv @ Vector((sw[0], sw[1], z1)))
-            t_se = bm.verts.new(mw_inv @ Vector((se[0], se[1], z1)))
-            t_ne = bm.verts.new(mw_inv @ Vector((ne[0], ne[1], z1)))
-            t_nw = bm.verts.new(mw_inv @ Vector((nw[0], nw[1], z1)))
-            cy_wall_faces = []
-            for quad in (
-                (t_sw, t_se, t_ne, t_nw),
-                (b_sw, b_nw, b_ne, b_se),
-                (b_sw, b_se, t_se, t_sw),
-                (b_se, b_ne, t_ne, t_se),
-                (b_ne, b_nw, t_nw, t_ne),
-                (b_nw, b_sw, t_sw, t_nw),
+
+        def _append_prism_world(quad_xy: list[tuple[float, float]], z0_w: float, z1_w: float, mat_idx: int) -> list[bmesh.types.BMFace]:
+            b_vs = [bm.verts.new(mw_inv @ Vector((qx, qy, z0_w))) for qx, qy in quad_xy]
+            t_vs = [bm.verts.new(mw_inv @ Vector((qx, qy, z1_w))) for qx, qy in quad_xy]
+            out_f: list[bmesh.types.BMFace] = []
+            for q in (
+                (t_vs[0], t_vs[1], t_vs[2], t_vs[3]),
+                (b_vs[0], b_vs[3], b_vs[2], b_vs[1]),
+                (b_vs[0], b_vs[1], t_vs[1], t_vs[0]),
+                (b_vs[1], b_vs[2], t_vs[2], t_vs[1]),
+                (b_vs[2], b_vs[3], t_vs[3], t_vs[2]),
+                (b_vs[3], b_vs[0], t_vs[0], t_vs[3]),
             ):
-                nf = bm.faces.new(quad)
-                nf.material_index = idx_wh_m
-                cy_wall_faces.append(nf)
-            bmesh.ops.recalc_face_normals(bm, faces=cy_wall_faces)
-            recol.extend(cy_wall_faces)
+                nf = bm.faces.new(q)
+                nf.material_index = mat_idx
+                out_f.append(nf)
+            bmesh.ops.recalc_face_normals(bm, faces=out_f)
+            return out_f
+
+        if m_on == "MAIN_BUILDING":
+            # Ground-to-4F courtyard wall closure (Z=36.20..48.95) + ONLY the 5F South seam gap (Y=-575.147..-574.554)
+            # above Z=48.95 so the 5F doorway (Y=-572.841..-572.050) and MAIN_INFRA green dado remain 100% open & continuous.
+            lower_xy = [(43.610, -575.147), (44.160, -575.147), (44.160, -571.628), (43.610, -571.811)]
+            seam_xy = [(43.610, -575.147), (44.080, -575.147), (44.080, -574.554), (43.610, -574.712)]
+            recol.extend(_append_prism_world(lower_xy, 36.200, 48.950, idx_wh_m))
+            recol_dg.extend(_append_prism_world(seam_xy, 48.950, 49.700, idx_dg_m))
+            recol.extend(_append_prism_world(seam_xy, 49.700, 54.200, idx_wh_m))
         if m_on == "Main_6ft_Floor_obj":
-            # Build flush watertight concrete cladding box across the recessed 5F-6F bay (y=-586.80..-573.80, z=54.70..64.20)
-            # at x=[43.36, 44.115] for y=[-586.80,-582.53] and y=[-582.53,-573.80] z=[59.20,64.20]
-            panels = [
-                (43.360, 44.115, -586.800, -582.535, 54.700, 64.200),
-                (43.360, 44.115, -582.535, -573.800, 59.200, 64.200),
-            ]
-            new_wall_faces = []
-            for x0, x1, y0, y1, z0, z1 in panels:
-                v000 = bm.verts.new(mw_inv @ Vector((x0, y0, z0)))
-                v100 = bm.verts.new(mw_inv @ Vector((x1, y0, z0)))
-                v110 = bm.verts.new(mw_inv @ Vector((x1, y1, z0)))
-                v010 = bm.verts.new(mw_inv @ Vector((x0, y1, z0)))
-                v001 = bm.verts.new(mw_inv @ Vector((x0, y0, z1)))
-                v101 = bm.verts.new(mw_inv @ Vector((x1, y0, z1)))
-                v111 = bm.verts.new(mw_inv @ Vector((x1, y1, z1)))
-                v011 = bm.verts.new(mw_inv @ Vector((x0, y1, z1)))
-                for quad in (
-                    (v001, v101, v111, v011),
-                    (v000, v010, v110, v100),
-                    (v000, v100, v101, v001),
-                    (v100, v110, v111, v101),
-                    (v110, v010, v011, v111),
-                    (v010, v000, v001, v011),
-                ):
-                    nf = bm.faces.new(quad)
-                    nf.material_index = idx_wh_m
-                    new_wall_faces.append(nf)
-            bmesh.ops.recalc_face_normals(bm, faces=new_wall_faces)
-            recol.extend(new_wall_faces)
+            # South recessed bay (Z=54.70..64.20) + North bay flush at X=44.080, Y<=-574.422 with continuous 6F darkgreen dado (Z=59.20..60.20)
+            south_xy = [(43.360, -586.800), (44.115, -586.800), (44.115, -582.535), (43.360, -582.535)]
+            north_xy = [(43.360, -582.535), (44.080, -582.535), (44.080, -574.422), (43.360, -574.422)]
+            recol.extend(_append_prism_world(south_xy, 54.700, 64.200, idx_wh_m))
+            recol_dg.extend(_append_prism_world(north_xy, 59.200, 60.200, idx_dg_m))
+            recol.extend(_append_prism_world(north_xy, 60.200, 64.200, idx_wh_m))
         if m_on == "Main_7th_Floor_obj":
             # Fill the 7F plinth notch between p=3251 & p=4795 (y=-580.18..-579.05, z=64.20..64.70) flush at x=44.115
-            x0, x1, y0, y1, z0, z1 = 43.110, 44.115, -580.185, -579.045, 64.200, 64.700
-            v000 = bm.verts.new(mw_inv @ Vector((x0, y0, z0)))
-            v100 = bm.verts.new(mw_inv @ Vector((x1, y0, z0)))
-            v110 = bm.verts.new(mw_inv @ Vector((x1, y1, z0)))
-            v010 = bm.verts.new(mw_inv @ Vector((x0, y1, z0)))
-            v001 = bm.verts.new(mw_inv @ Vector((x0, y0, z1)))
-            v101 = bm.verts.new(mw_inv @ Vector((x1, y0, z1)))
-            v111 = bm.verts.new(mw_inv @ Vector((x1, y1, z1)))
-            v011 = bm.verts.new(mw_inv @ Vector((x0, y1, z1)))
-            nfaces = []
-            for quad in (
-                (v001, v101, v111, v011),
-                (v000, v010, v110, v100),
-                (v000, v100, v101, v001),
-                (v100, v110, v111, v101),
-                (v110, v010, v011, v111),
-                (v010, v000, v001, v011),
-            ):
-                nf = bm.faces.new(quad)
-                nf.material_index = idx_wh_m
-                nfaces.append(nf)
-            bmesh.ops.recalc_face_normals(bm, faces=nfaces)
-            recol.extend(nfaces)
+            notch_xy = [(43.110, -580.185), (44.115, -580.185), (44.115, -579.045), (43.110, -579.045)]
+            recol.extend(_append_prism_world(notch_xy, 64.200, 64.700, idx_wh_m))
         if recol:
             _project_faces_campus_box_uv(bm, recol, mw, uc_tiles.get("uc_ext_harrison_white", 2.4), world_axis=True)
             counts["brs_maininfra_concrete_wall_clad"] += len(recol)
+        if recol_dg:
+            _project_faces_campus_box_uv(bm, recol_dg, mw, uc_tiles.get("uc_plinth_uc_darkgreen", 2.0), world_axis=True)
+            counts["brs_maininfra_concrete_wall_clad"] += len(recol_dg)
         _prune_loose_verts(bm)
         bm.normal_update()
         bm.to_mesh(mob.data)
@@ -4696,12 +4654,56 @@ def combine_into_all8_campus() -> dict[str, object]:
                         v.co = mw_inv @ Vector((p.x, new_y, p.z))
                         moved_verts.add(v)
 
+            # Protect East parapet box (X>=34.55, Y<=-596.00, Z=72.10..73.30) and West/East/North outer slopes
+            protected_verts: set[bmesh.types.BMVert] = set()
+            west_slope_f: bmesh.types.BMFace | None = None
+            east_slope_f: bmesh.types.BMFace | None = None
+            slope_prot_faces: set[bmesh.types.BMFace] = set()
+            p_a = Vector((16.105, -600.605, 70.700))
+            p_b = Vector((35.855, -602.862, 70.700))
+            p_r = Vector((31.105, -593.804, 78.200))
+
+            for f in bm.faces:
+                nf_w = (mw.to_3x3() @ f.normal).normalized()
+                vs = [mw @ v.co for v in f.verts]
+                xs_f = [v.x for v in vs]
+                ys_f = [v.y for v in vs]
+                zs_f = [v.z for v in vs]
+                if max(zs_f) >= 77.80 and nf_w.z > 0.50:
+                    if nf_w.x < -0.25 and min(xs_f) < 16.5 and max(xs_f) > 30.5:
+                        west_slope_f = f
+                        slope_prot_faces.add(f)
+                        # Close West hip SW corner tightly to A=(16.105, -600.605, 70.700)
+                        for vv in f.verts:
+                            pw = mw @ vv.co
+                            if abs(pw.x - 16.105) <= 0.05 and -602.00 <= pw.y <= -599.50 and abs(pw.z - 70.700) <= 0.05:
+                                vv.co = mw_inv @ p_a
+                        protected_verts.update(f.verts)
+                    elif nf_w.x > 0.25 and min(xs_f) < 31.5 and max(xs_f) > 44.5:
+                        east_slope_f = f
+                        slope_prot_faces.add(f)
+                        protected_verts.update(f.verts)
+                    elif nf_w.y > 0.25:
+                        slope_prot_faces.add(f)
+                        protected_verts.update(f.verts)
+
+            for v in bm.verts:
+                p = mw @ v.co
+                if p.x >= 34.55 and p.y <= -596.00 and 72.10 <= p.z <= 73.30:
+                    # Only protect true East parapet box vertices (belonging to sagegreen faces or outer S/E perimeter below 72.25)
+                    if any(
+                        (m8.data.materials[ff.material_index].name if ff.material_index < len(m8.data.materials) else "") == "PBR_GYM_uc_accent_uc_sagegreen"
+                        for ff in v.link_faces
+                    ):
+                        protected_verts.add(v)
+
             if moved_verts:
                 slope_ngons = [
                     f
                     for f in bm.faces
                     if f.is_valid
                     and len(f.verts) > 3
+                    and f not in slope_prot_faces
                     and any(v in moved_verts for v in f.verts)
                     and f.normal.z > 0.30
                     and f.normal.y < -0.30
@@ -4709,52 +4711,148 @@ def combine_into_all8_campus() -> dict[str, object]:
                 if slope_ngons:
                     bmesh.ops.triangulate(bm, faces=slope_ngons)
 
-            # Collect outer South pitched roof slope vertices before building 3rd fascia step
-            outer_roof_verts: set[bmesh.types.BMVert] = set()
-            for f in bm.faces:
-                if not f.is_valid:
-                    continue
-                if f.normal.z > 0.30 and f.normal.y < -0.30:
-                    vs = [mw @ v.co for v in f.verts]
-                    if any(
-                        abs(p.z - 70.700) <= 0.03
-                        and ((abs(p.x - 16.105) <= 0.04 and abs(p.y - (-600.605)) <= 0.04) or (35.84 <= p.x <= 35.88 and abs(p.y - (-602.862)) <= 0.04))
-                        for p in vs
-                    ):
-                        outer_roof_verts.update(f.verts)
-
-            # Tuck inner roof shell and stepped interior voxel vertices safely behind the outer diagonal roof plane
-            p_a = Vector((16.105, -600.605, 70.700))
-            p_b = Vector((35.855, -602.862, 70.700))
-            p_r = Vector((31.105, -593.804, 78.200))
+            # Single planar South roof plane P0(A, B, R) (zero center crease, zero West hip gap, zero East box white slit)
             plane_n = (p_b - p_a).cross(p_r - p_a).normalized()
             if plane_n.z < 0.0:
                 plane_n = -plane_n
 
+            def _y_on_p0(xv: float, zv: float) -> float:
+                return p_a.y - ((xv - p_a.x) * plane_n.x + (zv - p_a.z) * plane_n.z) / plane_n.y
+
+            def _z_on_p0(xv: float, yv: float) -> float:
+                return p_a.z - ((xv - p_a.x) * plane_n.x + (yv - p_a.y) * plane_n.y) / plane_n.z
+
+            # Compute exact P0 intersection with east_slope at Z=73.203 (top of East parapet box rim)
+            z_box_top = 73.203
+            if east_slope_f is not None and east_slope_f.is_valid:
+                pe_ref = mw @ east_slope_f.verts[0].co
+                ne_w = (mw.to_3x3() @ east_slope_f.normal).normalized()
+            else:
+                pe_ref = Vector((31.105, -593.804, 78.170))
+                ne_w = Vector((1.0, 0.0, 2.0)).normalized()
+            rhs1 = plane_n.dot(p_a) - plane_n.z * z_box_top
+            rhs2 = ne_w.dot(pe_ref) - ne_w.z * z_box_top
+            det_hip = plane_n.x * ne_w.y - plane_n.y * ne_w.x
+            if abs(det_hip) > 1e-6:
+                x_h = (rhs1 * ne_w.y - plane_n.y * rhs2) / det_hip
+                y_h = (plane_n.x * rhs2 - rhs1 * ne_w.x) / det_hip
+            else:
+                x_h = 41.039
+                y_h = _y_on_p0(x_h, z_box_top)
+            p_e2 = Vector((35.855, _y_on_p0(35.855, z_box_top), z_box_top))
+            p_h = Vector((x_h, y_h, z_box_top))
+
+            # Delete old kinked South-slope faces while preserving East/West/North slopes and East parapet box
+            old_south_slope: list[bmesh.types.BMFace] = []
+            for f in bm.faces:
+                if not f.is_valid or f in slope_prot_faces:
+                    continue
+                mn = m8.data.materials[f.material_index].name if f.material_index < len(m8.data.materials) else ""
+                if mn != "PBR_GYM_uc_accent_uc_sagegreen":
+                    continue
+                nf_w = (mw.to_3x3() @ f.normal).normalized()
+                vs = [mw @ v.co for v in f.verts]
+                xs_f = [v.x for v in vs]
+                ys_f = [v.y for v in vs]
+                zs_f = [v.z for v in vs]
+                if (
+                    min(xs_f) >= 16.00
+                    and max(xs_f) <= 46.20
+                    and min(ys_f) >= -603.10
+                    and max(ys_f) <= -593.70
+                    and min(zs_f) >= 70.65
+                ):
+                    if (nf_w.y < -0.25 and nf_w.z > 0.25) or (
+                        min(xs_f) >= 34.00 and max(ys_f) <= -598.40 and max(zs_f) >= 73.60 and abs(nf_w.z) < 0.75
+                    ):
+                        old_south_slope.append(f)
+            if old_south_slope:
+                bmesh.ops.delete(bm, geom=old_south_slope, context="FACES")
+
+            # Build flat South roof fan on P0 + East-box vertical flashing + East-hip wedge sealing f=2000's notched edge
+            v_east_hip: bmesh.types.BMVert | None = None
+            if east_slope_f is not None and east_slope_f.is_valid:
+                for vv in east_slope_f.verts:
+                    pw = mw @ vv.co
+                    if 39.90 <= pw.x <= 40.30 and -598.80 <= pw.y <= -598.40 and 73.50 <= pw.z <= 73.85:
+                        v_east_hip = vv
+                        break
+            if v_east_hip is None:
+                v_east_hip = bm.verts.new(mw_inv @ Vector((40.105, -598.604, 73.675)))
+
+            va = bm.verts.new(mw_inv @ p_a)
+            vb = bm.verts.new(mw_inv @ p_b)
+            ve2 = bm.verts.new(mw_inv @ p_e2)
+            vh = bm.verts.new(mw_inv @ p_h)
+            vr = bm.verts.new(mw_inv @ p_r)
+            v_e2_low = bm.verts.new(mw_inv @ Vector((p_b.x, p_e2.y, 70.700)))
+            v_e2_bot = bm.verts.new(mw_inv @ Vector((p_e2.x, p_e2.y, 72.180)))
+            v_h_bot = bm.verts.new(mw_inv @ Vector((p_h.x, p_h.y, 72.180)))
+            south_new_faces: list[bmesh.types.BMFace] = []
+            for vlist in (
+                (va, vb, vr),
+                (vb, ve2, vr),
+                (ve2, vh, vr),
+                (vh, v_east_hip, vr),
+                (vb, v_e2_low, ve2),
+                (v_e2_bot, v_h_bot, vh, ve2),
+            ):
+                nf = bm.faces.new(vlist)
+                nf.material_index = s_sage_8
+                nf.smooth = False
+                south_new_faces.append(nf)
+            bmesh.ops.recalc_face_normals(bm, faces=south_new_faces)
+            protected_verts.update([va, vb, ve2, vh, vr, v_east_hip, v_e2_low, v_e2_bot, v_h_bot])
+
+            # Tuck interior shell/ceiling/attic vertices cleanly below P0, West slope (f=1160), and East slope (f=2000)
+            # Eliminates parallel white stripes and dashed hip bevels while keeping East parapet box intact.
+            def _z_west_slope(xv: float) -> float:
+                return 70.700 + 0.5 * (xv - 16.105)
+
+            def _z_east_slope(xv: float) -> float:
+                return float(pe_ref.z) + (float(pe_ref.x) - xv) * (float(ne_w.x) / float(ne_w.z))
+
             tucked_verts: set[bmesh.types.BMVert] = set()
             for v in bm.verts:
-                if v in outer_roof_verts:
+                if v in protected_verts:
                     continue
                 p = mw @ v.co
-                if 16.05 <= p.x <= 35.87 and -603.20 <= p.y <= -593.60:
+                if 16.05 <= p.x < 34.55 and -603.20 <= p.y <= -593.60:
                     if abs(p.z - 70.700) <= 0.025 and p.y < _y_step3(p.x) + 0.25:
                         v.co = mw_inv @ Vector((p.x, _y_step3(p.x) + 0.35, p.z))
                         tucked_verts.add(v)
                     elif 70.72 <= p.z <= 78.18:
                         d_pl = (p - p_a).dot(plane_n)
-                        thresh = -0.75 if (16.25 <= p.x <= 35.80 and 71.00 <= p.z <= 77.60) else -0.10
+                        thresh = -0.75 if (16.25 <= p.x <= 34.45 and 71.00 <= p.z <= 77.60) else -0.10
                         if d_pl > thresh:
-                            y_on_plane = p_a.y - ((p.x - p_a.x) * plane_n.x + (p.z - p_a.z) * plane_n.z) / plane_n.y
-                            offset_n = 0.72 if (16.25 <= p.x <= 35.80 and 71.00 <= p.z <= 77.60) else 0.22
+                            y_on_plane = _y_on_p0(p.x, p.z)
+                            offset_n = 0.72 if (16.25 <= p.x <= 34.45 and 71.00 <= p.z <= 77.60) else 0.22
                             new_y = min(y_on_plane + offset_n, -593.50)
                             if new_y > p.y:
                                 v.co = mw_inv @ Vector((p.x, new_y, p.z))
                                 tucked_verts.add(v)
+                p = mw @ v.co
+                if 16.05 <= p.x <= 31.15 and -600.80 <= p.y <= -547.80 and 70.68 <= p.z <= 78.15:
+                    z_limit = _z_west_slope(p.x) - 0.30
+                    if p.y <= -593.60:
+                        z_limit = min(z_limit, _z_on_p0(p.x, p.y) - 0.30)
+                    if p.z > z_limit:
+                        v.co = mw_inv @ Vector((p.x, p.y, max(70.50, z_limit)))
+                        tucked_verts.add(v)
+                elif 31.05 <= p.x <= 46.15 and -601.75 <= p.y <= -537.75 and 70.68 <= p.z <= 78.18:
+                    # Keep outer East parapet box walls (Y <= -600.65 and Z >= 72.10) untouched
+                    if not (p.y <= -600.65 and p.x >= 34.55):
+                        z_limit_e = _z_east_slope(p.x) - 0.30
+                        if p.y <= -593.60:
+                            z_limit_e = min(z_limit_e, _z_on_p0(p.x, p.y) - 0.30)
+                        if p.z > z_limit_e:
+                            v.co = mw_inv @ Vector((p.x, p.y, max(70.40, z_limit_e)))
+                            tucked_verts.add(v)
             stats["m8_protruding_tucked"] = len(tucked_verts)
 
-            # Add crisp 3rd sagegreen fascia step (Z=70.70..70.92 South diagonal; low Z=70.70..70.75 West return under slope)
+            # Add flush 3rd sagegreen fascia step (Z=70.52..70.70, flush under eave & West slope so zero protrusion)
             fascia_faces: list[bmesh.types.BMFace] = []
-            z0_f, z1_f = 70.700, 70.920
+            z0_f, z1_f = 70.520, 70.700
             dx_n, dy_n = 0.25 * 0.1135, 0.25 * 0.9935  # 0.25m inward perpendicular to South eave
             south_fascia_pts = [
                 Vector((16.105, -600.605, z0_f)),
@@ -4767,26 +4865,25 @@ def combine_into_all8_campus() -> dict[str, object]:
                 Vector((16.105 + dx_n, -600.605 + dy_n, z1_f)),
             ]
             fascia_faces.extend(_add_box(bm, [mw_inv @ p for p in south_fascia_pts], s_sage_8))
-            z1_w = 70.750
             west_fascia_pts = [
                 Vector((16.105, -600.605, z0_f)),
                 Vector((16.205, -600.593, z0_f)),
                 Vector((16.205, -587.804, z0_f)),
                 Vector((16.105, -587.804, z0_f)),
-                Vector((16.105, -600.605, z1_w)),
-                Vector((16.205, -600.593, z1_w)),
-                Vector((16.205, -587.804, z1_w)),
-                Vector((16.105, -587.804, z1_w)),
+                Vector((16.105, -600.605, z1_f)),
+                Vector((16.205, -600.593, z1_f)),
+                Vector((16.205, -587.804, z1_f)),
+                Vector((16.105, -587.804, z1_f)),
             ]
             fascia_faces.extend(_add_box(bm, [mw_inv @ p for p in west_fascia_pts], s_sage_8))
 
             all_touched_v = moved_verts | tucked_verts
-            touched_faces = [f for f in bm.faces if f.is_valid and any(v in all_touched_v for v in f.verts)]
-            recalc_all = touched_faces + fascia_faces
+            touched_faces = [f for f in bm.faces if f.is_valid and f not in slope_prot_faces and any(v in all_touched_v for v in f.verts)]
+            recalc_all = touched_faces + south_new_faces + fascia_faces
             if recalc_all:
                 bmesh.ops.recalc_face_normals(bm, faces=recalc_all)
-                _box_uv(bm, recalc_all, mw, 2.0, world_axis=True)
-            stats["m8_cornice_built"] = len(moved_verts) + len(fascia_faces)
+                _box_uv(bm, recalc_all + ([west_slope_f] if west_slope_f and west_slope_f.is_valid else []), mw, 2.0, world_axis=True)
+            stats["m8_cornice_built"] = len(moved_verts) + len(south_new_faces) + len(fascia_faces)
 
             _prune_loose_verts(bm)
             bm.to_mesh(m8.data)
@@ -4838,7 +4935,7 @@ def combine_into_all8_campus() -> dict[str, object]:
             tex = nt.nodes.new("ShaderNodeTexImage")
             tex.image = im
             tex.projection = "FLAT"
-            tex.interpolation = "Linear"
+            tex.interpolation = "Closest"
             bump = nt.nodes.new("ShaderNodeBump")
             bump.inputs["Strength"].default_value = bump_str
             bump.inputs["Distance"].default_value = 0.012
@@ -4851,6 +4948,7 @@ def combine_into_all8_campus() -> dict[str, object]:
 
         m_teal = _ensure_eds_entrance_pbr("PBR_EDS_entrance_teal_brick", "29_minecraft_prismarine_dark", 0.78, 0.14)
         m_olive = _ensure_eds_entrance_pbr("PBR_EDS_entrance_olive_concrete", "34_minecraft_concrete_green", 0.84, 0.10)
+        m_silver = _ensure_eds_entrance_pbr("PBR_EDS_entrance_silver_concrete", "44_minecraft_concrete_silver", 0.85, 0.08)
         for v3_ob in loaded_v3_objs:
             bpy.data.objects.remove(v3_ob, do_unlink=True)
 
@@ -4900,7 +4998,31 @@ def combine_into_all8_campus() -> dict[str, object]:
 
                 for x_cut in (-9.14, -8.89):
                     _bisect_filtered_faces(bm, mw, _pred_3f_curb, Vector((x_cut, 0.0, 0.0)), Vector((1.0, 0.0, 0.0)))
+
+                # Patch missing West curb bottom-right corner notch (X=[-9.145,-8.895], Y=[-608.305,-608.178], Z=[53.700,53.950])
+                if m_silver is not None:
+                    s_silver_3 = _ensure_mat_slot(ob, "PBR_EDS_entrance_silver_concrete")
+                    mw_i3 = mw.inverted()
+                    notch_pts = [
+                        Vector((-9.145, -608.305, 53.700)),
+                        Vector((-8.895, -608.305, 53.700)),
+                        Vector((-8.895, -608.178, 53.700)),
+                        Vector((-9.145, -608.178, 53.700)),
+                        Vector((-9.145, -608.305, 53.950)),
+                        Vector((-8.895, -608.305, 53.950)),
+                        Vector((-8.895, -608.178, 53.950)),
+                        Vector((-9.145, -608.178, 53.950)),
+                    ]
+                    _add_box(bm, [mw_i3 @ p for p in notch_pts], s_silver_3)
             elif eds_name == "EDS_4th_Floor":
+                def _pred_4f_east_curb(f_in: bmesh.types.BMFace, mw_in: Matrix) -> bool:
+                    vs_i = [mw_in @ v.co for v in f_in.verts]
+                    xs_i = [v.x for v in vs_i]
+                    ys_i = [v.y for v in vs_i]
+                    zs_i = [v.z for v in vs_i]
+                    return min(xs_i) < -4.16 and max(xs_i) > -4.12 and min(ys_i) <= -608.50 and max(zs_i) <= 54.75
+
+                _bisect_filtered_faces(bm, mw, _pred_4f_east_curb, Vector((-4.145, 0.0, 0.0)), Vector((1.0, 0.0, 0.0)))
                 def _pred_4f_caps(f_in: bmesh.types.BMFace, mw_in: Matrix) -> bool:
                     vs_i = [mw_in @ v.co for v in f_in.verts]
                     xs_i = [v.x for v in vs_i]
@@ -4975,27 +5097,24 @@ def combine_into_all8_campus() -> dict[str, object]:
                             flipped_faces.append(f)
                     # 3) Lower street-level ledge & below-curb facade on EDS_3rd_Floor
                     elif eds_name == "EDS_3rd_Floor" and z1 <= 54.22 and c.y <= -606.25:
-                        if -4.95 <= c.x <= -3.85 and -608.60 <= c.y <= -608.25 and 54.15 <= c.z <= 54.25 and n.z > 0.60:
+                        if -24.78 <= c.x <= -8.88 and -608.35 <= c.y <= -608.15 and 53.68 <= c.z <= 54.22:
+                            target_mat = "PBR_EDS_entrance_silver_concrete" if m_silver else "PBR_ARCH_uc_ext_harrison_white"
+                        elif -4.95 <= c.x <= -3.85 and -608.60 <= c.y <= -608.25 and 54.15 <= c.z <= 54.25 and n.z > 0.60:
                             target_mat = "PBR_ARCH_uc_ext_harrison_white"
-                        elif -24.78 <= c.x <= -8.88 and -608.35 <= c.y <= -608.15 and 53.68 <= c.z <= 54.22:
-                            if n.z > 0.60:
-                                target_mat = "PBR_EDS_entrance_olive_concrete" if m_olive else None
-                            else:
-                                target_mat = "PBR_EDS_entrance_teal_brick" if m_teal else None
                         elif -24.78 <= c.x <= -8.88 and -608.32 <= c.y <= -606.78 and z0 >= 54.15 and n.z > 0.60:
                             target_mat = "PBR_EDS_entrance_olive_concrete" if m_olive else None
                         elif c.x >= 1.10 and y0 >= -606.85 and abs(n.z) < 0.60:
                             target_mat = "PBR_EDS_entrance_teal_brick" if m_teal else None
                         elif n.z > 0.60:
                             target_mat = "PBR_ARCH_uc_floor_ceramic_40cm"
-                        elif abs(n.z) < 0.60:
+                        elif abs(n.z) < 0.60 or n.z <= -0.60:
                             target_mat = "PBR_ARCH_uc_ext_harrison_white"
-                        elif n.z <= -0.60 and -24.78 <= c.x <= -8.88 and -608.35 <= c.y <= -608.15:
-                            target_mat = "PBR_EDS_entrance_teal_brick" if m_teal else None
                     # 4) EDS_4th_Floor planter boxes, ADA ramp & retaining walls
                     elif eds_name == "EDS_4th_Floor" and 54.18 <= c.z <= 56.25 and c.y <= -604.75:
                         in_west_planter = -24.78 <= c.x <= -8.86 and -608.58 <= c.y <= -604.78
                         in_east_planter = -4.42 <= c.x <= 15.15 and -608.58 <= c.y <= -604.75
+                        in_west_silver_curb = -24.78 <= c.x <= -9.12 and -608.33 <= c.y <= -608.15 and c.z <= 54.72
+                        in_east_green_curb = -4.145 <= c.x <= 15.15 and -608.58 <= c.y <= -608.50 and c.z <= 54.72
                         # Lobby / entry ceramic top slabs remain ceramic
                         if n.z > 0.60 and (
                             (-16.45 <= c.x <= -15.35 and -606.35 <= c.y <= -603.75 and c.z >= 55.10)
@@ -5003,6 +5122,10 @@ def combine_into_all8_campus() -> dict[str, object]:
                             or (c.z >= 55.15 and c.y > -606.82 and c.x <= -18.90)
                         ):
                             target_mat = "PBR_ARCH_uc_floor_ceramic_40cm"
+                        elif in_west_silver_curb:
+                            target_mat = "PBR_EDS_entrance_silver_concrete" if m_silver else "PBR_EDS_entrance_teal_brick"
+                        elif in_east_green_curb and abs(n.z) < 0.60:
+                            target_mat = "PBR_EDS_entrance_olive_concrete" if m_olive else None
                         elif n.z > 0.60 and c.z >= 55.15 and (in_west_planter or in_east_planter):
                             target_mat = "PBR_EDS_entrance_teal_brick" if m_teal else None
                         elif (n.z > 0.55 or (n.z < -0.55 and z1 > 54.21)) and c.z < 55.15 and (
@@ -5029,6 +5152,8 @@ def combine_into_all8_campus() -> dict[str, object]:
                     stats["eds_entrance_teal_brick"] += 1
                 elif target_mat == "PBR_EDS_entrance_olive_concrete":
                     stats["eds_entrance_olive_conc"] += 1
+                elif target_mat == "PBR_EDS_entrance_silver_concrete":
+                    stats["eds_entrance_silver_conc"] = stats.get("eds_entrance_silver_conc", 0) + 1
                 elif target_mat == "PBR_ARCH_uc_floor_ceramic_40cm":
                     stats["eds_entrance_ceramic"] += 1
                 elif target_mat == "PBR_ARCH_uc_ext_harrison_white":
@@ -5037,7 +5162,12 @@ def combine_into_all8_campus() -> dict[str, object]:
                     stats["eds_entrance_granite_grey"] += 1
 
             for mname_uv, flist in tagged_faces.items():
-                tile_m = 1.0 if ("teal_brick" in mname_uv or "olive_concrete" in mname_uv) else 2.0
+                if "teal_brick" in mname_uv or "olive_concrete" in mname_uv or "silver_concrete" in mname_uv:
+                    tile_m = 1.0
+                elif "ceramic" in mname_uv:
+                    tile_m = 0.80
+                else:
+                    tile_m = 2.0
                 _box_uv(bm, flist, mw, tile_m, world_axis=True)
             bm.to_mesh(ob.data)
             ob.data.update()
@@ -5503,13 +5633,16 @@ def combine_into_all8_campus() -> dict[str, object]:
     assert eds9_upward_wood_remaining == 0, f"Eds_9th_Floor_obj still has {eds9_upward_wood_remaining} upward wood_plank_warm polys"
     assert eds9_wood_remaining <= 100, f"Eds_9th_Floor_obj total wood_plank_warm too high: {eds9_wood_remaining}"
 
-    # v2.0.16 Owner Defect Quantitative Gates
+    # v2.0.17 Owner Defect Quantitative Gates
     m8_coplanar_white_rem = 0
     m8_old_eave_rem = 0
     m8_west_aligned = 0
     m8_east_aligned = 0
     m8_soffit_protrude = 0
     m8_voxel_protrude = 0
+    m8_west_stripe_protrude = 0
+    m8_south_plane_dev = 0
+    m8_east_box_verts = 0
     if "Main_8th_Floor_obj" in bpy.data.objects:
         _ob = bpy.data.objects["Main_8th_Floor_obj"]
         _bm = bmesh.new(); _bm.from_mesh(_ob.data); _mw = _ob.matrix_world
@@ -5521,20 +5654,31 @@ def combine_into_all8_campus() -> dict[str, object]:
             _pn = -_pn
         _outer_vs = set()
         for _f in _bm.faces:
-            if _f.normal.z > 0.30 and _f.normal.y < -0.30:
+            _mn_f = _ob.data.materials[_f.material_index].name if _f.material_index < len(_ob.data.materials) else ""
+            if _f.normal.z > 0.30 and _f.normal.y < -0.30 and _mn_f == "PBR_GYM_uc_accent_uc_sagegreen":
                 _vs = [_mw @ _v.co for _v in _f.verts]
                 if any(abs(_p.z - 70.700) <= 0.03 and ((abs(_p.x - 16.105) <= 0.04 and abs(_p.y - (-600.605)) <= 0.04) or (35.84 <= _p.x <= 35.88 and abs(_p.y - (-602.862)) <= 0.04)) for _p in _vs):
                     _outer_vs.update(_f.verts)
+                    for _p in _vs:
+                        if abs((_p - _pa).dot(_pn)) > 0.015:
+                            m8_south_plane_dev += 1
         for _f in _bm.faces:
             _mn = _ob.data.materials[_f.material_index].name if _f.material_index < len(_ob.data.materials) else ""
+            _vs = [_mw @ _v.co for _v in _f.verts]
             if _mn == "PBR_ARCH_uc_ext_harrison_white" and _f.normal.z < -0.90:
-                _vs = [_mw @ _v.co for _v in _f.verts]
                 _az = sum(_v.z for _v in _vs) / len(_vs)
                 if min(_v.x for _v in _vs) >= 16.05 and max(_v.x for _v in _vs) <= 46.00 and min(_v.y for _v in _vs) <= -600.05:
                     if 70.17 <= _az <= 70.23 or 70.42 <= _az <= 70.48 or 70.67 <= _az <= 70.73:
                         m8_coplanar_white_rem += 1
+            if _mn == "PBR_ARCH_uc_ext_harrison_white":
+                if any(16.10 <= _p.x <= 31.10 and -600.60 <= _p.y <= -548.50 and _p.z >= 70.68 and _p.z > (70.700 + 0.5 * (_p.x - 16.105)) - 0.15 for _p in _vs):
+                    m8_west_stripe_protrude += 1
+                if any(31.15 <= _p.x <= 46.10 and -600.65 <= _p.y <= -538.00 and _p.z >= 70.68 and _p.z > (78.175 - 0.5 * (_p.x - 31.105)) - 0.15 for _p in _vs):
+                    m8_west_stripe_protrude += 1
         for _v in _bm.verts:
             _p = _mw @ _v.co
+            if _p.x >= 34.55 and _p.y <= -596.00 and abs(_p.z - 73.203) <= 0.02:
+                m8_east_box_verts += 1
             if abs(_p.z - 70.200) <= 0.025 and 16.0 <= _p.x <= 35.88 and -603.50 <= _p.y < (-600.161 - 0.1142564 * (_p.x - 16.605)) - 0.02:
                 m8_soffit_protrude += 1
             if abs(_p.z - 70.450) <= 0.025 and 16.0 <= _p.x <= 35.88 and -603.50 <= _p.y < (-600.382 - 0.1142564 * (_p.x - 16.355)) - 0.02:
@@ -5546,7 +5690,7 @@ def combine_into_all8_campus() -> dict[str, object]:
                     m8_west_aligned += 1
                 if 35.84 <= _p.x <= 35.88 and abs(_p.y - (-602.862)) <= 0.03:
                     m8_east_aligned += 1
-            if _v not in _outer_vs and 16.25 <= _p.x <= 35.80 and -603.00 <= _p.y <= -593.80 and 71.00 <= _p.z <= 77.60:
+            if _v not in _outer_vs and 16.25 <= _p.x < 34.55 and -603.00 <= _p.y <= -593.80 and 71.00 <= _p.z <= 77.60:
                 if (_p - _pa).dot(_pn) > -0.10:
                     m8_voxel_protrude += 1
         _bm.free()
@@ -5554,13 +5698,18 @@ def combine_into_all8_campus() -> dict[str, object]:
     assert m8_soffit_protrude == 0 and m8_voxel_protrude == 0, (
         f"Fix 1 protrusion failed: soffit={m8_soffit_protrude}, voxel={m8_voxel_protrude}"
     )
+    assert m8_west_stripe_protrude == 0 and m8_south_plane_dev == 0 and m8_east_box_verts >= 8, (
+        f"Fix 1 roof/stripe/box failed: west_stripes={m8_west_stripe_protrude}, plane_dev={m8_south_plane_dev}, east_box_verts={m8_east_box_verts}"
+    )
     assert m8_old_eave_rem == 0 and m8_west_aligned >= 1 and m8_east_aligned >= 1, (
         f"Fix 1 roof alignment failed: old={m8_old_eave_rem}, west={m8_west_aligned}, east={m8_east_aligned}"
     )
     m8_skewed_rem = m8_coplanar_white_rem
     assert bpy.data.materials.get("PBR_EDS_entrance_tan_stone") is None, "Fix 2 failed: unwanted brown tan_stone material still exists"
+    assert bpy.data.materials.get("PBR_EDS_entrance_silver_concrete") is not None, "Fix 2 failed: silver_concrete material missing"
     assert seam_fixes.get("eds_entrance_teal_brick", 0) >= 60, f"Fix 2 failed: teal_brick={seam_fixes.get('eds_entrance_teal_brick')}"
     assert seam_fixes.get("eds_entrance_olive_conc", 0) >= 20, f"Fix 2 failed: olive_conc={seam_fixes.get('eds_entrance_olive_conc')}"
+    assert seam_fixes.get("eds_entrance_silver_conc", 0) >= 15, f"Fix 2 failed: silver_conc={seam_fixes.get('eds_entrance_silver_conc')}"
     eds_bad_curb = 0
     eds_bad_details: list[str] = []
     for _en in ("EDS_3rd_Floor", "EDS_4th_Floor"):
@@ -5576,8 +5725,25 @@ def combine_into_all8_campus() -> dict[str, object]:
                 if _mn == "PBR_ARCH_uc_plinth_uc_darkgreen" and -4.45 <= _c.x <= 1.65 and -608.6 <= _c.y <= -604.75 and 54.2 <= _c.z <= 56.25:
                     eds_bad_curb += 1
                     eds_bad_details.append(f"{_en}:f={_f.index}:{_mn}:c=({_c.x:.2f},{_c.y:.2f},{_c.z:.2f}):n=({_f.normal.x:.1f},{_f.normal.y:.1f},{_f.normal.z:.1f})")
+                if _en == "EDS_3rd_Floor" and _mn == "PBR_ARCH_uc_stone_granite_grey" and -24.92 <= _c.x <= 15.20 and _c.y <= -606.25 and 53.15 <= _c.z <= 54.22:
+                    eds_bad_curb += 1
+                    eds_bad_details.append(f"{_en}:f={_f.index}:granite:c=({_c.x:.2f},{_c.y:.2f},{_c.z:.2f})")
             _ebm.free()
-    assert eds_bad_curb == 0, f"Fix 2 failed: {eds_bad_curb} charcoal/darkgreen faces remain: {eds_bad_details[:8]}"
+    assert eds_bad_curb == 0, f"Fix 2 failed: {eds_bad_curb} charcoal/darkgreen/granite faces remain: {eds_bad_details[:8]}"
+
+    # Gate D: 5F doorway (Y=-572.45, Z=50.0) unobstructed and 5F/6F green dado continuous on seam
+    ok_d5, loc_d5, _, _, _, _ = scene.ray_cast(dg_chk, (46.0, -572.45, 50.0), (-1.0, 0.0, 0.0), distance=10.0)
+    assert not (ok_d5 and 43.40 <= loc_d5.x <= 44.30), f"Fix 4 failed: 5F doorway blocked at x={loc_d5.x:.3f}"
+    for _name_d, _py_d, _pz_d in (("5F_south", -573.80, 49.30), ("5F_north", -571.60, 49.30), ("6F_seam", -578.00, 59.70)):
+        ok_gd, loc_gd, _, idx_gd, ob_gd, _ = scene.ray_cast(dg_chk, (44.45, _py_d, _pz_d), (-1.0, 0.0, 0.0), distance=1.5)
+        mn_gd = (
+            ob_gd.data.materials[ob_gd.data.polygons[idx_gd].material_index].name
+            if (ok_gd and ob_gd is not None and 0 <= idx_gd < len(ob_gd.data.polygons) and ob_gd.data.polygons[idx_gd].material_index < len(ob_gd.data.materials) and ob_gd.data.materials[ob_gd.data.polygons[idx_gd].material_index])
+            else ""
+        )
+        assert ok_gd and 44.00 <= loc_gd.x <= 44.20 and mn_gd == "PBR_ARCH_uc_plinth_uc_darkgreen", (
+            f"Fix 4 {_name_d} dado failed: ok={ok_gd}, x={loc_gd.x if ok_gd else None}, mat={mn_gd}"
+        )
 
     m3_plate_rem, m3_noncer_strip = 0, 0
     if "Main_3RD_Floor_obj1" in bpy.data.objects:
