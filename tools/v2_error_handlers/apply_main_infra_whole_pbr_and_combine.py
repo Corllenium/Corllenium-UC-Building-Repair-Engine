@@ -51,7 +51,7 @@ IN_MAIN_INFRA_V2_1F_BLEND = pathlib.Path(
 IN_WHOLE_BLEND = WHOLE_DIR / "MAIN_INFRA_WHOLE_Building.blend"
 OUT_WHOLE_GLB = WHOLE_DIR / "MAIN_INFRA_WHOLE_Building.glb"
 OUT_STANDALONE_PBR_BLEND = pathlib.Path(
-    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Whole-CleanPBR-v1.4.11-20261212.blend"
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-MainInfra-Whole-CleanPBR-v1.4.12-20261212.blend"
 )
 OUT_CANONICAL_ALIAS_BLEND = pathlib.Path(
     r"D:\PROJECTS\06-Environment-Authoring\BLENDER\BUILDINGS\MAIN_INFRA_WHOLE_EngineV2.blend"
@@ -64,9 +64,9 @@ _IN_ALL8_ROOT = pathlib.Path(
 )
 IN_ALL8_V19_BLEND = _IN_ALL8_BASELINES if _IN_ALL8_BASELINES.is_file() else _IN_ALL8_ROOT
 OUT_ALL8_V20_BLEND = pathlib.Path(
-    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.12-20261212.blend"
+    r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.13-20261212.blend"
 )
-QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v1411_all8v2012_qa\pbr")
+QA_PBR_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp\main_infra_whole_v1412_all8v2013_qa\pbr")
 DUP_SUFFIX_RE = re.compile(r"\.\d{3}$")
 
 CAMPUS_ROT_RAD = math.pi * 0.5 + math.atan(1.0 / 3.0)
@@ -1273,6 +1273,39 @@ def _fix_main_infra_north_amber_and_islands(obj: bpy.types.Object, *, world_spac
     # Blanket micro-island removal omitted to preserve valid louvers, mullions, trim, and glass panels.
     res["micro_islands_removed"] = 0
 
+    # Item B (v1.4.12): Remove duplicate flat white/darkgreen column-sleeve faces embedded inside
+    # the 4 smooth 32-sided front 2F plaza circle pillars (P1..P4) without touching any smooth faces.
+    mats_mi = [m.name if m else "" for m in obj.data.materials]
+    pillar_boxes = (
+        (25.423, -539.400, 38.70, 42.45),
+        (34.436, -536.400, 38.95, 42.45),
+        (43.920, -533.240, 38.20, 42.45),
+        (51.990, -530.550, 36.20, 42.45),
+    )
+    del_pillar_dups = []
+    for f in bm.faces:
+        if not f.is_valid or f.smooth or (lay is not None and f[lay] == 1):
+            continue
+        mn = mats_mi[f.material_index] if 0 <= f.material_index < len(mats_mi) else ""
+        if mn not in ("PBR_ARCH_uc_ext_harrison_white", "PBR_ARCH_uc_plinth_uc_darkgreen"):
+            continue
+        pts = [to_world @ v.co for v in f.verts]
+        cen = sum(pts, Vector()) / len(pts)
+        z_lo_f = min(p.z for p in pts)
+        z_hi_f = max(p.z for p in pts)
+        for cx, cy, z0, z1 in pillar_boxes:
+            if (
+                math.hypot(cen.x - cx, cen.y - cy) <= 0.56
+                and z_lo_f >= z0 - 0.05
+                and z_hi_f <= z1 + 0.05
+                and all(math.hypot(p.x - cx, p.y - cy) <= 0.56 for p in pts)
+            ):
+                del_pillar_dups.append(f)
+                break
+    if del_pillar_dups:
+        bmesh.ops.delete(bm, geom=del_pillar_dups, context="FACES")
+    res["pillar_flat_dups_removed"] = len(del_pillar_dups)
+
     _prune_loose_verts(bm)
     bm.normal_update()
     bm.to_mesh(obj.data)
@@ -1971,6 +2004,25 @@ def _fix_all8_adjacent_seams(uc_tiles: dict[str, float]) -> dict[str, int]:
             dst_l.append(nf_f)
         valid_sil.extend(fascia_sil)
         valid_grn.extend(fascia_grn)
+        # Item C (v1.4.12): Seal 5F South Terrace North wall-base darkgreen strip & slanted sunken slot
+        # flush at Z=54.200 with olive concrete, staying strictly South of the diagonal wall base.
+        north_terrace_quads = (
+            ((16.105, -599.803), (17.105, -599.803), (17.105, -598.802), (16.105, -598.802)),
+            ((17.105, -600.804), (18.105, -600.887), (18.105, -598.802), (17.105, -598.802)),
+            ((18.105, -600.887), (28.105, -601.719), (28.105, -599.958), (18.105, -598.802)),
+            ((28.105, -601.719), (29.110, -601.802), (29.110, -600.800), (28.105, -600.800)),
+        )
+        north_added: list[bmesh.types.BMFace] = []
+        for quad_xy in north_terrace_quads:
+            q_vs = [bm.verts.new(mw_inv_mb @ Vector((px, py, 54.200))) for px, py in quad_xy]
+            nf_n = bm.faces.new(q_vs)
+            nf_n.material_index = idx_gn_5f
+            bm.normal_update()
+            if (rot_mw @ nf_n.normal).z < 0.0:
+                nf_n.normal_flip()
+            north_added.append(nf_n)
+        valid_grn.extend(north_added)
+        counts["main_5f_north_strip_sealed"] = len(north_added)
         if valid_sil:
             _project_faces_campus_box_uv(
                 bm, valid_sil, mw, uc_tiles.get("uc_stone_granite_grey", 0.9), world_axis=True
@@ -4141,6 +4193,103 @@ def combine_into_all8_campus() -> dict[str, object]:
     seam_fixes = _fix_all8_adjacent_seams(uc_tiles_all8)
     campus_cleanup = _fix_all8_campus_wide_cleanup(scene, uc_tiles_all8)
     seam_fixes.update(campus_cleanup)
+
+    # Item A (v1.4.12): Seal 2F Plaza Corner T/L-shaped 1m recessed cutout on Main_2nd_Floor_obj
+    # flush at Z=39.200 with exact grout-synced PBR_ARCH_uc_floor_ceramic_40cm UVs from EDS_1st_Floor.
+    seam_fixes["corner_cutout_quads_added"] = 0
+    m2_obj = bpy.data.objects.get("Main_2nd_Floor_obj")
+    eds_obj = bpy.data.objects.get("EDS_1st_Floor")
+    if m2_obj is not None and m2_obj.type == "MESH":
+        affine_uv = None
+        if eds_obj is not None and eds_obj.type == "MESH" and eds_obj.data.uv_layers.active is not None:
+            mw_e = eds_obj.matrix_world
+            rot_e = mw_e.to_3x3()
+            me_e = eds_obj.data
+            mats_e = [m.name if m else "" for m in me_e.materials]
+            uv_e = me_e.uv_layers.active.data
+            for pe in me_e.polygons:
+                me_name = mats_e[pe.material_index] if 0 <= pe.material_index < len(mats_e) else ""
+                if "ceramic" not in me_name.lower() or pe.area <= 50.0:
+                    continue
+                if abs((rot_e @ pe.normal).normalized().z - 1.0) >= 0.05:
+                    continue
+                pts_e = [(mw_e @ me_e.vertices[pe.vertices[i]].co, uv_e[li].uv) for i, li in enumerate(pe.loop_indices)]
+                wz_e = sum(pt[0].z for pt in pts_e) / len(pts_e)
+                if abs(wz_e - 39.20) >= 0.05:
+                    continue
+                if not any(15.0 <= pt[0].x <= 22.0 and -552.0 <= pt[0].y <= -542.0 for pt in pts_e):
+                    continue
+                # Find 3 well-separated vertices to fit exact 2D affine (wx, wy) -> (u, v)
+                best_det = 0.0
+                best_tri = None
+                p0_w, uv0 = pts_e[0]
+                for ia in range(1, len(pts_e)):
+                    for ib in range(ia + 1, len(pts_e)):
+                        p1_w, uv1 = pts_e[ia]
+                        p2_w, uv2 = pts_e[ib]
+                        det = (p1_w.x - p0_w.x) * (p2_w.y - p0_w.y) - (p2_w.x - p0_w.x) * (p1_w.y - p0_w.y)
+                        if abs(det) > abs(best_det):
+                            best_det = det
+                            best_tri = (p0_w, uv0, p1_w, uv1, p2_w, uv2)
+                if best_tri is not None and abs(best_det) > 1.0:
+                    p0_w, uv0, p1_w, uv1, p2_w, uv2 = best_tri
+                    dx1, dy1 = p1_w.x - p0_w.x, p1_w.y - p0_w.y
+                    dx2, dy2 = p2_w.x - p0_w.x, p2_w.y - p0_w.y
+                    du1, du2 = uv1[0] - uv0[0], uv2[0] - uv0[0]
+                    dv1, dv2 = uv1[1] - uv0[1], uv2[1] - uv0[1]
+                    au = (du1 * dy2 - du2 * dy1) / best_det
+                    bu = (dx1 * du2 - dx2 * du1) / best_det
+                    av = (dv1 * dy2 - dv2 * dy1) / best_det
+                    bv = (dx1 * dv2 - dx2 * dv1) / best_det
+                    affine_uv = (p0_w.x, p0_w.y, uv0[0], uv0[1], au, bu, av, bv)
+                    break
+
+        idx_cer_m2 = _ensure_mat_slot(m2_obj, "PBR_ARCH_uc_floor_ceramic_40cm")
+        bm_m2 = bmesh.new()
+        bm_m2.from_mesh(m2_obj.data)
+        uv_layer_m2 = bm_m2.loops.layers.uv.verify()
+        mw_m2 = m2_obj.matrix_world
+        mw_m2_inv = mw_m2.inverted()
+        rot_m2 = mw_m2.to_3x3()
+        cutout_quads_xy = (
+            ((16.105, -546.303), (17.105, -546.303), (17.105, -544.804), (16.105, -544.805)),
+            ((15.105, -550.744), (16.605, -550.244), (16.605, -546.303), (15.105, -546.303)),
+            ((16.605, -547.304), (19.105, -546.458), (19.105, -546.303), (16.605, -546.303)),
+        )
+        added_m2: list[bmesh.types.BMFace] = []
+        for quad_xy in cutout_quads_xy:
+            q_vs = [bm_m2.verts.new(mw_m2_inv @ Vector((px, py, 39.200))) for px, py in quad_xy]
+            nf_c = bm_m2.faces.new(q_vs)
+            nf_c.material_index = idx_cer_m2
+            bm_m2.normal_update()
+            if (rot_m2 @ nf_c.normal).z < 0.0:
+                nf_c.normal_flip()
+            added_m2.append(nf_c)
+        if affine_uv is not None:
+            x0_u, y0_u, u0_u, v0_u, au, bu, av, bv = affine_uv
+            for nf_c in added_m2:
+                for lp in nf_c.loops:
+                    wco = mw_m2 @ lp.vert.co
+                    lp[uv_layer_m2].uv = (
+                        u0_u + (wco.x - x0_u) * au + (wco.y - y0_u) * bu,
+                        v0_u + (wco.x - x0_u) * av + (wco.y - y0_u) * bv,
+                    )
+        else:
+            m_inv_fb = M_CAMPUS_EXACT.inverted()
+            inv_t_fb = 1.0 / max(float(uc_tiles_all8.get("uc_floor_ceramic_40cm", 0.8)), 0.1)
+            for nf_c in added_m2:
+                for lp in nf_c.loops:
+                    c_fb = m_inv_fb @ (mw_m2 @ lp.vert.co)
+                    lp[uv_layer_m2].uv = (c_fb.x * inv_t_fb, c_fb.y * inv_t_fb)
+        seam_fixes["corner_cutout_quads_added"] = len(added_m2)
+        _prune_loose_verts(bm_m2)
+        bm_m2.normal_update()
+        bm_m2.to_mesh(m2_obj.data)
+        bm_m2.free()
+        assert not m2_obj.data.validate(verbose=False), "Main_2nd_Floor_obj failed mesh.validate() after Item A"
+        assert len(m2_obj.data.polygons) >= 3 and all(p.area > 0.3 for p in m2_obj.data.polygons[-3:]), "Main_2nd_Floor_obj Item A quads invalid"
+        m2_obj.data.update()
+
     all_meshes = [o for o in scene.objects if o.type == "MESH"]
     shading_final = _clean_flat_shading_and_custom_normals(all_meshes)
     norm_tuned = _tune_architectural_normal_strengths()
@@ -4209,7 +4358,85 @@ def combine_into_all8_campus() -> dict[str, object]:
             ):
                 bal_dg_hits += 1
     assert bal_dg_hits == 0, f"2F/3F balcony ceiling still has {bal_dg_hits} darkgreen -Z faces"
-    print(f"[ALL8 GATES PASSED] plaza_holes={plaza_holes} bal_cracks={bal_cracks} bal_dg_hits={bal_dg_hits}", flush=True)
+
+    # Quantitative gates for Items A, B, & C (v1.4.12 / ALL8 v2.0.13)
+    # Gate A: 2F plaza corner T/L cutout interiors must hit ceramic at Z=39.20
+    corner_cutout_bad = 0
+    item_a_pts = (
+        [(15.2 + 0.2 * ix, -550.0 + 0.2 * iy) for ix in range(7) for iy in range(19)]
+        + [(16.2 + 0.2 * ix, -546.2 + 0.2 * iy) for ix in range(5) for iy in range(7)]
+        + [(16.8 + 0.2 * ix, -546.40) for ix in range(11)]
+    )
+    for ax, ay in item_a_pts:
+        ok_a, loc_a, _, idx_a, ob_a, _ = scene.ray_cast(dg_chk, (ax, ay, 39.4), (0.0, 0.0, -1.0), distance=2.0)
+        mn_a = (
+            ob_a.data.materials[ob_a.data.polygons[idx_a].material_index].name
+            if (ok_a and ob_a is not None and 0 <= idx_a < len(ob_a.data.polygons) and ob_a.data.polygons[idx_a].material_index < len(ob_a.data.materials) and ob_a.data.materials[ob_a.data.polygons[idx_a].material_index])
+            else ""
+        )
+        if not (ok_a and 39.18 <= loc_a.z <= 39.22 and "ceramic" in mn_a.lower()):
+            corner_cutout_bad += 1
+    assert corner_cutout_bad == 0, f"Item A corner cutout has {corner_cutout_bad} bad/non-ceramic hits"
+
+    # Gate B: All 4 front plaza circle pillars clean of embedded flat column-sleeve faces, 128 smooth faces intact
+    pillar_boxes_chk = (
+        (25.423, -539.400, 38.70, 42.45),
+        (34.436, -536.400, 38.95, 42.45),
+        (43.920, -533.240, 38.20, 42.45),
+        (51.990, -530.550, 36.20, 42.45),
+    )
+    pillar_flat_dups = 0
+    pillar_smooth_cnt = 0
+    mw_mi_chk = new_obj.matrix_world
+    mats_mi_chk = [m.name if m else "" for m in new_obj.data.materials]
+    for pc in new_obj.data.polygons:
+        wvs_p = [mw_mi_chk @ new_obj.data.vertices[vi].co for vi in pc.vertices]
+        cen_p = sum(wvs_p, Vector()) / len(wvs_p)
+        zlo_p, zhi_p = min(v.z for v in wvs_p), max(v.z for v in wvs_p)
+        for cx, cy, z0, z1 in pillar_boxes_chk:
+            if (
+                math.hypot(cen_p.x - cx, cen_p.y - cy) <= 0.56
+                and zlo_p >= z0 - 0.05
+                and zhi_p <= z1 + 0.05
+                and all(math.hypot(v.x - cx, v.y - cy) <= 0.56 for v in wvs_p)
+            ):
+                if pc.use_smooth:
+                    pillar_smooth_cnt += 1
+                else:
+                    mn_p = mats_mi_chk[pc.material_index] if 0 <= pc.material_index < len(mats_mi_chk) else ""
+                    if mn_p in ("PBR_ARCH_uc_ext_harrison_white", "PBR_ARCH_uc_plinth_uc_darkgreen"):
+                        pillar_flat_dups += 1
+                break
+    assert pillar_flat_dups == 0, f"Item B front plaza pillars still have {pillar_flat_dups} flat sleeve dups"
+    assert pillar_smooth_cnt >= 128, f"Item B expected >= 128 smooth pillar faces, got {pillar_smooth_cnt}"
+
+    # Gate C: 5F South Terrace North wall-base strip must hit PBR_ARCH_uc_terrace_olive_green at Z=54.20
+    terrace_5f_north_bad = 0
+    for ix in range(30):
+        tx_c = 17.3 + ix * 0.4
+        if tx_c > 28.9:
+            break
+        y_gran = -600.804 + (-0.998 / 12.0) * (tx_c - 17.105)
+        y_wall = -598.802 if tx_c < 18.105 else (-598.802 + (-1.156 / 10.0) * (tx_c - 18.105) if tx_c <= 28.105 else -600.800)
+        ty_c = y_gran + 0.15
+        while ty_c <= y_wall - 0.15:
+            ok_c, loc_c, _, idx_c, ob_c, _ = scene.ray_cast(dg_chk, (tx_c, ty_c, 54.6), (0.0, 0.0, -1.0), distance=3.0)
+            mn_c = (
+                ob_c.data.materials[ob_c.data.polygons[idx_c].material_index].name
+                if (ok_c and ob_c is not None and 0 <= idx_c < len(ob_c.data.polygons) and ob_c.data.polygons[idx_c].material_index < len(ob_c.data.materials) and ob_c.data.materials[ob_c.data.polygons[idx_c].material_index])
+                else ""
+            )
+            if not (ok_c and 54.18 <= loc_c.z <= 54.22 and mn_c == "PBR_ARCH_uc_terrace_olive_green"):
+                terrace_5f_north_bad += 1
+            ty_c += 0.25
+    assert terrace_5f_north_bad == 0, f"Item C 5F North strip has {terrace_5f_north_bad} bad hits"
+
+    print(
+        f"[ALL8 GATES PASSED] plaza_holes={plaza_holes} bal_cracks={bal_cracks} bal_dg_hits={bal_dg_hits} "
+        f"corner_cutout_bad={corner_cutout_bad} pillar_flat_dups={pillar_flat_dups} pillar_smooth={pillar_smooth_cnt} "
+        f"terrace_5f_north_bad={terrace_5f_north_bad}",
+        flush=True,
+    )
     exposed_cer_ceil = 0
     for fl_num, z_fl in ((1, 30.2), (2, 35.2), (3, 40.2), (4, 45.2)):
         z_ray = z_fl + 2.5
