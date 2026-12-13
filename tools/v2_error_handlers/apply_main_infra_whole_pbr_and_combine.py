@@ -4865,6 +4865,28 @@ def combine_into_all8_campus() -> dict[str, object]:
                 c_top = [p + Vector((0.0, 0.0, zf1 - zf0)) for p in c_bot]
                 fascia_faces.extend(_add_box(bm, [mw_inv @ p for p in (c_bot + c_top)], s_sage_8))
 
+            # v2.0.18b: Remove leftover attic ribs under the new hip roof (owner screenshot): floating old stepped-tier
+            # ledges (Z 73.4..78.0, incl. the north stepped pyramid) and old sloped white inner-roof remnants (>= Z 71.25).
+            keep_m8 = set(roof_new_faces) | set(fascia_faces)
+            rib_del: list[bmesh.types.BMFace] = []
+            for f in bm.faces:
+                if not f.is_valid or f in keep_m8 or f in box_prot_faces:
+                    continue
+                vs = [mw @ v.co for v in f.verts]
+                c = sum(vs, Vector()) / len(vs)
+                if not (16.15 <= c.x <= 46.05 and -601.70 <= c.y <= -538.20):
+                    continue
+                zs = [v.z for v in vs]
+                nf_w = (rot_mw8 @ f.normal).normalized() if f.normal.length > 1e-8 else Vector((0.0, 0.0, 1.0))
+                mn = m8.data.materials[f.material_index].name if f.material_index < len(m8.data.materials) else ""
+                is_tier = abs(nf_w.z) > 0.9 and 73.40 <= min(zs) and max(zs) <= 78.00
+                is_old_slope = mn != "PBR_GYM_uc_accent_uc_sagegreen" and 0.10 < abs(nf_w.z) < 0.96 and min(zs) >= 71.25
+                if is_tier or is_old_slope:
+                    rib_del.append(f)
+            if rib_del:
+                bmesh.ops.delete(bm, geom=rib_del, context="FACES")
+            stats["m8_attic_ribs_removed"] = len(rib_del)
+
             all_built_m8 = roof_new_faces + fascia_faces
             touched_faces = [f for f in bm.faces if f.is_valid and any(v in moved_verts for v in f.verts)]
             uv_target_m8 = list({f for f in (all_built_m8 + touched_faces) if f.is_valid})
@@ -5007,121 +5029,61 @@ def combine_into_all8_campus() -> dict[str, object]:
             s_gran_mi = _ensure_mat_slot(mi_5f, "PBR_ARCH_uc_stone_granite_grey")
             s_amber_mi = _ensure_mat_slot(mi_5f, "PBR_GYM_railing_safety_amber")
 
-            # H1: Downward granite retaining-wall extension under f=15833/f=10055 (s=24.102..33.102, u=-2.258..-2.008, z=36.050..37.950)
-            rw_bot = [
-                _h_pt(24.102, -2.258, 36.050),
-                _h_pt(33.102, -2.258, 36.050),
-                _h_pt(33.102, -2.008, 36.050),
-                _h_pt(24.102, -2.008, 36.050),
-            ]
-            rw_top = [p + Vector((0.0, 0.0, 37.950 - 36.050)) for p in rw_bot]
-            rw_ext_faces = _add_box(bm5, [mw5_inv @ p for p in (rw_bot + rw_top)], s_gran_mi)
-            _box_uv(bm5, rw_ext_faces, mw5, 2.0, world_axis=False)
-            stats["harrison_wall_ext_faces"] = len(rw_ext_faces)
+            # H1 (v2.0.18b): Big granite retaining wall (s=24.102..34.66, u=-2.258..-2.008) gets ONE clean sloped bottom
+            # edge following the Harrison sidewalk slope: from Z=37.60 at s=24.102 down to Z=36.20 at s=33.10, meeting the
+            # wall's existing Z=36.20 bottom continuously (no rectangular block, no step notch at the East end).
+            def _rw_bot(sv: float) -> float:
+                return 37.600 + (36.200 - 37.600) * (sv - 24.102) / (33.100 - 24.102)
 
-            # H3a: Delete West granite wedge (s=3.05..4.15, u_max>-3.24, z=37.90..39.00) & bisect protruding outer brown strip
-            gran_wedge_del: list[bmesh.types.BMFace] = []
-            for f in bm5.faces:
-                if not f.is_valid:
-                    continue
-                mn5 = mi_5f.data.materials[f.material_index].name if f.material_index < len(mi_5f.data.materials) else ""
-                if mn5 != "PBR_ARCH_uc_stone_granite_grey":
-                    continue
-                sus = [_to_su(mw5 @ v.co) for v in f.verts]
-                s0, s1 = min(p[0] for p in sus), max(p[0] for p in sus)
-                u1 = max(p[1] for p in sus)
-                z0, z1 = min(p[2] for p in sus), max(p[2] for p in sus)
-                if s0 >= 3.05 and s1 <= 4.15 and u1 > -3.24 and z0 >= 37.90 and z1 <= 39.00:
-                    gran_wedge_del.append(f)
-            if gran_wedge_del:
-                bmesh.ops.delete(bm5, geom=gran_wedge_del, context="FACES")
-
-            for s_lo, s_hi, u_cut in ((5.84, 12.15, -3.258), (4.08, 5.86, -2.260)):
-                f_amb = []
-                for f in bm5.faces:
-                    if not f.is_valid:
+            rw_n_seg = 9
+            rw_faces: list[bmesh.types.BMFace] = []
+            rw_s = [24.102 + (33.100 - 24.102) * i / rw_n_seg for i in range(rw_n_seg + 1)]
+            rw_top_z = 37.950
+            rw_out = [bm5.verts.new(mw5_inv @ _h_pt(sv, -2.008, _rw_bot(sv))) for sv in rw_s]
+            rw_in = [bm5.verts.new(mw5_inv @ _h_pt(sv, -2.258, _rw_bot(sv))) for sv in rw_s]
+            rw_out_t = [bm5.verts.new(mw5_inv @ _h_pt(sv, -2.008, rw_top_z)) for sv in rw_s]
+            rw_in_t = [bm5.verts.new(mw5_inv @ _h_pt(sv, -2.258, rw_top_z)) for sv in rw_s]
+            for i in range(rw_n_seg):
+                for quad in (
+                    (rw_out[i], rw_out[i + 1], rw_out_t[i + 1], rw_out_t[i]),
+                    (rw_in[i + 1], rw_in[i], rw_in_t[i], rw_in_t[i + 1]),
+                    (rw_in[i], rw_in[i + 1], rw_out[i + 1], rw_out[i]),
+                ):
+                    try:
+                        nf = bm5.faces.new(quad)
+                    except ValueError:
                         continue
-                    mn5 = mi_5f.data.materials[f.material_index].name if f.material_index < len(mi_5f.data.materials) else ""
-                    if mn5 != "PBR_GYM_railing_safety_amber":
-                        continue
-                    sus = [_to_su(mw5 @ v.co) for v in f.verts]
-                    s0, s1 = min(p[0] for p in sus), max(p[0] for p in sus)
-                    z0, z1 = min(p[2] for p in sus), max(p[2] for p in sus)
-                    if s1 >= s_lo and s0 <= s_hi and z0 >= 37.90 and z1 <= 39.25:
-                        f_amb.append(f)
-                if f_amb:
-                    # Split amber faces off from shared ceramic/plaza vertices so bisect_plane(clear_outer=True)
-                    # NEVER deletes adjacent ceramic plaza faces like f=13877!
-                    res_split = bmesh.ops.split(bm5, geom=f_amb)
-                    geom_split = [g for g in res_split.get("geom", []) if g.is_valid]
-                    if geom_split:
-                        res_a = bmesh.ops.bisect_plane(
-                            bm5,
-                            geom=geom_split,
-                            dist=1e-4,
-                            plane_co=mw5_inv @ _h_pt(0.0, u_cut, 38.5),
-                            plane_no=(mw5_inv.to_3x3() @ n_dir_h).normalized(),
-                            use_snap_center=False,
-                            clear_outer=True,
-                            clear_inner=False,
-                        )
-                        stats["harrison_protruding_amber_cut"] += len(res_a.get("geom_cut", []))
-
-            # Remove any leftover horizontal amber sliver inside the white gate walkway (s=4.15..5.80, u=-3.05..-2.24, z<=38.92)
-            gate_amb_del: list[bmesh.types.BMFace] = []
-            for f in bm5.faces:
-                if not f.is_valid:
-                    continue
-                mn5 = mi_5f.data.materials[f.material_index].name if f.material_index < len(mi_5f.data.materials) else ""
-                if mn5 != "PBR_GYM_railing_safety_amber":
-                    continue
-                sus = [_to_su(mw5 @ v.co) for v in f.verts]
-                s0, s1 = min(p[0] for p in sus), max(p[0] for p in sus)
-                u0, u1 = min(p[1] for p in sus), max(p[1] for p in sus)
-                z1 = max(p[2] for p in sus)
-                if s0 >= 4.15 and s1 <= 5.80 and u0 >= -3.05 and u1 <= -2.24 and z1 <= 38.92:
-                    gate_amb_del.append(f)
-            if gate_amb_del:
-                bmesh.ops.delete(bm5, geom=gate_amb_del, context="FACES")
-
-            # H3b: Continue clean brown curb West to dark-green pillar (s=-1.397..3.102, u=-3.508..-3.258, z=38.600..39.200)
-            cb_bot = [
-                _h_pt(-1.397, -3.508, 38.600),
-                _h_pt(3.102, -3.508, 38.600),
-                _h_pt(3.102, -3.258, 38.600),
-                _h_pt(-1.397, -3.258, 38.600),
-            ]
-            cb_top = [p + Vector((0.0, 0.0, 39.200 - 38.600)) for p in cb_bot]
-            cb_faces = _add_box(bm5, [mw5_inv @ p for p in (cb_bot + cb_top)], s_amber_mi)
-            _box_uv(bm5, cb_faces, mw5, 2.0, world_axis=False)
-            stats["harrison_brown_curb_added"] = len(cb_faces)
-
-            # Flush ceramic filler quad between f=5668 (u=-3.760) and continued brown curb (u=-3.508) at Z=39.200
-            cf_pts = [
-                _h_pt(-1.397, -3.760, 39.200),
-                _h_pt(3.102, -3.760, 39.200),
-                _h_pt(3.102, -3.508, 39.200),
-                _h_pt(-1.397, -3.508, 39.200),
-            ]
+                    nf.material_index = s_gran_mi
+                    nf.smooth = False
+                    rw_faces.append(nf)
             try:
-                f_cf = bm5.faces.new([bm5.verts.new(mw5_inv @ p) for p in cf_pts])
-                f_cf.material_index = s_cer_5
-                f_cf.smooth = False
-                if (rot5 @ f_cf.normal).z < 0.0:
-                    f_cf.normal_flip()
-                if uv_basis_392 is not None:
-                    p0_b, u0_b, a11, a12, a21, a22 = uv_basis_392
-                    for lp in f_cf.loops:
-                        pw_c = mw5 @ lp.vert.co
-                        dx_c = pw_c.x - p0_b.x
-                        dy_c = pw_c.y - p0_b.y
-                        lp[uv5].uv = (u0_b.x + a11 * dx_c + a12 * dy_c, u0_b.y + a21 * dx_c + a22 * dy_c)
-                else:
-                    _box_uv(bm5, [f_cf], mw5, 0.80, world_axis=False)
-                stats["harrison_ceramic_filler_added"] = 1
+                cap_w = bm5.faces.new((rw_in[0], rw_out[0], rw_out_t[0], rw_in_t[0]))
+                cap_w.material_index = s_gran_mi
+                cap_w.smooth = False
+                rw_faces.append(cap_w)
             except ValueError:
                 pass
+            for nf in rw_faces:
+                c_w = mw5 @ nf.calc_center_median()
+                n_w = (rot5 @ nf.normal).normalized()
+                _, u_c, _ = _to_su(c_w)
+                d_out = Vector((n_w.x, n_w.y, 0.0)).dot(n_dir_h)
+                if (abs(u_c + 2.008) < 0.02 and d_out < 0.0) or (abs(u_c + 2.258) < 0.02 and d_out > 0.0) or (n_w.z > 0.5):
+                    nf.normal_flip()
+            # Wall-plane UVs (s along the wall, z up) at the 2 m granite tile so the lower band has no stretched streaks
+            for nf in rw_faces:
+                n_w = (rot5 @ nf.normal).normalized()
+                for lp in nf.loops:
+                    s_l, u_l, z_l = _to_su(mw5 @ lp.vert.co)
+                    if abs(n_w.z) > 0.5:
+                        lp[uv5].uv = (s_l * 0.5, u_l * 0.5)
+                    elif abs(Vector((n_w.x, n_w.y, 0.0)).dot(t_dir_h)) > 0.7:
+                        lp[uv5].uv = (u_l * 0.5, z_l * 0.5)
+                    else:
+                        lp[uv5].uv = (s_l * 0.5, z_l * 0.5)
+            stats["harrison_wall_ext_faces"] = len(rw_faces)
 
+            # v2.0.18b: Harrison brown curb / white gate / granite wedge area left at ORIGINAL design (owner request).
             _prune_loose_verts(bm5)
             bm5.to_mesh(mi_5f.data)
             mi_5f.data.update()
@@ -5965,6 +5927,7 @@ def combine_into_all8_campus() -> dict[str, object]:
     m8_coplanar_white_rem = 0
     m8_soffit_protrude = 0
     m8_double_roof_shells = 0
+    m8_attic_ribs_rem = 0
     m8_slanted_ceilings = 0
     m8_white_protrude = 0
     m8_east_box_verts = 0
@@ -6000,6 +5963,10 @@ def combine_into_all8_campus() -> dict[str, object]:
                         m8_coplanar_white_rem += 1
             if 0.12 < abs(_nf.z) < 0.96 and 77.00 <= _maxz <= 78.00:
                 m8_double_roof_shells += 1
+            _in_fp = 16.15 <= sum(_xs) / len(_vs) <= 46.05 and -601.70 <= sum(_ys) / len(_vs) <= -538.20
+            _box_f = min(_xs) >= 34.50 and max(_xs) <= 44.12 and max(_ys) <= -595.75 and _maxz <= 73.25
+            if _in_fp and not _box_f and abs(_nf.z) > 0.9 and _minz >= 73.40 and _maxz <= 78.00:
+                m8_attic_ribs_rem += 1
             # Interior flat ceilings (horizontally oriented slabs above 70.72, not East parapet box) must stay flat
             _is_box = min(_xs) >= 34.50 and max(_xs) <= 44.12 and max(_ys) <= -595.75 and _maxz <= 73.25
             if not _is_box and _minz >= 70.72 and _maxz <= 78.10 and _mn != "PBR_GYM_uc_accent_uc_sagegreen":
@@ -6042,6 +6009,7 @@ def combine_into_all8_campus() -> dict[str, object]:
     )
     assert m8_coplanar_white_rem == 0, f"Fix 1 failed: {m8_coplanar_white_rem} coplanar duplicate white faces remain on M8 cornice"
     assert m8_double_roof_shells == 0, f"Fix 1 double roof check failed: {m8_double_roof_shells} inner roof shell faces remain"
+    assert m8_attic_ribs_rem == 0, f"Fix 1 attic ribs check failed: {m8_attic_ribs_rem} stepped-tier ledges remain under the roof"
     assert m8_slanted_ceilings == 0 and m8_white_protrude == 0 and m8_soffit_protrude == 0, (
         f"Fix 1 ceiling/protrusion failed: slanted={m8_slanted_ceilings}, white_protrude={m8_white_protrude}, soffit={m8_soffit_protrude}"
     )
@@ -6123,30 +6091,6 @@ def combine_into_all8_campus() -> dict[str, object]:
     assert ok_rw and mn_rw == "PBR_ARCH_uc_stone_granite_grey" and -2.05 <= u_rw <= -1.98, (
         f"Fix H1 retaining wall extension failed: ok={ok_rw}, u={u_rw:.3f}, mat={mn_rw}"
     )
-    _cb_orig = _p0_hg + _t_hg * 1.0 + _n_hg * (-3.38) + Vector((0.0, 0.0, 39.50))
-    ok_cb, loc_cb, _, idx_cb, ob_cb, _ = scene.ray_cast(dg_chk, _cb_orig, (0.0, 0.0, -1.0), distance=1.0)
-    mn_cb = (
-        ob_cb.data.materials[ob_cb.data.polygons[idx_cb].material_index].name
-        if (ok_cb and ob_cb is not None and 0 <= idx_cb < len(ob_cb.data.polygons) and ob_cb.data.polygons[idx_cb].material_index < len(ob_cb.data.materials) and ob_cb.data.materials[ob_cb.data.polygons[idx_cb].material_index])
-        else ""
-    )
-    assert ok_cb and mn_cb == "PBR_GYM_railing_safety_amber" and abs(loc_cb.z - 39.200) <= 0.02, (
-        f"Fix H3b continued brown curb failed: ok={ok_cb}, z={loc_cb.z if ok_cb else None}, mat={mn_cb}"
-    )
-    amb_protrude = 0
-    for _pc_a in new_obj.data.polygons:
-        _mn_a = mats_mi_chk[_pc_a.material_index] if 0 <= _pc_a.material_index < len(mats_mi_chk) else ""
-        if _mn_a != "PBR_GYM_railing_safety_amber":
-            continue
-        for _vi_a in _pc_a.vertices:
-            _pw_a = mw_mi_chk @ new_obj.data.vertices[_vi_a].co
-            _sa = (Vector((_pw_a.x, _pw_a.y, 0.0)) - _p0_hg).dot(_t_hg)
-            _ua = (Vector((_pw_a.x, _pw_a.y, 0.0)) - _p0_hg).dot(_n_hg)
-            if 37.95 <= _pw_a.z <= 39.15:
-                if (5.90 <= _sa <= 12.10 and _ua > -3.20) or (4.15 <= _sa <= 5.80 and _ua > -2.23):
-                    amb_protrude += 1
-                    break
-    assert amb_protrude == 0, f"Fix H3a failed: {amb_protrude} protruding outer brown curb faces remain"
 
     cer_ang_bad = 0
     for _on_c, _z_rs, _y_min_c in (
