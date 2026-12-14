@@ -36,6 +36,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--target-y", type=float, default=None)
     p.add_argument("--target-z", type=float, default=None)
     p.add_argument("--radius", type=float, default=5.0)
+    p.add_argument("--annotation-json", default="")
+    p.add_argument("--camera-json", default="")
     return p.parse_args(argv)
 
 
@@ -137,13 +139,26 @@ def main() -> None:
 
     # Convert Unity (left-handed Y-up) to Blender (right-handed Z-up) target telemetry
     blender_target = None
+    annotation_roi = None
+    if args.annotation_json:
+        try:
+            annotation_roi = json.loads(args.annotation_json)
+        except Exception:
+            annotation_roi = None
+
     if args.target_x is not None and args.target_y is not None and args.target_z is not None:
         blender_target = {
             "x": round(-args.target_x, 3),
             "y": round(args.target_z, 3),
             "z": round(args.target_y, 3),
             "radius_m": args.radius,
+            "source": "annotation_2d_to_3d_roi" if (annotation_roi and annotation_roi.get("hasAnnotations")) else "unity_crosshair_xyz",
         }
+        if annotation_roi and annotation_roi.get("hasAnnotations"):
+            blender_target["annotation_center_uv"] = [
+                round(float(annotation_roi.get("centerU", 0.5)), 4),
+                round(float(annotation_roi.get("centerV", 0.5)), 4),
+            ]
 
     total_welded = 0
     total_dups = 0

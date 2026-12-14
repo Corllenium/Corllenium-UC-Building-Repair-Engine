@@ -138,6 +138,10 @@ def _run_pipeline_sync(job: dict[str, Any]) -> None:
                 "--target-z",
                 str(wp["z"]),
             ]
+        if isinstance(job.get("annotation_bounds"), dict):
+            cmd += ["--annotation-json", json.dumps(job["annotation_bounds"])]
+        if isinstance(job.get("camera_pose"), dict):
+            cmd += ["--camera-json", json.dumps(job["camera_pose"])]
 
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
         repair_result: dict[str, Any] | None = None
