@@ -1,0 +1,141 @@
+{
+  "id": "ucV3BldgBRS00002",
+  "name": "UC Engine V3 \u2014 02 BRS Building (12 Floors)",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "engine-v3-brs",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "brs-wh",
+      "name": "BRS Intake Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        160,
+        300
+      ],
+      "webhookId": "engine-v3-brs"
+    },
+    {
+      "parameters": {
+        "jsCode": "const FLOOR_MAP = {\"BRS_1F\": \"BRS_1st_floor_obj\", \"BRS_2F\": \"BRS_2nd_floor_obj\", \"BRS_3F\": \"BRS_3rd_floor_obj\", \"BRS_4F\": \"BRS_4th_floor_obj\", \"BRS_5F\": \"BRS_5th_floor_obj\", \"BRS_6F\": \"BRS_6th_floor_obj\", \"BRS_7F\": \"BRS_7th_floor_obj\", \"BRS_8F\": \"BRS_8th_floor_obj\", \"BRS_9F\": \"BRS_9th_floor_obj\", \"BRS_10F\": \"BRS_10th_floor_obj\", \"BRS_11F\": \"BRS_11th_floor_obj\", \"BRS_12F\": \"BRS_12th_floor_obj\"};\nconst body = $input.first().json.body || $input.first().json;\nconst floorCode = String(body.floorCode || body.floorId || 'BRS_1F').toUpperCase();\nconst blenderObject = FLOOR_MAP[floorCode] || body.blenderObject || 'BRS_1st_floor_obj';\nreturn [{ json: {\n  buildingCode: 'BRS',\n  wholeModel: false,\n  axisAngleDeg: 0,\n  floorCode,\n  blenderObject,\n  comment: body.comment || '',\n  targetArea: body.targetArea || '',\n  worldPosition: body.worldPosition || null,\n  screenshotFilename: body.screenshotFilename || body.screenshotName || 'capture.png',\n  defectClass: body.defectClass || 'V3-02',\n  icmWorkspace: '/data/workspace/icm'\n} }];"
+      },
+      "id": "brs-resolve",
+      "name": "Resolve BRS Floor & Target XYZ",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://corllenium-engine-v3-pc:8055/api/v3/intake/classify",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ comment: $json.comment, floor_name: $json.blenderObject, source: 'unity' }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "brs-triage",
+      "name": "ICM 01 \u00b7 Second Brain Triage",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        680,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://corllenium-engine-v3-pc:8055/api/v3/pilot/run",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ object_name: $('Resolve BRS Floor & Target XYZ').first().json.blenderObject, floor_code: $('Resolve BRS Floor & Target XYZ').first().json.floorCode, axis_angle: 0, world_position: $('Resolve BRS Floor & Target XYZ').first().json.worldPosition, defect_class: $json.defect_class || 'V3-02' }) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "brs-icm-run",
+      "name": "ICM 02-05 \u00b7 Isolated Floor Repair & Visual QA",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "webhook",
+        "options": {}
+      },
+      "id": "brs-approve",
+      "name": "Stage 6 \u00b7 Owner Visual Approval Gate",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1240,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "BRS Intake Webhook": {
+      "main": [
+        [
+          {
+            "node": "Resolve BRS Floor & Target XYZ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve BRS Floor & Target XYZ": {
+      "main": [
+        [
+          {
+            "node": "ICM 01 \u00b7 Second Brain Triage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ICM 01 \u00b7 Second Brain Triage": {
+      "main": [
+        [
+          {
+            "node": "ICM 02-05 \u00b7 Isolated Floor Repair & Visual QA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ICM 02-05 \u00b7 Isolated Floor Repair & Visual QA": {
+      "main": [
+        [
+          {
+            "node": "Stage 6 \u00b7 Owner Visual Approval Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "v3-brs-1"
+}

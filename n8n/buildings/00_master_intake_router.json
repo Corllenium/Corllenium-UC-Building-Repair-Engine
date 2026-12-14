@@ -1,0 +1,85 @@
+{
+  "id": "ucV3MasterRouter01",
+  "name": "UC Engine V3 \u2014 00 Master Intake Router (All 8 Buildings)",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "engine-v3-intake",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "router-wh",
+      "name": "Unity F9 & Dashboard Intake Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        180,
+        300
+      ],
+      "webhookId": "engine-v3-intake"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\nconst raw = String(body.buildingCode || body.floorCode || body.floorId || body.hitObjectName || 'CHTM_F01').toUpperCase();\nlet targetWebhook = 'engine-v3-chtm';\nlet buildingCode = 'CHTM';\nif (raw.includes('MAIN_INFRA') || raw.includes('INFRA')) { buildingCode = 'MAIN_INFRA'; targetWebhook = 'engine-v3-main-infra'; }\nelse if (raw.startsWith('BRS')) { buildingCode = 'BRS'; targetWebhook = 'engine-v3-brs'; }\nelse if (raw.startsWith('EDS')) { buildingCode = 'EDS'; targetWebhook = 'engine-v3-eds'; }\nelse if (raw.startsWith('ARCH')) { buildingCode = 'ARCH'; targetWebhook = 'engine-v3-arch'; }\nelse if (raw.startsWith('GYM')) { buildingCode = 'GYM'; targetWebhook = 'engine-v3-gym'; }\nelse if (raw.startsWith('PE_') || raw.startsWith('PE ')) { buildingCode = 'PE'; targetWebhook = 'engine-v3-pe'; }\nelse if (raw.startsWith('MAIN')) { buildingCode = 'MAIN'; targetWebhook = 'engine-v3-main'; }\nreturn [{ json: { ...body, buildingCode, targetWebhookUrl: `http://127.0.0.1:5678/webhook/${targetWebhook}` } }];"
+      },
+      "id": "router-detect",
+      "name": "Detect Building & Floor Target",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.targetWebhookUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "router-dispatch",
+      "name": "Dispatch to Building Workflow",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Unity F9 & Dashboard Intake Webhook": {
+      "main": [
+        [
+          {
+            "node": "Detect Building & Floor Target",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Detect Building & Floor Target": {
+      "main": [
+        [
+          {
+            "node": "Dispatch to Building Workflow",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "v3-master-router-1"
+}

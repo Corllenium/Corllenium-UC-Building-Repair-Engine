@@ -1,0 +1,141 @@
+{
+  "id": "ucV3BldgGYM00005",
+  "name": "UC Engine V3 \u2014 05 GYM Building (5 Floors \u00b7 18deg Axis)",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "engine-v3-gym",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "gym-wh",
+      "name": "GYM Intake Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        160,
+        300
+      ],
+      "webhookId": "engine-v3-gym"
+    },
+    {
+      "parameters": {
+        "jsCode": "const FLOOR_MAP = {\"GYM_1F\": \"Gymnasium_1st_Floor\", \"GYM_2F\": \"Gymnasium_2nd_floor_obj\", \"GYM_3F\": \"Gymnasium_3rd_floor_obj\", \"GYM_4F\": \"Gymnasium_4th_floor_obj\", \"GYM_5F\": \"Gymnasium_5th_floor_and_roof\"};\nconst body = $input.first().json.body || $input.first().json;\nconst floorCode = String(body.floorCode || body.floorId || 'GYM_1F').toUpperCase();\nconst blenderObject = FLOOR_MAP[floorCode] || body.blenderObject || 'Gymnasium_1st_Floor';\nreturn [{ json: {\n  buildingCode: 'GYM',\n  wholeModel: false,\n  axisAngleDeg: 18,\n  floorCode,\n  blenderObject,\n  comment: body.comment || '',\n  targetArea: body.targetArea || '',\n  worldPosition: body.worldPosition || null,\n  screenshotFilename: body.screenshotFilename || body.screenshotName || 'capture.png',\n  defectClass: body.defectClass || 'V3-02',\n  icmWorkspace: '/data/workspace/icm'\n} }];"
+      },
+      "id": "gym-resolve",
+      "name": "Resolve GYM Floor & Target XYZ",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://corllenium-engine-v3-pc:8055/api/v3/intake/classify",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ comment: $json.comment, floor_name: $json.blenderObject, source: 'unity' }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "gym-triage",
+      "name": "ICM 01 \u00b7 Second Brain Triage",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        680,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://corllenium-engine-v3-pc:8055/api/v3/pilot/run",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ object_name: $('Resolve GYM Floor & Target XYZ').first().json.blenderObject, floor_code: $('Resolve GYM Floor & Target XYZ').first().json.floorCode, axis_angle: 18, world_position: $('Resolve GYM Floor & Target XYZ').first().json.worldPosition, defect_class: $json.defect_class || 'V3-02' }) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "gym-icm-run",
+      "name": "ICM 02-05 \u00b7 Isolated Floor Repair & Visual QA",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "webhook",
+        "options": {}
+      },
+      "id": "gym-approve",
+      "name": "Stage 6 \u00b7 Owner Visual Approval Gate",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1240,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "GYM Intake Webhook": {
+      "main": [
+        [
+          {
+            "node": "Resolve GYM Floor & Target XYZ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve GYM Floor & Target XYZ": {
+      "main": [
+        [
+          {
+            "node": "ICM 01 \u00b7 Second Brain Triage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ICM 01 \u00b7 Second Brain Triage": {
+      "main": [
+        [
+          {
+            "node": "ICM 02-05 \u00b7 Isolated Floor Repair & Visual QA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ICM 02-05 \u00b7 Isolated Floor Repair & Visual QA": {
+      "main": [
+        [
+          {
+            "node": "Stage 6 \u00b7 Owner Visual Approval Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "v3-gym-1"
+}

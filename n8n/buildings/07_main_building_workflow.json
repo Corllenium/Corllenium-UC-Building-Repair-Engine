@@ -1,0 +1,141 @@
+{
+  "id": "ucV3BldgMAIN0007",
+  "name": "UC Engine V3 \u2014 07 MAIN Building (6 Floors + Shell)",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "engine-v3-main",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "main-wh",
+      "name": "MAIN Intake Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        160,
+        300
+      ],
+      "webhookId": "engine-v3-main"
+    },
+    {
+      "parameters": {
+        "jsCode": "const FLOOR_MAP = {\"MAIN_1F\": \"Main_1st_Floor_obj\", \"MAIN_2F\": \"Main_2nd_Floor_obj\", \"MAIN_3F\": \"Main_3RD_Floor_obj1\", \"MAIN_6F\": \"Main_6ft_Floor_obj\", \"MAIN_7F\": \"Main_7th_Floor_obj\", \"MAIN_8F\": \"Main_8th_Floor_obj\", \"MAIN_SHELL\": \"MAIN_BUILDING\"};\nconst body = $input.first().json.body || $input.first().json;\nconst floorCode = String(body.floorCode || body.floorId || 'MAIN_1F').toUpperCase();\nconst blenderObject = FLOOR_MAP[floorCode] || body.blenderObject || 'Main_1st_Floor_obj';\nreturn [{ json: {\n  buildingCode: 'MAIN',\n  wholeModel: false,\n  axisAngleDeg: 0,\n  floorCode,\n  blenderObject,\n  comment: body.comment || '',\n  targetArea: body.targetArea || '',\n  worldPosition: body.worldPosition || null,\n  screenshotFilename: body.screenshotFilename || body.screenshotName || 'capture.png',\n  defectClass: body.defectClass || 'V3-02',\n  icmWorkspace: '/data/workspace/icm'\n} }];"
+      },
+      "id": "main-resolve",
+      "name": "Resolve MAIN Floor & Target XYZ",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://corllenium-engine-v3-pc:8055/api/v3/intake/classify",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ comment: $json.comment, floor_name: $json.blenderObject, source: 'unity' }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "main-triage",
+      "name": "ICM 01 \u00b7 Second Brain Triage",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        680,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://corllenium-engine-v3-pc:8055/api/v3/pilot/run",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ object_name: $('Resolve MAIN Floor & Target XYZ').first().json.blenderObject, floor_code: $('Resolve MAIN Floor & Target XYZ').first().json.floorCode, axis_angle: 0, world_position: $('Resolve MAIN Floor & Target XYZ').first().json.worldPosition, defect_class: $json.defect_class || 'V3-02' }) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "main-icm-run",
+      "name": "ICM 02-05 \u00b7 Isolated Floor Repair & Visual QA",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "webhook",
+        "options": {}
+      },
+      "id": "main-approve",
+      "name": "Stage 6 \u00b7 Owner Visual Approval Gate",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1240,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "MAIN Intake Webhook": {
+      "main": [
+        [
+          {
+            "node": "Resolve MAIN Floor & Target XYZ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve MAIN Floor & Target XYZ": {
+      "main": [
+        [
+          {
+            "node": "ICM 01 \u00b7 Second Brain Triage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ICM 01 \u00b7 Second Brain Triage": {
+      "main": [
+        [
+          {
+            "node": "ICM 02-05 \u00b7 Isolated Floor Repair & Visual QA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ICM 02-05 \u00b7 Isolated Floor Repair & Visual QA": {
+      "main": [
+        [
+          {
+            "node": "Stage 6 \u00b7 Owner Visual Approval Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "v3-main-1"
+}
