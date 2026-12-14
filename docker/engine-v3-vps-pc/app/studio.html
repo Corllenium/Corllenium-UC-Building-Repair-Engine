@@ -1,0 +1,277 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>UC Engine V3 Studio â€” 67-Floor Repair, Second Brain &amp; QA</title>
+  <style>
+    :root { color-scheme: dark; --bg: #020617; --panel: #0f172a; --border: #1e293b; --accent: #38bdf8; --ok: #22c55e; --warn: #f59e0b; --err: #ef4444; --violet: #a78bfa; --text: #e2e8f0; --muted: #94a3b8; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); display: flex; flex-direction: column; height: 100vh; }
+    header { display: flex; align-items: center; justify-content: space-between; padding: 10px 18px; background: var(--panel); border-bottom: 1px solid var(--border); gap: 10px; flex-wrap: wrap; }
+    .title { font-weight: 700; font-size: 15px; letter-spacing: 0.2px; }
+    .badges { display: flex; gap: 8px; align-items: center; font-size: 11px; flex-wrap: wrap; }
+    .badge { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: #020617; }
+    .badge.ok { border-color: var(--ok); color: var(--ok); }
+    .badge.warn { border-color: var(--warn); color: var(--warn); }
+    .badge.violet { border-color: var(--violet); color: var(--violet); }
+    main { display: grid; grid-template-columns: 400px 1fr; flex: 1; overflow: hidden; }
+    .sidebar { border-right: 1px solid var(--border); overflow-y: auto; padding: 12px; }
+    .content { overflow-y: auto; padding: 16px 20px; }
+    .search { width: 100%; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border); background: #020617; color: var(--text); margin-bottom: 10px; font-size: 12px; }
+    .floor-card { padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 7px; background: var(--panel); cursor: pointer; }
+    .floor-card:hover, .floor-card.active { border-color: var(--accent); }
+    .floor-name { font-weight: 600; font-size: 12.5px; margin-bottom: 4px; display: flex; justify-content: space-between; }
+    .metrics { font-size: 11px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 7px; }
+    .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    button { background: var(--accent); color: #082f49; border: 0; border-radius: 6px; padding: 7px 12px; font-weight: 600; cursor: pointer; font-size: 12px; }
+    button.ok { background: var(--ok); color: #052e16; }
+    button.err { background: var(--err); color: #fff; }
+    button.ghost { background: transparent; color: var(--text); border: 1px solid var(--border); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .split-grid { display: grid; grid-template-columns: 1fr 300px; gap: 14px; margin-top: 14px; }
+    .panel-box { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+    .compare-wrap { position: relative; width: 100%; aspect-ratio: 16/9; overflow: hidden; border-radius: 6px; background: #020617; border: 1px solid var(--border); }
+    .compare-wrap img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+    #afterImgWrap { position: absolute; inset: 0; overflow: hidden; width: 50%; border-right: 2px solid var(--accent); }
+    .slider-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 11px; color: var(--muted); }
+    .slider-row input[type=range] { flex: 1; }
+    canvas#pinCanvas { width: 100%; height: 220px; background: #020617; border: 1px solid var(--border); border-radius: 6px; display: block; margin-top: 6px; }
+    pre { background: #020617; border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-size: 11px; overflow-x: auto; max-height: 260px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="title">UC Engine V3 Studio Â· 67-Floor Automated Repair &amp; Second Brain</div>
+    <div class="badges">
+      <span id="brainBadge" class="badge violet">Brain: loadingâ€¦</span>
+      <span id="lockBadge" class="badge">Lock: checkingâ€¦</span>
+      <span id="loopBadge" class="badge">Loop: checkingâ€¦</span>
+      <button id="togglePauseBtn" class="ghost">Toggle Pause</button>
+      <button id="refreshBtn" class="ghost">Refresh</button>
+    </div>
+  </header>
+  <main>
+    <aside class="sidebar">
+      <input id="searchBox" class="search" placeholder="Filter 67 floor objects (e.g. Gymnasium, BRS, Main)â€¦" />
+      <div id="floorList">Loading 67-floor auditâ€¦</div>
+    </aside>
+    <section class="content">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <h2 id="selectedTitle" style="margin:0;font-size:17px;">Select a floor object</h2>
+        <div class="toolbar">
+          <button id="runPilotBtn" disabled>Run Isolated V3 Pilot</button>
+          <button id="approveBtn" class="ok" disabled>Approve Floor</button>
+          <button id="rejectBtn" class="err" disabled>Reject &amp; Log Lesson</button>
+        </div>
+      </div>
+      <div id="detailMeta" style="margin-top:8px;font-size:12px;color:var(--muted);"></div>
+
+      <div class="split-grid">
+        <div class="panel-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <strong style="font-size:12px;">Before / After Visual QA Slider</strong>
+            <div class="toolbar">
+              <button id="modeShaded" class="ghost" style="padding:4px 8px;font-size:11px;">Shaded ISO</button>
+              <button id="modeWire" class="ghost" style="padding:4px 8px;font-size:11px;">Wireframe Top</button>
+            </div>
+          </div>
+          <div class="compare-wrap">
+            <img id="beforeImg" alt="Before QA render" />
+            <div id="afterImgWrap"><img id="afterImg" alt="After QA render" /></div>
+          </div>
+          <div class="slider-row">
+            <span>BEFORE</span>
+            <input id="compareSlider" type="range" min="0" max="100" value="50" />
+            <span>AFTER</span>
+          </div>
+        </div>
+
+        <div class="panel-box">
+          <strong style="font-size:12px;">Defect Witness Pin Map (XY)</strong>
+          <div style="font-size:10px;color:var(--muted);margin-top:2px;">Red = V3-01 Plinth Slit Â· Cyan = V3-02 Dangling Line</div>
+          <canvas id="pinCanvas" width="276" height="220"></canvas>
+          <div id="pinCoords" style="font-size:10px;color:var(--muted);margin-top:6px;"></div>
+        </div>
+      </div>
+
+      <h3 style="margin-top:16px;font-size:13px;">HarnessÂ² Telemetry &amp; Second Brain Ledger</h3>
+      <pre id="ledgerPre">Select a floor to inspect its metrics and QA runs.</pre>
+    </section>
+  </main>
+
+  <script>
+    const API = "/api/v3";
+    let auditData = null, ledgerData = [], selectedFloor = null, loopPaused = true, qaMode = "shaded";
+
+    async function loadAll() {
+      try {
+        const [audit, ledger, lock, state, brain] = await Promise.all([
+          fetch(`${API}/audit`).then(r => r.json()),
+          fetch(`${API}/ledger`).then(r => r.json()),
+          fetch(`${API}/lock`).then(r => r.json()),
+          fetch(`${API}/state`).then(r => r.json()),
+          fetch(`${API}/brain/stats`).then(r => r.json()),
+        ]);
+        auditData = audit;
+        ledgerData = ledger;
+        loopPaused = !!state.paused;
+
+        const bb = document.getElementById("brainBadge");
+        bb.textContent = brain.exists ? `Brain: ${brain.owner_error_screenshots} imgs Â· ${brain.defect_classes} classes Â· ${brain.v3_lessons} lessons` : "Brain: not initialized";
+
+        const lb = document.getElementById("lockBadge");
+        lb.textContent = lock.safe_for_headless_write ? "Blender Lock: FREE" : `Blender GUI Open (${(lock.blender_gui_processes||[]).length})`;
+        lb.className = "badge " + (lock.safe_for_headless_write ? "ok" : "warn");
+
+        const loopB = document.getElementById("loopBadge");
+        loopB.textContent = loopPaused ? "Loop: PAUSED" : "Loop: ACTIVE";
+        loopB.className = "badge " + (loopPaused ? "warn" : "ok");
+        document.getElementById("togglePauseBtn").textContent = loopPaused ? "Resume Loop" : "Pause Loop";
+
+        renderList();
+        if (selectedFloor) {
+          const fresh = (auditData.floors || []).find(x => x.name === selectedFloor.name);
+          if (fresh) selectFloor(fresh);
+        }
+      } catch (err) {
+        document.getElementById("floorList").textContent = "API offline. Run 05/desktop/start-studio.ps1";
+      }
+    }
+
+    function renderList() {
+      const q = (document.getElementById("searchBox").value || "").toLowerCase();
+      const el = document.getElementById("floorList");
+      el.innerHTML = "";
+      (auditData?.floors || []).filter(f => f.name.toLowerCase().includes(q)).forEach(f => {
+        const latest = [...ledgerData].reverse().find(x => x.object === f.name);
+        const verdict = latest?.owner_verdict ? ` Â· ${latest.owner_verdict}` : "";
+        const card = document.createElement("div");
+        card.className = "floor-card" + (selectedFloor?.name === f.name ? " active" : "");
+        card.innerHTML = `
+          <div class="floor-name"><span>${f.name}</span><span style="color:var(--warn)">${f.severity_score}${verdict}</span></div>
+          <div class="metrics">
+            <span>polys:${f.polys}</span>
+            <span>plinthV:${f.plinth_v_open}</span>
+            <span>lines:${f.dangling_interior_edges}</span>
+            <span>ngons:${f.ngons}</span>
+            <span>uvOut:${f.uv_direction_outliers}</span>
+          </div>`;
+        card.onclick = () => selectFloor(f);
+        el.appendChild(card);
+      });
+    }
+
+    function drawWitnessPins(f) {
+      const c = document.getElementById("pinCanvas");
+      const ctx = c.getContext("2d");
+      ctx.clearRect(0, 0, c.width, c.height);
+      const pts = [
+        ...(f.plinth_witnesses_xyz || []).map(p => ({ p, color: "#ef4444" })),
+        ...(f.dangling_witnesses_xyz || []).map(p => ({ p, color: "#38bdf8" })),
+      ];
+      if (!pts.length) {
+        ctx.fillStyle = "#64748b";
+        ctx.fillText("No witness pins recorded", 70, 110);
+        document.getElementById("pinCoords").textContent = "";
+        return;
+      }
+      const xs = pts.map(o => o.p[0]), ys = pts.map(o => o.p[1]);
+      const minX = Math.min(...xs) - 1, maxX = Math.max(...xs) + 1;
+      const minY = Math.min(...ys) - 1, maxY = Math.max(...ys) + 1;
+      pts.forEach((o, i) => {
+        const nx = 20 + ((o.p[0] - minX) / Math.max(maxX - minX, 0.1)) * (c.width - 40);
+        const ny = c.height - (20 + ((o.p[1] - minY) / Math.max(maxY - minY, 0.1)) * (c.height - 40));
+        ctx.beginPath();
+        ctx.arc(nx, ny, 5, 0, Math.PI * 2);
+        ctx.fillStyle = o.color;
+        ctx.fill();
+        ctx.fillStyle = "#e2e8f0";
+        ctx.font = "9px monospace";
+        ctx.fillText(`#${i+1}`, nx + 7, ny + 3);
+      });
+      document.getElementById("pinCoords").textContent = pts.slice(0, 4).map((o, i) => `#${i+1}: (${o.p.join(", ")})`).join(" | ");
+    }
+
+    function updateQAImages() {
+      if (!selectedFloor) return;
+      const bFile = qaMode === "shaded" ? "before_01_shaded_iso.png" : "before_02_wireframe_top.png";
+      const aFile = qaMode === "shaded" ? "after_01_shaded_iso.png" : "after_02_wireframe_top.png";
+      const ts = Date.now();
+      document.getElementById("beforeImg").src = `${API}/qa-image/${encodeURIComponent(selectedFloor.name)}/${bFile}?t=${ts}`;
+      document.getElementById("afterImg").src = `${API}/qa-image/${encodeURIComponent(selectedFloor.name)}/${aFile}?t=${ts}`;
+    }
+
+    function selectFloor(f) {
+      selectedFloor = f;
+      renderList();
+      document.getElementById("selectedTitle").textContent = f.name;
+      document.getElementById("runPilotBtn").disabled = false;
+      document.getElementById("approveBtn").disabled = false;
+      document.getElementById("rejectBtn").disabled = false;
+      document.getElementById("detailMeta").textContent =
+        `Area: ${f.area_m2} mÂ² Â· Verts: ${f.verts} Â· Open Edges: ${f.open_edges} Â· Non-Manifold: ${f.non_manifold} Â· Unused Mats: ${f.unused_mats}`;
+      const match = [...ledgerData].reverse().find(x => x.object === f.name);
+      document.getElementById("ledgerPre").textContent = JSON.stringify(match || f, null, 2);
+      drawWitnessPins(f);
+      updateQAImages();
+    }
+
+    document.getElementById("compareSlider").oninput = (e) => {
+      document.getElementById("afterImgWrap").style.width = `${e.target.value}%`;
+    };
+    document.getElementById("modeShaded").onclick = () => { qaMode = "shaded"; updateQAImages(); };
+    document.getElementById("modeWire").onclick = () => { qaMode = "wire"; updateQAImages(); };
+    document.getElementById("searchBox").oninput = renderList;
+    document.getElementById("refreshBtn").onclick = loadAll;
+
+    document.getElementById("togglePauseBtn").onclick = async () => {
+      await fetch(`${API}/toggle-pause`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paused: !loopPaused }),
+      });
+      await loadAll();
+    };
+
+    document.getElementById("runPilotBtn").onclick = async () => {
+      if (!selectedFloor) return;
+      const btn = document.getElementById("runPilotBtn");
+      btn.disabled = true; btn.textContent = "Running Isolated V3 Pilotâ€¦";
+      try {
+        await fetch(`${API}/pilot/run`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ object_name: selectedFloor.name }),
+        });
+        await loadAll();
+      } finally {
+        btn.disabled = false; btn.textContent = "Run Isolated V3 Pilot";
+      }
+    };
+
+    document.getElementById("approveBtn").onclick = async () => {
+      if (!selectedFloor) return;
+      await fetch(`${API}/approve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ object_name: selectedFloor.name, note: "Approved via UC Engine V3 Studio" }),
+      });
+      await loadAll();
+    };
+
+    document.getElementById("rejectBtn").onclick = async () => {
+      if (!selectedFloor) return;
+      const note = prompt("Enter defect/rejection note (saved to Second Brain):", "Residual seam or plinth slit visible") || "Visual QA rejected";
+      await fetch(`${API}/reject`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ object_name: selectedFloor.name, note }),
+      });
+      await loadAll();
+    };
+
+    loadAll();
+  </script>
+</body>
+</html>
+

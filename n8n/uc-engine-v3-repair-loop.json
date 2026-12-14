@@ -1,6 +1,6 @@
-{
+﻿{
   "id": "ucEngineV3RepairLoop01",
-  "name": "UC Engine V3 — Automated Per-Floor Repair Loop (Schedule + Dashboard Intake Webhook)",
+  "name": "UC Engine V3 â€” Automated Per-Floor Repair Loop (Schedule + Dashboard Intake Webhook)",
   "active": false,
   "nodes": [
     {
@@ -35,7 +35,7 @@
     },
     {
       "parameters": {
-        "url": "http://127.0.0.1:8055/api/v3/state",
+        "url": "http://corllenium-engine-v3-pc:8055/api/v3/state",
         "options": {}
       },
       "id": "n2-check-state",
@@ -63,7 +63,7 @@
     },
     {
       "parameters": {
-        "url": "http://127.0.0.1:8055/api/v3/lock",
+        "url": "http://corllenium-engine-v3-pc:8055/api/v3/lock",
         "options": {}
       },
       "id": "n4-check-lock",
@@ -91,7 +91,7 @@
     },
     {
       "parameters": {
-        "url": "http://127.0.0.1:8055/api/v3/audit",
+        "url": "http://corllenium-engine-v3-pc:8055/api/v3/audit",
         "options": {}
       },
       "id": "n6-get-audit",
@@ -113,7 +113,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "http://127.0.0.1:8055/api/v3/pilot/run",
+        "url": "http://corllenium-engine-v3-pc:8055/api/v3/pilot/run",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ object_name: $json.object_name }) }}",
@@ -188,3 +188,4 @@
     "executionOrder": "v1"
   }
 }
+
