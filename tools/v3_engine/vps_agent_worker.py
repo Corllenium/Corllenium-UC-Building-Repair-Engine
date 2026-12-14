@@ -26,7 +26,9 @@ FLOORS_DIR = DATA_DIR / "floors"
 INTAKES_DIR = DATA_DIR / "intakes"
 JOBS_DIR = INTAKES_DIR / "jobs"
 OUTPUTS_DIR = DATA_DIR / "outputs"
+QA_DIR = DATA_DIR / "qa_renders"
 RUNNER_PY = pathlib.Path("/app/vps_floor_repair_runner.py")
+PUBLIC_BASE = os.environ.get("V3_PUBLIC_BASE_URL", "https://corllenium-v3.srv1866850.hstgr.cloud").rstrip("/")
 
 
 def _now_utc() -> str:
@@ -112,6 +114,7 @@ def _run_pipeline_sync(job: dict[str, Any]) -> None:
         _save_job(job)
 
         out_dir = OUTPUTS_DIR / job["job_id"]
+        qa_dir = QA_DIR / job["job_id"]
         cmd = [
             "/usr/bin/blender",
             "--background",
@@ -126,6 +129,8 @@ def _run_pipeline_sync(job: dict[str, Any]) -> None:
             job["job_id"],
             "--out-dir",
             str(out_dir),
+            "--qa-dir",
+            str(qa_dir),
             "--object-name",
             job["object_name"],
         ]
@@ -143,7 +148,9 @@ def _run_pipeline_sync(job: dict[str, Any]) -> None:
         if isinstance(job.get("camera_pose"), dict):
             cmd += ["--camera-json", json.dumps(job["camera_pose"])]
 
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        env = os.environ.copy()
+        env.setdefault("DISPLAY", ":99")
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, env=env)
         repair_result: dict[str, Any] | None = None
         for line in proc.stdout.splitlines():
             if line.startswith("V3_REPAIR_RESULT_JSON:"):
@@ -156,6 +163,13 @@ def _run_pipeline_sync(job: dict[str, Any]) -> None:
             return
 
         job["repair_metrics"] = repair_result
+        if repair_result.get("before_png"):
+            job["before_image_url"] = f"{PUBLIC_BASE}/api/v3/qa-image/{job['job_id']}/before.png"
+        if repair_result.get("after_png"):
+            job["after_image_url"] = f"{PUBLIC_BASE}/api/v3/qa-image/{job['job_id']}/after.png"
+        if job.get("saved_png"):
+            fname = pathlib.Path(job["saved_png"]).name
+            job["intake_image_url"] = f"{PUBLIC_BASE}/api/v3/intake-image/{fname}"
 
         # Stage 5: uc-visual-qa-verifier (Zero-Hole Safety Law Gate)
         job["stage"] = 5

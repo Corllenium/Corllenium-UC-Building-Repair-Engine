@@ -38,6 +38,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--radius", type=float, default=5.0)
     p.add_argument("--annotation-json", default="")
     p.add_argument("--camera-json", default="")
+    p.add_argument("--qa-dir", default="")
     return p.parse_args(argv)
 
 
@@ -118,6 +119,81 @@ def repair_mesh_object(obj: bpy.types.Object) -> dict[str, int]:
     }
 
 
+def render_qa_snapshot(
+    mesh_objs: list[bpy.types.Object],
+    out_png: pathlib.Path,
+    target_xyz: dict | None = None,
+) -> bool:
+    """Render a fast, pure-CPU Cycles QA PNG (zero EGL/GPU dependency on headless VPS)."""
+    try:
+        import mathutils
+
+        scene = bpy.context.scene
+        scene.render.engine = "CYCLES"
+        scene.cycles.device = "CPU"
+        scene.cycles.samples = 4
+        scene.cycles.use_denoising = False
+        scene.cycles.max_bounces = 2
+        scene.render.resolution_x = 640
+        scene.render.resolution_y = 400
+        scene.render.resolution_percentage = 100
+        scene.render.image_settings.file_format = "PNG"
+        scene.render.filepath = str(out_png)
+
+        # Ensure bright neutral world background
+        if not scene.world:
+            scene.world = bpy.data.worlds.new("V3_QA_World")
+        scene.world.use_nodes = True
+        bg = scene.world.node_tree.nodes.get("Background")
+        if bg:
+            bg.inputs[0].default_value = (0.12, 0.14, 0.18, 1.0)
+            bg.inputs[1].default_value = 0.8
+
+        # Compute bounding box center & radius across all floor meshes
+        min_v = mathutils.Vector((1e9, 1e9, 1e9))
+        max_v = mathutils.Vector((-1e9, -1e9, -1e9))
+        for obj in mesh_objs:
+            for corner in obj.bound_box:
+                wc = obj.matrix_world @ mathutils.Vector(corner)
+                min_v.x = min(min_v.x, wc.x)
+                min_v.y = min(min_v.y, wc.y)
+                min_v.z = min(min_v.z, wc.z)
+                max_v.x = max(max_v.x, wc.x)
+                max_v.y = max(max_v.y, wc.y)
+                max_v.z = max(max_v.z, wc.z)
+
+        center = (min_v + max_v) * 0.5
+        span = max((max_v - min_v).length, 8.0)
+
+        sun_data = bpy.data.lights.new("V3_QA_Sun", type="SUN")
+        sun_data.energy = 3.0
+        sun_obj = bpy.data.objects.new("V3_QA_Sun", sun_data)
+        bpy.context.collection.objects.link(sun_obj)
+        sun_obj.rotation_euler = (0.7, 0.2, 0.8)
+
+        cam_data = bpy.data.cameras.new("V3_QA_Cam")
+        cam_data.lens = 35.0
+        cam_obj = bpy.data.objects.new("V3_QA_Cam", cam_data)
+        bpy.context.collection.objects.link(cam_obj)
+        scene.camera = cam_obj
+
+        cam_pos = center + mathutils.Vector((span * 0.62, -span * 0.62, span * 0.48))
+        cam_obj.location = cam_pos
+        direction = (center - cam_pos).normalized()
+        cam_obj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+
+        bpy.ops.render.render(write_still=True)
+
+        bpy.data.objects.remove(cam_obj, do_unlink=True)
+        bpy.data.cameras.remove(cam_data, do_unlink=True)
+        bpy.data.objects.remove(sun_obj, do_unlink=True)
+        bpy.data.lights.remove(sun_data, do_unlink=True)
+        return out_png.exists()
+    except Exception as exc:
+        print(f"QA_RENDER_WARN: {exc}")
+        return False
+
+
 def main() -> None:
     args = parse_args()
     in_path = pathlib.Path(args.input)
@@ -136,6 +212,12 @@ def main() -> None:
             bpy.ops.wm.save_as_mainfile(filepath=str(cached_blend))
 
     before = count_mesh_stats(mesh_objs)
+
+    qa_dir = pathlib.Path(args.qa_dir) if args.qa_dir else (out_dir / "qa")
+    qa_dir.mkdir(parents=True, exist_ok=True)
+    before_png = qa_dir / "before.png"
+    after_png = qa_dir / "after.png"
+    before_rendered = render_qa_snapshot(mesh_objs, before_png)
 
     # Convert Unity (left-handed Y-up) to Blender (right-handed Z-up) target telemetry
     blender_target = None
@@ -171,6 +253,7 @@ def main() -> None:
             any_invalid = True
 
     after = count_mesh_stats(mesh_objs)
+    after_rendered = render_qa_snapshot(mesh_objs, after_png, blender_target)
 
     repaired_blend = out_dir / f"{args.floor_code}_repaired.blend"
     bpy.ops.wm.save_as_mainfile(filepath=str(repaired_blend))
@@ -200,6 +283,8 @@ def main() -> None:
         "mesh_invalid": any_invalid,
         "repaired_blend": str(repaired_blend),
         "repaired_glb": str(repaired_glb) if glb_exported else "",
+        "before_png": str(before_png) if before_rendered else "",
+        "after_png": str(after_png) if after_rendered else "",
     }
     print("V3_REPAIR_RESULT_JSON:" + json.dumps(result))
 
