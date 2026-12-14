@@ -1,0 +1,14 @@
+﻿{
+  "name": "uc-repair-loop",
+  "displayName": "UC Building Continuous Repair Loop",
+  "description": "Hourly context-clean scheduled cycle that checks loop-pause-all and the single-owner Blender lock, then runs at most 1 Maker/Checker-verified UC building repair defect from STATE.md.",
+  "builtin": "schedule",
+  "args": [
+    "CRON_TZ=Asia/Manila 0 * * * *",
+    "agentapi",
+    "new-conversation",
+    "--",
+    "Act as uc-repair-orchestrator following D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine/.agents/skills/uc-continuous-repair/SKILL.md. First read D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine/LOOP.md and STATE.md. If loop-pause-all is active or tools/v2_error_handlers/blender_lock.py --status reports a lock or active GUI Blender conflict, exit immediately and report why. Otherwise execute at most 1 bounded repair cycle on the top queued defect in STATE.md inside the active worktree (.worktrees/feat-solid-wall-groups-20261125), dispatch independent uc-visual-qa-verifier with before/after PNG inspection via read_file, run gate.yaml check, update STATE.md, and never merge to main or touch UC-ENVIRONMENT-MASTER.blend."
+  ]
+}
+

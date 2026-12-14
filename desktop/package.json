@@ -1,0 +1,12 @@
+{
+  "name": "uc-engine-v3-studio",
+  "version": "1.0.0",
+  "description": "UC Building Repair Engine V3 Studio — Local Desktop App for 67-Floor Automated Repair, Texture QA & Agent Control",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^35.0.0"
+  }
+}

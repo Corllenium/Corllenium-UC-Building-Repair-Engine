@@ -1,0 +1,37 @@
+{
+  "mcpServers": {
+    "rust-blender-mcp": {
+      "command": "D:\\SOFTWARE\\AI TOOLS SETUP\\runtimes\\rust-blender-mcp\\node_modules\\@el4cteo\\rust-blender-mcp-win32-x64\\bin\\rust-blender-mcp.exe",
+      "args": [],
+      "env": {
+        "TEMP": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\tmp",
+        "TMP": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\tmp",
+        "TMPDIR": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\tmp"
+      }
+    },
+    "loop-engineering": {
+      "command": "node",
+      "args": [
+        "D:\\SOFTWARE\\LOOP-ENGINEERING\\repo\\packages\\mcp\\dist\\index.js"
+      ],
+      "env": {
+        "LOOP_REPO_ROOT": "D:\\PROJECTS\\05-Corllenium-UC-Building-Repair-Engine",
+        "TEMP": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\tmp",
+        "TMP": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\tmp"
+      }
+    },
+    "headroom": {
+      "command": "D:\\PROJECTS\\05-Corllenium-UC-Building-Repair-Engine\\.venv\\Scripts\\python.exe",
+      "args": [
+        "-m",
+        "headroom.mcp"
+      ],
+      "disabled": true,
+      "comment": "Enable after installing `pip install headroom-ai` into 05/.venv for 60-95% JSON/log token compression.",
+      "env": {
+        "TEMP": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\tmp",
+        "TMP": "D:\\SOFTWARE\\AI TOOLS SETUP\\python-runtime\\tmp"
+      }
+    }
+  }
+}

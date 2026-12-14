@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UC Building Repair Engine V3 — Self-Contained Architecture (05)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet" />
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 28px 32px;
+      background: #020617;
+      color: #e2e8f0;
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 18px;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .title-wrap { display: flex; align-items: center; gap: 12px; }
+    .dot {
+      width: 11px; height: 11px; border-radius: 50%;
+      background: #34d399;
+      box-shadow: 0 0 12px #34d399;
+      animation: pulse 2s infinite;
+    }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+    h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: 0.3px; }
+    .subtitle { font-size: 11px; color: #94a3b8; margin-top: 4px; }
+    .pill {
+      font-size: 10px; padding: 5px 10px; border-radius: 999px;
+      border: 1px solid #1e293b; background: #0f172a; color: #38bdf8;
+    }
+    .diagram-card {
+      background: #020617;
+      border: 1px solid #1e293b;
+      border-radius: 12px;
+      padding: 12px;
+      overflow-x: auto;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+    }
+    svg { display: block; width: 100%; min-width: 1240px; height: auto; }
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+      margin-top: 20px;
+    }
+    .card {
+      background: #0f172a;
+      border: 1px solid #1e293b;
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .card h3 {
+      margin: 0 0 10px 0;
+      font-size: 12px;
+      color: #22d3ee;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+    }
+    .card ul { margin: 0; padding-left: 16px; font-size: 11px; line-height: 1.65; color: #cbd5e1; }
+    .footer {
+      margin-top: 18px;
+      font-size: 10px;
+      color: #64748b;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="title-wrap">
+      <span class="dot"></span>
+      <div>
+        <h1>UC Building Repair Engine V3 — System Architecture</h1>
+        <div class="subtitle">100% Self-Contained in D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine · 67-Floor Automated Repair, n8n Orchestration &amp; Visual Defect Memory</div>
+      </div>
+    </div>
+    <span class="pill">ALL8 v2.0.11 · Blender 5.1 · Unity Mesh Baker 3.40.2 Ready</span>
+  </div>
+
+  <div class="diagram-card">
+    <svg viewBox="0 0 1320 820" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+          <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.6" />
+        </pattern>
+        <marker id="arrow-cyan" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#22d3ee" />
+        </marker>
+        <marker id="arrow-emerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399" />
+        </marker>
+        <marker id="arrow-orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#fb923c" />
+        </marker>
+        <marker id="arrow-rose" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#fb7185" />
+        </marker>
+        <marker id="arrow-violet" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa" />
+        </marker>
+      </defs>
+
+      <!-- Background Grid -->
+      <rect width="1320" height="820" fill="#020617" />
+      <rect width="1320" height="820" fill="url(#grid)" />
+
+      <!-- BOUNDARY 1: 05 Self-Contained Repo Boundary (Amber Dashed) -->
+      <rect x="24" y="20" width="1272" height="720" rx="12" fill="none" stroke="#fbbf24" stroke-width="1.4" stroke-dasharray="8,4" />
+      <text x="42" y="42" fill="#fbbf24" font-size="10" font-weight="700">REPO BOUNDARY: D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine (SELF-CONTAINED)</text>
+
+      <!-- BOUNDARY 2: Single-Owner Blender & Gate Security Boundary (Rose Dashed) -->
+      <rect x="44" y="420" width="1232" height="145" rx="10" fill="none" stroke="#fb7185" stroke-width="1.2" stroke-dasharray="4,4" />
+      <text x="60" y="438" fill="#fb7185" font-size="9" font-weight="700">SAFETY &amp; LOCK ZONE: blender_lock.py (Single-Owner GUI vs Headless) · gate.yaml Denylist · loop-pause-all Kill Switch</text>
+
+      <!-- CONNECTIONS (Drawn BEFORE Boxes for clean Z-Order) -->
+      <!-- Desktop -> API -->
+      <line x1="250" y1="130" x2="250" y2="178" stroke="#22d3ee" stroke-width="1.6" marker-end="url(#arrow-cyan)" />
+      <!-- n8n -> API -->
+      <line x1="650" y1="130" x2="410" y2="195" stroke="#fb923c" stroke-width="1.6" marker-end="url(#arrow-orange)" />
+      <!-- n8n -> Agents -->
+      <line x1="780" y1="130" x2="990" y2="180" stroke="#fb923c" stroke-width="1.6" marker-end="url(#arrow-orange)" />
+      <!-- API -> ICM Pipeline -->
+      <line x1="250" y1="242" x2="250" y2="290" stroke="#34d399" stroke-width="1.6" marker-end="url(#arrow-emerald)" />
+      <!-- Agents -> ICM Pipeline -->
+      <line x1="940" y1="242" x2="720" y2="290" stroke="#34d399" stroke-width="1.6" marker-end="url(#arrow-emerald)" />
+      <!-- ICM Stages sequential arrows -->
+      <line x1="230" y1="335" x2="262" y2="335" stroke="#34d399" stroke-width="1.5" marker-end="url(#arrow-emerald)" />
+      <line x1="452" y1="335" x2="484" y2="335" stroke="#34d399" stroke-width="1.5" marker-end="url(#arrow-emerald)" />
+      <line x1="674" y1="335" x2="706" y2="335" stroke="#34d399" stroke-width="1.5" marker-end="url(#arrow-emerald)" />
+      <line x1="896" y1="335" x2="928" y2="335" stroke="#34d399" stroke-width="1.5" marker-end="url(#arrow-emerald)" />
+      <line x1="1118" y1="335" x2="1142" y2="335" stroke="#34d399" stroke-width="1.5" marker-end="url(#arrow-emerald)" />
+
+      <!-- ICM -> Safety/Blender Layer -->
+      <line x1="355" y1="382" x2="355" y2="458" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrow-rose)" />
+      <line x1="795" y1="382" x2="795" y2="458" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrow-rose)" />
+      <line x1="1195" y1="382" x2="1140" y2="458" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrow-rose)" />
+
+      <!-- Safety/Blender -> Storage & Unity -->
+      <line x1="250" y1="538" x2="250" y2="606" stroke="#a78bfa" stroke-width="1.6" marker-end="url(#arrow-violet)" />
+      <line x1="660" y1="538" x2="660" y2="606" stroke="#a78bfa" stroke-width="1.6" marker-end="url(#arrow-violet)" />
+      <line x1="1060" y1="538" x2="1060" y2="606" stroke="#22d3ee" stroke-width="1.6" marker-end="url(#arrow-cyan)" />
+
+      <!-- ROW 1: FRONTEND + n8n MESSAGE/ORCHESTRATION BUS + HUMAN APPROVAL -->
+      <!-- Desktop Studio (Frontend) -->
+      <rect x="60" y="62" width="380" height="68" rx="6" fill="#0f172a" />
+      <rect x="60" y="62" width="380" height="68" rx="6" fill="rgba(8, 51, 68, 0.45)" stroke="#22d3ee" stroke-width="1.5" />
+      <text x="76" y="86" fill="#e2e8f0" font-size="12" font-weight="700">UC Engine V3 Studio (05/desktop/)</text>
+      <text x="76" y="103" fill="#22d3ee" font-size="9">Electron + Three.js 3D Defect Pins · Before/After Slider</text>
+      <text x="76" y="118" fill="#94a3b8" font-size="8">67-Floor Severity Matrix · Live Lock &amp; Pause-All Control Bar</text>
+
+      <!-- n8n Orchestrator (Message Bus) -->
+      <rect x="480" y="62" width="400" height="68" rx="6" fill="#0f172a" />
+      <rect x="480" y="62" width="400" height="68" rx="6" fill="rgba(251, 146, 60, 0.22)" stroke="#fb923c" stroke-width="1.5" />
+      <text x="496" y="86" fill="#e2e8f0" font-size="12" font-weight="700">n8n Automation Bus (05/n8n/)</text>
+      <text x="496" y="103" fill="#fb923c" font-size="9">Schedule/Webhook · 0-Token Lock/Pause Poll · Retry Router</text>
+      <text x="496" y="118" fill="#94a3b8" font-size="8">Wait/Approve Gate (Sends QA PNGs -> Waits for Owner Click)</text>
+
+      <!-- LoopForge + Human Approval (External/Gate) -->
+      <rect x="920" y="62" width="340" height="68" rx="6" fill="#0f172a" />
+      <rect x="920" y="62" width="340" height="68" rx="6" fill="rgba(136, 19, 55, 0.4)" stroke="#fb7185" stroke-width="1.5" />
+      <text x="936" y="86" fill="#e2e8f0" font-size="12" font-weight="700">LoopForge (:8090) &amp; Owner Gate</text>
+      <text x="936" y="103" fill="#fb7185" font-size="9">Human-in-the-Loop Approve / Reject · Zero Auto-Merge</text>
+      <text x="936" y="118" fill="#94a3b8" font-size="8">Only feature worktree commits · main merge requires owner</text>
+
+      <!-- ROW 2: FASTAPI BACKEND + SPECIALIZED AI AGENT CREW -->
+      <!-- FastAPI Backend -->
+      <rect x="60" y="180" width="520" height="62" rx="6" fill="#0f172a" />
+      <rect x="60" y="180" width="520" height="62" rx="6" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.5" />
+      <text x="76" y="203" fill="#e2e8f0" font-size="12" font-weight="700">Engine V3 Local API (05/api/routers/v3_engine.py · :8055)</text>
+      <text x="76" y="220" fill="#34d399" font-size="9">GET /audit · /ledger · /lock · /state · /qa-image | POST /pilot/run · /approve · /reject</text>
+      <text x="76" y="233" fill="#94a3b8" font-size="8">05/.venv: FastAPI · SciPy · Shapely · Trimesh · Manifold3D · Earcut · PyMeshLab · OpenCV · skimage</text>
+
+      <!-- 5 Specialized AI Agents + Headroom MCP -->
+      <rect x="620" y="180" width="640" height="62" rx="6" fill="#0f172a" />
+      <rect x="620" y="180" width="640" height="62" rx="6" fill="rgba(120, 53, 15, 0.35)" stroke="#fbbf24" stroke-width="1.5" />
+      <text x="636" y="203" fill="#e2e8f0" font-size="12" font-weight="700">Specialized AI Crew (05/.agents/agents/ + 14 Skills + MCP)</text>
+      <text x="636" y="220" fill="#fbbf24" font-size="9">uc-repair-orchestrator · uc-defect-triager · uc-geometry-fixer · uc-pbr-uv-specialist · uc-visual-qa-verifier</text>
+      <text x="636" y="233" fill="#94a3b8" font-size="8">MCP: rust-blender-mcp (v0.5.5) · loop-engineering · headroom (60-95% JSON/log token compression)</text>
+
+      <!-- ROW 3: 6-STAGE ICM ENGINE V3 CORE (tools/v3_engine/) -->
+      <text x="60" y="280" fill="#34d399" font-size="10" font-weight="700">ICM ENGINE V3 CORE (05/tools/v3_engine/) — 1 FLOOR PER CYCLE ON ISOLATED COPY</text>
+
+      <!-- Stage 01 -->
+      <rect x="60" y="292" width="170" height="90" rx="6" fill="#0f172a" />
+      <rect x="60" y="292" width="170" height="90" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1.5" />
+      <text x="72" y="314" fill="#e2e8f0" font-size="11" font-weight="700">01_triage/</text>
+      <text x="72" y="330" fill="#34d399" font-size="9">67-Floor Scanner</text>
+      <text x="72" y="346" fill="#94a3b8" font-size="8">plinth_v_open, lines,</text>
+      <text x="72" y="358" fill="#94a3b8" font-size="8">ngons, UV outliers,</text>
+      <text x="72" y="370" fill="#94a3b8" font-size="8">(x,y,z) witness pins</text>
+
+      <!-- Stage 02 -->
+      <rect x="266" y="292" width="186" height="90" rx="6" fill="#0f172a" />
+      <rect x="266" y="292" width="186" height="90" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1.5" />
+      <text x="278" y="314" fill="#e2e8f0" font-size="11" font-weight="700">02_planar_cleaner/</text>
+      <text x="278" y="330" fill="#34d399" font-size="9">Shapely 2D Union</text>
+      <text x="278" y="346" fill="#94a3b8" font-size="8">Erases comb/dangling</text>
+      <text x="278" y="358" fill="#94a3b8" font-size="8">lines &amp; radial fans</text>
+      <text x="278" y="370" fill="#94a3b8" font-size="8">Local-centroid safe</text>
+
+      <!-- Stage 03 -->
+      <rect x="488" y="292" width="186" height="90" rx="6" fill="#0f172a" />
+      <rect x="488" y="292" width="186" height="90" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1.5" />
+      <text x="500" y="314" fill="#e2e8f0" font-size="11" font-weight="700">03_corner_welder/</text>
+      <text x="500" y="330" fill="#34d399" font-size="9">Plinth Corner Sealer</text>
+      <text x="500" y="346" fill="#94a3b8" font-size="8">Same-mat &lt;=0.5mm weld</text>
+      <text x="500" y="358" fill="#94a3b8" font-size="8">2mm white backing</text>
+      <text x="500" y="370" fill="#94a3b8" font-size="8">recess (V3-01/V3-02)</text>
+
+      <!-- Stage 04 -->
+      <rect x="710" y="292" width="186" height="90" rx="6" fill="#0f172a" />
+      <rect x="710" y="292" width="186" height="90" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1.5" />
+      <text x="722" y="314" fill="#e2e8f0" font-size="11" font-weight="700">04_texture_uv/</text>
+      <text x="722" y="330" fill="#34d399" font-size="9">UV &amp; Texture Audit</text>
+      <text x="722" y="346" fill="#94a3b8" font-size="8">1-dir metric floor UV</text>
+      <text x="722" y="358" fill="#94a3b8" font-size="8">Ground texture lock</text>
+      <text x="722" y="370" fill="#94a3b8" font-size="8">Prune unused slots</text>
+
+      <!-- Stage 05 -->
+      <rect x="932" y="292" width="186" height="90" rx="6" fill="#0f172a" />
+      <rect x="932" y="292" width="186" height="90" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1.5" />
+      <text x="944" y="314" fill="#e2e8f0" font-size="11" font-weight="700">05_visual_qa/</text>
+      <text x="944" y="330" fill="#34d399" font-size="9">OpenCV + SSIM QA</text>
+      <text x="944" y="346" fill="#94a3b8" font-size="8">Before/After shaded</text>
+      <text x="944" y="358" fill="#94a3b8" font-size="8">&amp; wireframe renders</text>
+      <text x="944" y="370" fill="#94a3b8" font-size="8">+ Agent read_file</text>
+
+      <!-- Stage 06 -->
+      <rect x="1146" y="292" width="114" height="90" rx="6" fill="#0f172a" />
+      <rect x="1146" y="292" width="114" height="90" rx="6" fill="rgba(76, 29, 149, 0.45)" stroke="#a78bfa" stroke-width="1.5" />
+      <text x="1156" y="314" fill="#e2e8f0" font-size="11" font-weight="700">06_ledger/</text>
+      <text x="1156" y="330" fill="#a78bfa" font-size="9">Harness²</text>
+      <text x="1156" y="346" fill="#94a3b8" font-size="8">PASS/FAIL</text>
+      <text x="1156" y="358" fill="#94a3b8" font-size="8">metrics &amp;</text>
+      <text x="1156" y="370" fill="#94a3b8" font-size="8">lessons</text>
+
+      <!-- ROW 4: BLENDER 5.1 RUNTIME + HARNESS2 HARD PROBES + SINGLE-OWNER LOCK -->
+      <rect x="64" y="462" width="380" height="76" rx="6" fill="#0f172a" />
+      <rect x="64" y="462" width="380" height="76" rx="6" fill="rgba(30, 41, 59, 0.55)" stroke="#94a3b8" stroke-width="1.5" />
+      <text x="80" y="486" fill="#e2e8f0" font-size="12" font-weight="700">Blender 5.1 Headless (-b) &amp; Live GUI</text>
+      <text x="80" y="503" fill="#fb7185" font-size="9">Guarded by tools/v2_error_handlers/blender_lock.py</text>
+      <text x="80" y="518" fill="#94a3b8" font-size="8">TEMP/TMP/PYCACHE pinned to D:/SOFTWARE/AI TOOLS SETUP/python-runtime</text>
+
+      <rect x="476" y="462" width="380" height="76" rx="6" fill="#0f172a" />
+      <rect x="476" y="462" width="380" height="76" rx="6" fill="rgba(136, 19, 55, 0.4)" stroke="#fb7185" stroke-width="1.5" />
+      <text x="492" y="486" fill="#e2e8f0" font-size="12" font-weight="700">Harness² &amp; 11-Gate Hard Probes</text>
+      <text x="492" y="503" fill="#fb7185" font-size="9">facade_integrity.py + Edit-Mode Probes + JevDecider</text>
+      <text x="492" y="518" fill="#94a3b8" font-size="8">Zero-Hole Safety · No truss/louver/ground deletion · Auto-Rollback</text>
+
+      <rect x="888" y="462" width="368" height="76" rx="6" fill="#0f172a" />
+      <rect x="888" y="462" width="368" height="76" rx="6" fill="rgba(136, 19, 55, 0.4)" stroke="#fb7185" stroke-width="1.5" />
+      <text x="904" y="486" fill="#e2e8f0" font-size="12" font-weight="700">Loop Engineering State &amp; Policy</text>
+      <text x="904" y="503" fill="#fb7185" font-size="9">LOOP.md · STATE.md · gate.yaml · loop-budget.md</text>
+      <text x="904" y="518" fill="#94a3b8" font-size="8">Blocks engine/guard/**, CHECKPOINT-17, UC-ENVIRONMENT-MASTER</text>
+
+      <!-- ROW 5: STORAGE / VISUAL DEFECT MEMORY + Z: PC-4 DATASET + UNITY EXPORT -->
+      <rect x="64" y="610" width="380" height="96" rx="6" fill="#0f172a" />
+      <rect x="64" y="610" width="380" height="96" rx="6" fill="rgba(76, 29, 149, 0.45)" stroke="#a78bfa" stroke-width="1.5" />
+      <text x="80" y="634" fill="#e2e8f0" font-size="12" font-weight="700">Visual Defect Memory (SQLite)</text>
+      <text x="80" y="651" fill="#a78bfa" font-size="9">05/tools/v3_engine/06_ledger/uc_v3_defect_memory.sqlite</text>
+      <text x="80" y="667" fill="#94a3b8" font-size="8">• 695 screenshots + 31 classes + 792 runs (studio-defect-kb)</text>
+      <text x="80" y="681" fill="#94a3b8" font-size="8">• 195 d9594320 screenshots + OpenCV perceptual hashes</text>
+      <text x="80" y="695" fill="#94a3b8" font-size="8">• Self-training: every PASS/FAIL appends lesson + PNG paths</text>
+
+      <rect x="476" y="610" width="380" height="96" rx="6" fill="#0f172a" />
+      <rect x="476" y="610" width="380" height="96" rx="6" fill="rgba(30, 41, 59, 0.55)" stroke="#94a3b8" stroke-width="1.5" />
+      <text x="492" y="634" fill="#e2e8f0" font-size="12" font-weight="700">Z: Drive (PC-4) &amp; Baseline Archives</text>
+      <text x="492" y="651" fill="#cbd5e1" font-size="9">Read-Only Path Pointers (Zero C: Drive Bloat)</text>
+      <text x="492" y="667" fill="#94a3b8" font-size="8">• Z:/PC-4-STORAGE/UC-REFERENCE-MEDIA &amp; UC MODELS</text>
+      <text x="492" y="681" fill="#94a3b8" font-size="8">• 06/BLENDER/UC-Campus-Repaired-Combined-ALL8-v2.0.11</text>
+      <text x="492" y="695" fill="#94a3b8" font-size="8">• Feature worktree: .worktrees/feat-solid-wall-groups-20261125</text>
+
+      <rect x="888" y="610" width="368" height="96" rx="6" fill="#0f172a" />
+      <rect x="888" y="610" width="368" height="96" rx="6" fill="rgba(8, 51, 68, 0.45)" stroke="#22d3ee" stroke-width="1.5" />
+      <text x="904" y="634" fill="#e2e8f0" font-size="12" font-weight="700">Unity 6 URP Delivery (03-UC-Game)</text>
+      <text x="904" y="651" fill="#22d3ee" font-size="9">Pre-Unity Atlas Optimization Gate</text>
+      <text x="904" y="667" fill="#94a3b8" font-size="8">• gltfpack v1.3 (meshoptimizer) + packed .blend</text>
+      <text x="904" y="681" fill="#94a3b8" font-size="8">• Mesh Baker 3.40.2 (Paid): 1 Opaque + 1 Glass</text>
+      <text x="904" y="695" fill="#94a3b8" font-size="8">• Target: &lt;= 2 draw calls/floor · 0 unused mat slots</text>
+
+      <!-- LEGEND (Placed cleanly outside all boundary boxes, >= 20px below y=740) -->
+      <rect x="24" y="762" width="1272" height="40" rx="6" fill="#0f172a" stroke="#1e293b" stroke-width="1" />
+      <text x="42" y="786" fill="#94a3b8" font-size="9" font-weight="700">LEGEND:</text>
+      <rect x="108" y="776" width="12" height="12" rx="2" fill="rgba(8,51,68,0.5)" stroke="#22d3ee" stroke-width="1.5" />
+      <text x="126" y="786" fill="#cbd5e1" font-size="9">Desktop UI / Unity Output</text>
+      <rect x="292" y="776" width="12" height="12" rx="2" fill="rgba(251,146,60,0.3)" stroke="#fb923c" stroke-width="1.5" />
+      <text x="310" y="786" fill="#cbd5e1" font-size="9">n8n Orchestration Bus</text>
+      <rect x="462" y="776" width="12" height="12" rx="2" fill="rgba(6,78,59,0.5)" stroke="#34d399" stroke-width="1.5" />
+      <text x="480" y="786" fill="#cbd5e1" font-size="9">Engine V3 Python/API</text>
+      <rect x="632" y="776" width="12" height="12" rx="2" fill="rgba(120,53,15,0.4)" stroke="#fbbf24" stroke-width="1.5" />
+      <text x="650" y="786" fill="#cbd5e1" font-size="9">AI Agents / Skills / MCP</text>
+      <rect x="818" y="776" width="12" height="12" rx="2" fill="rgba(136,19,55,0.45)" stroke="#fb7185" stroke-width="1.5" />
+      <text x="836" y="786" fill="#cbd5e1" font-size="9">Safety Gates &amp; Locks</text>
+      <rect x="986" y="776" width="12" height="12" rx="2" fill="rgba(76,29,149,0.45)" stroke="#a78bfa" stroke-width="1.5" />
+      <text x="1004" y="786" fill="#cbd5e1" font-size="9">Defect Memory &amp; Ledger</text>
+    </svg>
+  </div>
+
+  <div class="cards">
+    <div class="card">
+      <h3>8 Systemic Defect Classes (V3-01..08)</h3>
+      <ul>
+        <li><strong>V3-01 / V3-02:</strong> 124k open vertical plinth edges, comb/dangling lines, diagonal baseboard slivers.</li>
+        <li><strong>V3-03 / V3-04:</strong> Floor tile UV direction desyncs, ceiling seam cracks &amp; Arch-Gym ceramic leaks.</li>
+        <li><strong>V3-05..V3-08:</strong> Roof wedges, ground texture lock, below-ground strays, BRS wall-edge openings.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Zero-Token Automation + Self-Training</h3>
+      <ul>
+        <li><strong>n8n</strong> checks <code>/api/v3/state</code> &amp; <code>/api/v3/lock</code> with 0 LLM tokens; skips safely if Blender GUI is open.</li>
+        <li>Deterministic Python stages run first; AI agents wake up only when a Harness² probe or SSIM gate fails.</li>
+        <li>Every PASS/FAIL feeds <code>uc_v3_defect_memory.sqlite</code> so regressions never repeat.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Verified Pilot Proof (Gymnasium_1st_Floor)</h3>
+      <ul>
+        <li><strong>Vertices:</strong> 17,672 → 9,497 (-46.3%) · <strong>Open edges:</strong> -42.1% · <strong>Plinth slits:</strong> -30.2%.</li>
+        <li><strong>Visual Fidelity:</strong> Shaded SSIM <code>0.9817</code> · <code>mesh.validate() == False</code> · <code>0</code> unused slots.</li>
+        <li><strong>Strict Isolation:</strong> Runs on copies; never touches <code>UC-ENVIRONMENT-MASTER.blend</code> or <code>main</code>.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="footer">
+    <span>Generated for D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine</span>
+    <span>Open directly in any browser (offline-ready, zero external JS dependencies)</span>
+  </div>
+</body>
+</html>

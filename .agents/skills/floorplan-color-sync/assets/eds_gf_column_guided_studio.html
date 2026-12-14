@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>EDS-GF · Bigger 3D Model Columns Applied to Floor Plan (image_c7cdd8.png)</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 14px;
+    background: #070b12;
+    color: #f8fafc;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  .top-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    border-radius: 10px;
+    background: #0f172a;
+    border: 1px solid rgba(16, 185, 129, 0.45);
+    margin-bottom: 12px;
+  }
+  .top-header h1 { margin: 0; font-size: 15px; font-weight: 700; color: #fff; }
+  .top-header p { margin: 3px 0 0; font-size: 11.5px; color: #94a3b8; }
+  .nav-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tab-btn {
+    background: #1e293b;
+    color: #cbd5e1;
+    border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 7px;
+    padding: 6px 11px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .tab-btn.active {
+    background: rgba(16, 185, 129, 0.25);
+    color: #ffffff;
+    border-color: #10b981;
+  }
+  .zoom-strip {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(280px, 1fr));
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  .main-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(290px, 1fr));
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  .main-single {
+    display: grid;
+    grid-template-columns: minmax(560px, 920px);
+    justify-content: center;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  .card {
+    background: #0f172a;
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 10px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .card-head {
+    padding: 9px 12px;
+    background: rgba(255,255,255,0.04);
+    border-bottom: 1px solid rgba(255,255,255,0.08);
+    font-size: 11px;
+    font-weight: 700;
+    color: #f1f5f9;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .badge {
+    padding: 2px 8px;
+    border-radius: 99px;
+    font-size: 10px;
+    font-weight: 700;
+    background: rgba(16, 185, 129, 0.2);
+    color: #6ee7b7;
+    border: 1px solid rgba(16, 185, 129, 0.4);
+  }
+  .cbox {
+    padding: 10px;
+    background: #090d16;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+  }
+  canvas {
+    width: 100%;
+    height: auto;
+    border-radius: 6px;
+    background: #ffffff;
+    box-shadow: 0 6px 24px rgba(0,0,0,0.5);
+  }
+</style>
+</head>
+<body>
+
+<div class="top-header">
+  <div>
+    <h1>EDS-GF · Bigger 3D Model Columns Changed &amp; Applied Directly to Floor Plan (image_c7cdd8.png)</h1>
+    <p id="loadStatus">Loading floor plan images...</p>
+  </div>
+  <div class="nav-tabs">
+    <button class="tab-btn active" id="tAll" onclick="setMode('all')">All 3 Views + Zoom Callout</button>
+    <button class="tab-btn" id="tBW" onclick="setMode('bw')">1. Updated Floor Plan (Clean 2D B&amp;W — Full Size)</button>
+    <button class="tab-btn" id="tCol" onclick="setMode('col')">2. Updated Floor Plan (Color-Coded — Full Size)</button>
+    <button class="tab-btn" id="t3D" onclick="setMode('3d')">3. 3D Model Floor Plan (Bigger 3D Columns Changed to [X])</button>
+  </div>
+</div>
+
+<!-- 2x Zoom Verification of the Canteen + Sandwich Bar Columns (Showing the Bigger 3D Model Columns Applied) -->
+<div class="zoom-strip">
+  <div class="card">
+    <div class="card-head">
+      <span>ZOOM A (B&amp;W) · BIGGER 3D MODEL COLUMNS CHANGED TO [X] ON image_c7cdd8.png</span>
+      <span class="badge">Both Left Columns + 2x4 Canteen Grid</span>
+    </div>
+    <div class="cbox"><canvas id="cvZoomBW" width="680" height="360"></canvas></div>
+  </div>
+  <div class="card">
+    <div class="card-head">
+      <span>ZOOM B (COLOR) · BIGGER 3D MODEL COLUMNS CHANGED TO [X] ON COLOR FLOOR PLAN</span>
+      <span class="badge">Exact Native Column Texture</span>
+    </div>
+    <div class="cbox"><canvas id="cvZoomCol" width="680" height="360"></canvas></div>
+  </div>
+</div>
+
+<div id="mainGrid" class="main-grid">
+  <div class="card" id="cardBW">
+    <div class="card-head">
+      <span>1. FLOOR PLAN (image_c7cdd8.png) WITH BIGGER 3D MODEL COLUMNS [X]</span>
+      <span class="badge">100% Crisp B&amp;W</span>
+    </div>
+    <div class="cbox"><canvas id="cvBW" width="1080" height="1350"></canvas></div>
+  </div>
+
+  <div class="card" id="cardCol">
+    <div class="card-head">
+      <span>2. COLOR FLOOR PLAN WITH BIGGER 3D MODEL COLUMNS [X]</span>
+      <span class="badge">Updated Flooring for EDS-GF</span>
+    </div>
+    <div class="cbox"><canvas id="cvCol" width="1080" height="1350"></canvas></div>
+  </div>
+
+  <div class="card" id="card3D">
+    <div class="card-head">
+      <span>3. 3D MODEL FLOOR PLAN (GF-traced.png) WITH BIGGER 3D COLUMNS CHANGED TO [X]</span>
+      <span class="badge">3D Mesh Trace + [X] Columns</span>
+    </div>
+    <div class="cbox"><canvas id="cv3D" width="1024" height="1552"></canvas></div>
+  </div>
+</div>
+
+<script>
+const W = 1080, H = 1350;
+const LOCAL_BASE = "file:///D:/PROJECTS/02-Corllenium-Siege/.worktrees/pipeline-foundry-floorplans/dashboard/public";
+const REMOTE_BASE = "https://corllenium.ai.dev-environment.site";
+
+function setMode(m) {
+  const g = document.getElementById("mainGrid");
+  const cBW = document.getElementById("cardBW");
+  const cCol = document.getElementById("cardCol");
+  const c3D = document.getElementById("card3D");
+  for (const [id, k] of [["tAll","all"],["tBW","bw"],["tCol","col"],["t3D","3d"]]) {
+    document.getElementById(id).classList.toggle("active", m === k);
+  }
+  if (m === "all") {
+    g.className = "main-grid";
+    cBW.style.display = "flex";
+    cCol.style.display = "flex";
+    c3D.style.display = "flex";
+  } else {
+    g.className = "main-single";
+    cBW.style.display = m === "bw" ? "flex" : "none";
+    cCol.style.display = m === "col" ? "flex" : "none";
+    c3D.style.display = m === "3d" ? "flex" : "none";
+  }
+}
+
+// IMPORTANT: Do NOT set im.crossOrigin = "anonymous" so local file:/// and remote https:// images load without CORS blocking!
+function loadImgWithFallback(relPath) {
+  return new Promise((resolve, reject) => {
+    const im = new Image();
+    im.onload = () => resolve(im);
+    im.onerror = () => {
+      const im2 = new Image();
+      im2.onload = () => resolve(im2);
+      im2.onerror = (e) => reject(e);
+      im2.src = REMOTE_BASE + relPath;
+    };
+    im.src = LOCAL_BASE + relPath;
+  });
+}
+
+function stampNativeColumnFromPatch(ctx, patchCanvas, cx, cy, sz = 30) {
+  const x0 = Math.round(cx - sz / 2);
+  const y0 = Math.round(cy - sz / 2);
+  ctx.save();
+  ctx.drawImage(patchCanvas, 0, 0, 26, 26, x0, y0, sz, sz);
+  ctx.strokeStyle = "#111827";
+  ctx.lineWidth = 2.0;
+  ctx.strokeRect(x0, y0, sz, sz);
+  ctx.restore();
+}
+
+const BIGGER_3D_COLS_ON_2D_PLAN = [
+  // Canteen 2x4 Interior Columns (including both left columns in Zoom!)
+  { x: 548, y: 232, sz: 30, clearTable: [530, 210, 44, 44] },
+  { x: 742, y: 232, sz: 30 },
+  { x: 548, y: 425, sz: 32 },
+  { x: 742, y: 425, sz: 32 },
+  { x: 548, y: 536, sz: 32 },
+  { x: 548, y: 733, sz: 32 },
+
+  // Sandwich Bar & East Kitchen 3D Columns (M010, M007, M006)
+  { x: 738, y: 536, sz: 32 },
+  { x: 738, y: 733, sz: 32 },
+  { x: 738, y: 832, sz: 32 },
+  { x: 548, y: 832, sz: 32 },
+  { x: 902, y: 738, sz: 30 },
+
+  // Hand Washing & East Corridor 3D Columns (M024, M023, M022, M019, M017)
+  { x: 352, y: 142, sz: 30 },
+  { x: 548, y: 142, sz: 32 },
+  { x: 742, y: 142, sz: 32 },
+  { x: 838, y: 232, sz: 28 },
+  { x: 838, y: 425, sz: 30 },
+
+  // Main Kitchen Interior & South Wall 3D Columns (M020, M018, M015, M016, M014)
+  { x: 160, y: 145, sz: 32 },
+  { x: 160, y: 236, sz: 32 },
+  { x: 46,  y: 425, sz: 32 },
+  { x: 156, y: 425, sz: 30 },
+  { x: 352, y: 425, sz: 30 },
+
+  // Dishwashing, Elevator Lobby & DVR Stair 3D Columns (M013, M012, M011, M008)
+  { x: 46,  y: 536, sz: 32 },
+  { x: 158, y: 536, sz: 30 },
+  { x: 352, y: 536, sz: 30 },
+  { x: 352, y: 802, sz: 32 },
+
+  // Lower-Left Dining Interior & Perimeter 3D Columns (M005, M004, M002, M001, M003)
+  { x: 22,  y: 718, sz: 30 },
+  { x: 45,  y: 782, sz: 28 },
+  { x: 158, y: 795, sz: 32 },
+  { x: 45,  y: 1002, sz: 30 },
+  { x: 158, y: 1002, sz: 32 },
+  { x: 352, y: 1002, sz: 32 },
+  { x: 536, y: 1002, sz: 32 },
+  { x: 22,  y: 1152, sz: 28 },
+  { x: 48,  y: 1152, sz: 28 },
+  { x: 162, y: 1152, sz: 30 },
+  { x: 300, y: 1152, sz: 28 }
+];
+
+const BIGGER_3D_COLS_IN_GF_TRACED = [
+  [406, 212, 96, 96],   [406, 444, 96, 96],   [498, 680, 96, 96],
+  [804, 214, 42, 42],
+  [1300, 474, 56, 54],  [1536, 474, 54, 54],
+  [1300, 944, 56, 54],  [1536, 944, 54, 54],
+  [1300, 1184, 56, 54], [1536, 1184, 62, 62],
+  [1300, 1548, 56, 56],
+  [922, 1656, 74, 54],  [1306, 1656, 56, 54],
+  [454, 1656, 56, 56],
+  [174, 2048, 56, 56],  [454, 2048, 56, 56],  [680, 2048, 56, 56],
+  [156, 212, 68, 72],   [156, 444, 68, 72],   [156, 924, 98, 98],
+  [156, 1152, 98, 98],  [156, 1656, 98, 98],
+  [156, 2362, 98, 98],  [436, 2362, 92, 98],  [722, 2362, 92, 98],
+  [902, 2054, 96, 96],
+  [902, 212, 78, 86],   [1280, 212, 92, 96],  [1510, 212, 96, 96],  [1742, 212, 102, 96],
+  [1742, 444, 102, 96], [1742, 924, 102, 96]
+];
+
+async function init() {
+  try {
+    const [bw2dIm, col2dIm, traced3dIm] = await Promise.all([
+      loadImgWithFallback("/floorplans/EDS-GF/output_1_clean_no_dims.png"),
+      loadImgWithFallback("/floorplans/EDS-GF/output_2_flat_2d_color.png"),
+      loadImgWithFallback("/model-plans/EDS/GF-traced.png")
+    ]);
+
+    const patchCanvas = document.createElement("canvas");
+    patchCanvas.width = 26;
+    patchCanvas.height = 26;
+    const pCtx = patchCanvas.getContext("2d");
+    pCtx.drawImage(bw2dIm, 535, 523, 26, 26, 0, 0, 26, 26);
+
+    const cvBW = document.getElementById("cvBW");
+    const ctxBW = cvBW.getContext("2d");
+    ctxBW.drawImage(bw2dIm, 0, 0, W, H);
+    for (const c of BIGGER_3D_COLS_ON_2D_PLAN) {
+      if (c.clearTable) {
+        ctxBW.fillStyle = "#ffffff";
+        ctxBW.fillRect(c.clearTable[0], c.clearTable[1], c.clearTable[2], c.clearTable[3]);
+      }
+      stampNativeColumnFromPatch(ctxBW, patchCanvas, c.x, c.y, c.sz);
+    }
+
+    const cvCol = document.getElementById("cvCol");
+    const ctxCol = cvCol.getContext("2d");
+    ctxCol.drawImage(col2dIm, 0, 0, W, H);
+    for (const c of BIGGER_3D_COLS_ON_2D_PLAN) {
+      if (c.clearTable) {
+        ctxCol.fillStyle = "rgb(244, 222, 181)";
+        ctxCol.fillRect(c.clearTable[0], c.clearTable[1], c.clearTable[2], c.clearTable[3]);
+      }
+      stampNativeColumnFromPatch(ctxCol, patchCanvas, c.x, c.y, c.sz);
+    }
+
+    const cv3D = document.getElementById("cv3D");
+    const ctx3D = cv3D.getContext("2d");
+    ctx3D.fillStyle = "#ffffff";
+    ctx3D.fillRect(0, 0, 1024, 1552);
+    ctx3D.drawImage(traced3dIm, 0, 0, 1024, 1552);
+    for (const [x2k, y2k, w2k, h2k] of BIGGER_3D_COLS_IN_GF_TRACED) {
+      const x0 = Math.round(x2k * 0.5), y0 = Math.round(y2k * 0.5);
+      const sw = Math.round(w2k * 0.5), sh = Math.round(h2k * 0.5);
+      ctx3D.drawImage(patchCanvas, 0, 0, 26, 26, x0, y0, sw, sh);
+      ctx3D.strokeStyle = "#111827";
+      ctx3D.lineWidth = 2.0;
+      ctx3D.strokeRect(x0, y0, sw, sh);
+    }
+
+    const zBW = document.getElementById("cvZoomBW").getContext("2d");
+    zBW.fillStyle = "#ffffff";
+    zBW.fillRect(0, 0, 680, 360);
+    zBW.drawImage(cvBW, 505, 495, 420, 370, 0, 0, 680, 360);
+
+    const zCol = document.getElementById("cvZoomCol").getContext("2d");
+    zCol.fillStyle = "#ffffff";
+    zCol.fillRect(0, 0, 680, 360);
+    zCol.drawImage(cvCol, 505, 495, 420, 370, 0, 0, 680, 360);
+
+    document.getElementById("loadStatus").textContent = "RENDERED 3/3 FLOOR PLANS OK — 100% razor-sharp native image_c7cdd8.png + GF-traced.png with 3D Model [X] columns applied.";
+  } catch (err) {
+    document.getElementById("loadStatus").textContent = "LOAD ERROR: " + String(err);
+  }
+}
+
+init();
+</script>
+</body>
+</html>

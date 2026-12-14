@@ -1,0 +1,6502 @@
+{
+  "repo": "05-Corllenium-UC-Building-Repair-Engine",
+  "node_count": 179,
+  "edge_count": 642,
+  "nodes": [
+    {
+      "id": "engine/__init__.py",
+      "functions_count": 0,
+      "functions_sample": [],
+      "classes": []
+    },
+    {
+      "id": "engine/campus/__init__.py",
+      "functions_count": 0,
+      "functions_sample": [],
+      "classes": []
+    },
+    {
+      "id": "engine/campus/blender_staging.py",
+      "functions_count": 5,
+      "functions_sample": [
+        "resolve_staging_targets",
+        "collect_repaired_floor_objs",
+        "sync_blender_worktree_candidates",
+        "apply_repaired_building_to_blender_staging",
+        "main"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/campus/bpy_apply_repaired_floors_to_staging.py",
+      "functions_count": 10,
+      "functions_sample": [
+        "sha256_file",
+        "read_repaired_obj",
+        "ensure_materials_from_obj",
+        "make_mesh",
+        "arrays",
+        "signature",
+        "apply_repaired_floors_in_current_blend",
+        "main",
+        "field",
+        "sync_material_display_colors"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/campus/census.py",
+      "functions_count": 12,
+      "functions_sample": [
+        "unit_building",
+        "flicker_split",
+        "compute_fix_plan",
+        "format_census_md",
+        "_load_snapshot_mesh",
+        "_run_worker",
+        "_process_one_unit",
+        "census",
+        "main",
+        "__getitem__",
+        "get",
+        "_save_atomic"
+      ],
+      "classes": [
+        "FlickerSplit"
+      ]
+    },
+    {
+      "id": "engine/campus/checkpoint_push.py",
+      "functions_count": 6,
+      "functions_sample": [
+        "convert_ckpt17_to_unity_coords",
+        "convert_unity_to_ckpt17_coords",
+        "detect_inter_floor_seam_conflicts",
+        "sha256_file",
+        "_check_token",
+        "publish_floor_to_repair_repo"
+      ],
+      "classes": [
+        "CheckpointGateError"
+      ]
+    },
+    {
+      "id": "engine/campus/error_export.py",
+      "functions_count": 30,
+      "functions_sample": [
+        "face_kinds",
+        "member_mask",
+        "grid_dedup",
+        "exact_duplicates",
+        "_drawable",
+        "flag_label",
+        "_level_key",
+        "_stale",
+        "_load",
+        "_member_plan",
+        "_bbox",
+        "plan_building",
+        "_column_flags",
+        "tag_of",
+        "_tubes",
+        "_markers",
+        "_rect",
+        "ring_margins",
+        "_ring",
+        "_text"
+      ],
+      "classes": [
+        "MemberPlan",
+        "ColumnPlan",
+        "BuildingPlan",
+        "_Loaded"
+      ]
+    },
+    {
+      "id": "engine/campus/groups.py",
+      "functions_count": 9,
+      "functions_sample": [
+        "parse_group_line",
+        "parse_group_paths",
+        "split_name",
+        "index_by_split",
+        "build_group_index",
+        "write_group_index_atomic",
+        "cmd_campus_index",
+        "main",
+        "_iter_lines"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/campus/inventory.py",
+      "functions_count": 44,
+      "functions_sample": [
+        "building_of",
+        "floor_number",
+        "_look_hash",
+        "load_group",
+        "_merge_peaks",
+        "_histogram_peaks",
+        "slab_table",
+        "band_edges",
+        "band_counts",
+        "group_parts",
+        "band_owners",
+        "is_element",
+        "plan_building",
+        "_r",
+        "name_votes",
+        "anchor_offset",
+        "level_records",
+        "_link_pairs",
+        "_components",
+        "_identity_extent"
+      ],
+      "classes": [
+        "InventoryParams",
+        "GroupData",
+        "Slab",
+        "BuildingPlan"
+      ]
+    },
+    {
+      "id": "engine/campus/materials.py",
+      "functions_count": 8,
+      "functions_sample": [
+        "parse_kd_d",
+        "look_key",
+        "_find_texture_file",
+        "build_materials",
+        "look_of_material",
+        "material_name",
+        "split_flicker_pairs",
+        "flicker_faces_by_look"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/campus/pixfont.py",
+      "functions_count": 2,
+      "functions_sample": [
+        "text_rects",
+        "text_width"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/campus/skp_check.py",
+      "functions_count": 33,
+      "functions_sample": [
+        "exporter_name",
+        "token",
+        "split_key",
+        "split_path",
+        "_union",
+        "sdk_units",
+        "print_step",
+        "_num",
+        "_deviation",
+        "_entry",
+        "_numbered",
+        "_clusters",
+        "_distance",
+        "_plural",
+        "_pair_by_shape",
+        "compare",
+        "export_stats",
+        "_parts",
+        "refuse_inside",
+        "verified_copy"
+      ],
+      "classes": [
+        "BackupMismatch",
+        "WalkFailed",
+        "NotEnoughMemory"
+      ]
+    },
+    {
+      "id": "engine/campus/source.py",
+      "functions_count": 5,
+      "functions_sample": [
+        "_texture_rel",
+        "_freeze_clean",
+        "_hash_backup",
+        "_write_json_atomic",
+        "freeze_source"
+      ],
+      "classes": [
+        "SourceFreeze",
+        "_Clean"
+      ]
+    },
+    {
+      "id": "engine/campus/unit_before.py",
+      "functions_count": 7,
+      "functions_sample": [
+        "_band_name",
+        "_snapshot_of",
+        "_compact",
+        "build_unit_before",
+        "pick",
+        "texture_id",
+        "cat"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/campus/winprobe.py",
+      "functions_count": 6,
+      "functions_sample": [
+        "_get_system_times_nt",
+        "_count_processes_nt",
+        "get_machine_load",
+        "peak_memory_mb",
+        "get_process_peak_memory_mb",
+        "_ft"
+      ],
+      "classes": [
+        "FILETIME",
+        "PROCESSENTRY32",
+        "Counters"
+      ]
+    },
+    {
+      "id": "engine/cli.py",
+      "functions_count": 31,
+      "functions_sample": [
+        "_repo_root",
+        "_axis_name",
+        "_face_normals",
+        "_load_snapshot",
+        "_copy_assets",
+        "_view_verdict_dict",
+        "_guard_report_dict",
+        "_profile_dict",
+        "_build_report",
+        "_failing_view_indices",
+        "_write_guard_images",
+        "default_skp_dir",
+        "copy_skp_to_owner",
+        "_write_skp",
+        "_print_checks",
+        "cmd_fix",
+        "_round_flat",
+        "_before_edges",
+        "_after_edges",
+        "_soft_edges"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/decide/__init__.py",
+      "functions_count": 0,
+      "functions_sample": [],
+      "classes": []
+    },
+    {
+      "id": "engine/decide/decider.py",
+      "functions_count": 32,
+      "functions_sample": [
+        "question_key",
+        "_pkey",
+        "_band",
+        "_share",
+        "_normalise",
+        "_append_line",
+        "__post_init__",
+        "__post_init__",
+        "answer",
+        "__init__",
+        "answer",
+        "__init__",
+        "_replay",
+        "_load_cache",
+        "_apply",
+        "_write",
+        "mode_of",
+        "owner_queue",
+        "record_owner",
+        "owner_answer"
+      ],
+      "classes": [
+        "QuestionType",
+        "Question",
+        "Answer",
+        "Unavailable",
+        "Provider",
+        "RuleProvider",
+        "Decider"
+      ]
+    },
+    {
+      "id": "engine/decide/floor_gate.py",
+      "functions_count": 6,
+      "functions_sample": [
+        "build_floor_questions",
+        "_clean_counts",
+        "build_floor_state",
+        "_is_deterministic_pass",
+        "evaluate_floor_gate",
+        "build_pipeline_bundle"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/decide/jev.py",
+      "functions_count": 22,
+      "functions_sample": [
+        "_none",
+        "_failed",
+        "_repo_root_env",
+        "read_env_var",
+        "read_env_key",
+        "sdk_importable",
+        "check_question_limits",
+        "_make_sdk_client",
+        "_error_text",
+        "_num",
+        "_floor_to_int",
+        "classify_group_names",
+        "classify_materials",
+        "__init__",
+        "system_one",
+        "__init__",
+        "__repr__",
+        "available",
+        "ask",
+        "_get_client"
+      ],
+      "classes": [
+        "NoulQ",
+        "ChoiceQ",
+        "ScoreQ",
+        "Decision",
+        "_SdkAdapter",
+        "JevDecider"
+      ]
+    },
+    {
+      "id": "engine/decide/pilot.py",
+      "functions_count": 9,
+      "functions_sample": [
+        "type_matches",
+        "load_truth",
+        "_obj_bbox",
+        "group_rows",
+        "score",
+        "hint_summary",
+        "_sources",
+        "_dec",
+        "run_pilot"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/decide/pilot_import.py",
+      "functions_count": 10,
+      "functions_sample": [
+        "_pilot_model",
+        "_usable",
+        "_group_answer",
+        "_item",
+        "build_import_items",
+        "build_import_report",
+        "counts",
+        "import_items",
+        "__init__",
+        "ask"
+      ],
+      "classes": [
+        "_Capture"
+      ]
+    },
+    {
+      "id": "engine/decide/providers.py",
+      "functions_count": 8,
+      "functions_sample": [
+        "_jev_question",
+        "_state_key",
+        "_token_total",
+        "_strict_score",
+        "sync_confirmed",
+        "__init__",
+        "answer",
+        "_map"
+      ],
+      "classes": [
+        "AskProvider",
+        "SyncCount"
+      ]
+    },
+    {
+      "id": "engine/decide/remote.py",
+      "functions_count": 15,
+      "functions_sample": [
+        "_error_name",
+        "_served",
+        "pull_confirmed",
+        "redirect_request",
+        "__init__",
+        "__init__",
+        "__init__",
+        "__repr__",
+        "available",
+        "_auth",
+        "_send",
+        "_call",
+        "ask",
+        "confirmed",
+        "run"
+      ],
+      "classes": [
+        "_NoRedirect",
+        "_Status",
+        "_BadReply",
+        "RemoteDecider"
+      ]
+    },
+    {
+      "id": "engine/decide/wire.py",
+      "functions_count": 6,
+      "functions_sample": [
+        "question_to_json",
+        "question_from_json",
+        "question_key",
+        "decision_to_json",
+        "decision_from_json",
+        "options_of"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/detectors/__init__.py",
+      "functions_count": 0,
+      "functions_sample": [],
+      "classes": []
+    },
+    {
+      "id": "engine/detectors/errors.py",
+      "functions_count": 3,
+      "functions_sample": [
+        "_spot",
+        "_face_group_spots",
+        "find_errors"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/detectors/folds.py",
+      "functions_count": 4,
+      "functions_sample": [
+        "_unit",
+        "detect_folds",
+        "_folded",
+        "flat"
+      ],
+      "classes": [
+        "FoldResult"
+      ]
+    },
+    {
+      "id": "engine/detectors/fragments.py",
+      "functions_count": 20,
+      "functions_sample": [
+        "_unit_normals",
+        "_box_pairs",
+        "_cross2",
+        "_inside",
+        "_point_segment",
+        "_triangle_gap",
+        "_coplanar_contacts",
+        "_edge_tables",
+        "_components",
+        "_face_area",
+        "_face_quality",
+        "face_width",
+        "_to_segment",
+        "_open_long_edges",
+        "detect_fragments",
+        "__init__",
+        "find",
+        "union",
+        "labels",
+        "to_sides"
+      ],
+      "classes": [
+        "FragmentResult",
+        "_UnionFind",
+        "_EdgeTables"
+      ]
+    },
+    {
+      "id": "engine/fixes/__init__.py",
+      "functions_count": 0,
+      "functions_sample": [],
+      "classes": []
+    },
+    {
+      "id": "engine/fixes/building_repair.py",
+      "functions_count": 12,
+      "functions_sample": [
+        "normalize_enabled_stages",
+        "cluster_coplanar_faces",
+        "fill_wall_cap_notches",
+        "prepare_building_materials",
+        "unify_single_layer_coplanar_normals",
+        "_triangulate_clipped_face",
+        "remove_coplanar_overlaps",
+        "restore_missing_visible_wall_faces",
+        "compact_mesh",
+        "remove_cavity_liner_backfaces",
+        "repair_building_floor_mesh",
+        "_plane_priority"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/fixes/merge.py",
+      "functions_count": 50,
+      "functions_sample": [
+        "default_collinear_tol",
+        "snap_tolerance",
+        "thread_tolerance",
+        "merge_regions",
+        "_kept_threads",
+        "_count_t_vertices",
+        "region_outline",
+        "_plan_regions",
+        "_region_union",
+        "_corner_makers",
+        "_thickness",
+        "_union",
+        "_pieces",
+        "_map_union",
+        "_is_sliver",
+        "_polygons",
+        "_nearest_ids",
+        "_nearest",
+        "_dedup_rows",
+        "_simple_cycles"
+      ],
+      "classes": [
+        "MergeResult",
+        "_Piece",
+        "_Plan",
+        "_RegionUnion"
+      ]
+    },
+    {
+      "id": "engine/fixes/orient.py",
+      "functions_count": 10,
+      "functions_sample": [
+        "classify_orientation",
+        "flip_faces",
+        "face_unit_normals",
+        "backface_counts",
+        "backface_pixels",
+        "one_sided_holes",
+        "_sheet_labels",
+        "_lying_on_another",
+        "orient_sheets",
+        "find"
+      ],
+      "classes": [
+        "SheetOrientation"
+      ]
+    },
+    {
+      "id": "engine/fixes/overlap.py",
+      "functions_count": 23,
+      "functions_sample": [
+        "region_frame",
+        "_polygons",
+        "overlapping_polygon_pairs",
+        "overlap_excluded",
+        "plane_groups",
+        "find_overlaps",
+        "covered_fractions",
+        "_patch_of",
+        "plan_overlap_removal",
+        "remove_overlaps",
+        "double_layers_reference",
+        "big_face_block_rows",
+        "_big_face_pairs",
+        "double_layers",
+        "__init__",
+        "covered",
+        "drop",
+        "find",
+        "plane_of",
+        "process_block"
+      ],
+      "classes": [
+        "OverlapPlan",
+        "OverlapResult",
+        "_RegionCover"
+      ]
+    },
+    {
+      "id": "engine/fixes/patch_protect.py",
+      "functions_count": 4,
+      "functions_sample": [
+        "_tri_geometry_stats",
+        "propagate_coplanar_patch_reachability",
+        "detect_piercing_needle_slivers",
+        "purge_piercing_needle_slivers"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/fixes/pipeline.py",
+      "functions_count": 22,
+      "functions_sample": [
+        "guard_depth_tol",
+        "sliver_width_bound",
+        "_total_area",
+        "_render",
+        "_exposed_sides",
+        "_fragment_removals",
+        "_debris_units",
+        "_fold_members",
+        "_fold_report",
+        "_confirm_debris",
+        "start_fix",
+        "stage_solidify",
+        "stage_hidden",
+        "stage_slit",
+        "stage_fragments",
+        "stage_orientation",
+        "stage_overlap",
+        "stage_merge",
+        "finish_fix",
+        "fix_object"
+      ],
+      "classes": [
+        "FixProfile",
+        "FixResult",
+        "FixState"
+      ]
+    },
+    {
+      "id": "engine/fixes/remove.py",
+      "functions_count": 1,
+      "functions_sample": [
+        "remove_faces"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/fixes/smooth_plane_dissolve.py",
+      "functions_count": 6,
+      "functions_sample": [
+        "_iter_polys",
+        "_cluster_planes_fast",
+        "purge_subfloor_and_wall_cavity_ribs",
+        "dissolve_coplanar_planes",
+        "smooth_merge_and_purge_cavities",
+        "get_v_idx"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/fixes/solidify.py",
+      "functions_count": 73,
+      "functions_sample": [
+        "_depth_tol",
+        "_face_normals",
+        "_sees_sky",
+        "top_regions",
+        "_edge_index",
+        "_ring_edges",
+        "_open_edges",
+        "_side_faces",
+        "_own_side_rows",
+        "_own_side_depths",
+        "_is_underside",
+        "_ends_here",
+        "_sides_end_on",
+        "_representative_depth",
+        "_edge_thickness",
+        "_uv_scale",
+        "_wound_outward",
+        "_wall_rest",
+        "_footprint",
+        "_z_top"
+      ],
+      "classes": [
+        "SolidifyResult",
+        "_BodyAbove",
+        "_Builder",
+        "_Faces",
+        "_Planes"
+      ]
+    },
+    {
+      "id": "engine/guard/__init__.py",
+      "functions_count": 0,
+      "functions_sample": [],
+      "classes": []
+    },
+    {
+      "id": "engine/guard/compare.py",
+      "functions_count": 31,
+      "functions_sample": [
+        "face_planes",
+        "_displacement",
+        "_frame_mismatch",
+        "_ring_probe",
+        "_tie_probe",
+        "_matches_tie_set",
+        "_ring_matches",
+        "_ring_reproduces",
+        "_point_triangle_distance",
+        "_nearest_triangle_distance",
+        "_closest_points",
+        "_border_probe",
+        "classify_pixels",
+        "_failing_base",
+        "_classify",
+        "_zero_totals",
+        "_fail_mask",
+        "compare_views",
+        "guard_feedback",
+        "fragment_feedback"
+      ],
+      "classes": [
+        "ViewVerdict",
+        "GuardReport"
+      ]
+    },
+    {
+      "id": "engine/guard/piece_rays.py",
+      "functions_count": 7,
+      "functions_sample": [
+        "strata_points",
+        "_unit_normals",
+        "_near_first_hits",
+        "judge_alone",
+        "piece_ray_check",
+        "__init__",
+        "follow"
+      ],
+      "classes": [
+        "PieceRayCheck",
+        "_Unit"
+      ]
+    },
+    {
+      "id": "engine/guard/qa_render.py",
+      "functions_count": 5,
+      "functions_sample": [
+        "qa_file_names",
+        "polygon_edges",
+        "_camera",
+        "_render",
+        "write_qa_sheet"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/guard/render.py",
+      "functions_count": 3,
+      "functions_sample": [
+        "_shade",
+        "_panel",
+        "save_triptych"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/guard/views.py",
+      "functions_count": 6,
+      "functions_sample": [
+        "ortho_first_hit",
+        "origins",
+        "ring_origins",
+        "__iter__",
+        "__getitem__",
+        "__len__"
+      ],
+      "classes": [
+        "HitBuffers"
+      ]
+    },
+    {
+      "id": "engine/io/__init__.py",
+      "functions_count": 0,
+      "functions_sample": [],
+      "classes": []
+    },
+    {
+      "id": "engine/io/mtl.py",
+      "functions_count": 3,
+      "functions_sample": [
+        "parse_mtl",
+        "write_mtl_subset",
+        "texture_flatness"
+      ],
+      "classes": [
+        "MtlMaterial"
+      ]
+    },
+    {
+      "id": "engine/io/obj_reader.py",
+      "functions_count": 2,
+      "functions_sample": [
+        "_index",
+        "read_obj"
+      ],
+      "classes": [
+        "ObjFormatError"
+      ]
+    },
+    {
+      "id": "engine/io/obj_writer.py",
+      "functions_count": 3,
+      "functions_sample": [
+        "_num",
+        "write_obj",
+        "write_obj_polygons"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/io/protected.py",
+      "functions_count": 2,
+      "functions_sample": [
+        "refuse_protected",
+        "refuse_master"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/io/skp_reader.py",
+      "functions_count": 23,
+      "functions_sample": [
+        "_result_name",
+        "load_api",
+        "_refs",
+        "_open",
+        "_string",
+        "_matrix",
+        "walk_skp",
+        "_peak_memory_mb",
+        "available_commit_mb",
+        "main",
+        "__init__",
+        "raw",
+        "ok",
+        "session",
+        "version",
+        "__init__",
+        "reason",
+        "__init__",
+        "in_world",
+        "__init__"
+      ],
+      "classes": [
+        "_Ref",
+        "_Point3D",
+        "_Transformation",
+        "_Api",
+        "_Visibility",
+        "_Faces",
+        "_Walker",
+        "Status"
+      ]
+    },
+    {
+      "id": "engine/io/skp_writer.py",
+      "functions_count": 73,
+      "functions_sample": [
+        "_result_name",
+        "resolve_dll_path",
+        "load_api",
+        "_clean_loop",
+        "_plane_deviation",
+        "_unit_vector",
+        "_plane_basis",
+        "_plan",
+        "_uv_of",
+        "_uv_pick",
+        "_uv_residual",
+        "_expand",
+        "_kd",
+        "_texture_file",
+        "_add_materials",
+        "_loop_input",
+        "_material_input",
+        "_fill",
+        "_refs",
+        "_position"
+      ],
+      "classes": [
+        "SketchUpError",
+        "SketchUpUnavailable",
+        "_Ref",
+        "_Point3D",
+        "_Point2D",
+        "_UVQ",
+        "_Color",
+        "_MaterialInput",
+        "_MaterialPositionInput",
+        "_Api",
+        "_Unit",
+        "_Face",
+        "_Context",
+        "_Welded",
+        "_Built"
+      ]
+    },
+    {
+      "id": "engine/io/snapshot.py",
+      "functions_count": 13,
+      "functions_sample": [
+        "_parse_manifest",
+        "read_manifest",
+        "read_manifest_stable",
+        "sha256_file",
+        "_key",
+        "wait_stable",
+        "_copy_verified",
+        "copy_verified",
+        "copy_if_present",
+        "snapshot_object",
+        "_copy_assets",
+        "_asset_digest",
+        "_load"
+      ],
+      "classes": [
+        "SourceUnstable",
+        "ManifestMismatch",
+        "ManifestRow",
+        "SnapshotResult"
+      ]
+    },
+    {
+      "id": "engine/model.py",
+      "functions_count": 2,
+      "functions_sample": [
+        "n_faces",
+        "bbox"
+      ],
+      "classes": [
+        "MeshData"
+      ]
+    },
+    {
+      "id": "engine/pipeline.py",
+      "functions_count": 8,
+      "functions_sample": [
+        "flat_material_indices",
+        "_check_flat_materials",
+        "analyse_topology",
+        "_topology_key",
+        "analyse_topology_memo",
+        "clear_topology_memo",
+        "coplanar_region_borders",
+        "topology_stats"
+      ],
+      "classes": [
+        "Topology"
+      ]
+    },
+    {
+      "id": "engine/rays/__init__.py",
+      "functions_count": 0,
+      "functions_sample": [],
+      "classes": []
+    },
+    {
+      "id": "engine/rays/caster.py",
+      "functions_count": 16,
+      "functions_sample": [
+        "any_hit",
+        "first_hit",
+        "all_hits",
+        "__init__",
+        "any_hit",
+        "first_hit",
+        "all_hits",
+        "_face_bounds",
+        "_coincident_with",
+        "_contains",
+        "__init__",
+        "__call__",
+        "__init__",
+        "any_hit",
+        "all_hits",
+        "first_hit"
+      ],
+      "classes": [
+        "RayCaster",
+        "EmbreeCaster",
+        "ReusableCaster",
+        "BruteCaster"
+      ]
+    },
+    {
+      "id": "engine/repair/__init__.py",
+      "functions_count": 0,
+      "functions_sample": [],
+      "classes": []
+    },
+    {
+      "id": "engine/repair/engines/__init__.py",
+      "functions_count": 0,
+      "functions_sample": [],
+      "classes": []
+    },
+    {
+      "id": "engine/repair/engines/legacy.py",
+      "functions_count": 21,
+      "functions_sample": [
+        "_reversed_keys",
+        "_last_copies",
+        "_new_faces",
+        "_corner_values",
+        "observe",
+        "legacy_engines",
+        "__init__",
+        "n_faces",
+        "mesh_keys",
+        "keys",
+        "mesh_ids",
+        "as_mesh",
+        "gather",
+        "evidence",
+        "remove_edits",
+        "add_edit",
+        "__init__",
+        "view",
+        "output",
+        "plan"
+      ],
+      "classes": [
+        "FaceView",
+        "StageRecord",
+        "LegacyRun",
+        "LegacyEngine"
+      ]
+    },
+    {
+      "id": "engine/repair/kernel.py",
+      "functions_count": 10,
+      "functions_sample": [
+        "edit_record",
+        "write_edit_log",
+        "write_records",
+        "repair_unit",
+        "_site_parts",
+        "_status",
+        "_merged",
+        "_check_stage",
+        "_repair_checked",
+        "run"
+      ],
+      "classes": [
+        "KernelResult"
+      ]
+    },
+    {
+      "id": "engine/repair/types.py",
+      "functions_count": 9,
+      "functions_sample": [
+        "print_step",
+        "_lex_less",
+        "face_keys",
+        "_corner_block",
+        "_append_corner_rows",
+        "apply_edits",
+        "__post_init__",
+        "_corner_values",
+        "plan"
+      ],
+      "classes": [
+        "Edit",
+        "UnitState",
+        "RepairContext",
+        "RepairEngine"
+      ]
+    },
+    {
+      "id": "engine/site_judge.py",
+      "functions_count": 22,
+      "functions_sample": [
+        "_no_samples",
+        "_face_grid",
+        "_failing_samples",
+        "_segments_meet_boxes",
+        "_boxes",
+        "_cover_pass",
+        "_shadow_core",
+        "_shadow_pairs",
+        "_shadow_matrix",
+        "_meets_shadow",
+        "__len__",
+        "failed",
+        "focus",
+        "__init__",
+        "begin",
+        "stage",
+        "cover_candidates",
+        "focus",
+        "site_focus",
+        "union"
+      ],
+      "classes": [
+        "FailingSamples",
+        "SiteVerdict",
+        "SiteFocus",
+        "Attribution",
+        "_Stage",
+        "_Grid",
+        "SiteJudge"
+      ]
+    },
+    {
+      "id": "engine/tests/__init__.py",
+      "functions_count": 0,
+      "functions_sample": [],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/fixtures/__init__.py",
+      "functions_count": 0,
+      "functions_sample": [],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/fixtures/build.py",
+      "functions_count": 111,
+      "functions_sample": [
+        "_mesh",
+        "cube",
+        "grid_slab",
+        "_grid",
+        "l_shaped_slab",
+        "slab_with_hole",
+        "two_slabs_sharing_border",
+        "slab_with_wall",
+        "overlapping_pair",
+        "t_junction_strip",
+        "t_junction_shared_strip",
+        "box_with_partition",
+        "gridded_box",
+        "open_box_with_cells",
+        "box_with_partition_and_stitch",
+        "floor_with_sliver",
+        "rounded_long_slab",
+        "creased_pair",
+        "arc_topped_strip",
+        "two_slabs_sharing_curved_border"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/skp_scene.py",
+      "functions_count": 15,
+      "functions_sample": [
+        "translation",
+        "rotation_z",
+        "scaling",
+        "square",
+        "build_scene",
+        "__init__",
+        "ok",
+        "matrix",
+        "faces",
+        "element_flags",
+        "contents",
+        "group",
+        "instance",
+        "measure",
+        "build"
+      ],
+      "classes": [
+        "_Ref",
+        "_Point3D",
+        "_Transformation",
+        "_BoundingBox3D",
+        "_Builder"
+      ]
+    },
+    {
+      "id": "engine/tests/test_blender_staging.py",
+      "functions_count": 2,
+      "functions_sample": [
+        "test_resolve_staging_targets_maps_building_to_staging_blend_files",
+        "test_collect_repaired_floor_objs_discovers_all_fixed_floor_packages"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_building_repair.py",
+      "functions_count": 7,
+      "functions_sample": [
+        "_make_mesh",
+        "test_cluster_coplanar_faces_groups_across_half_inch_rounding_boundary",
+        "test_remove_coplanar_overlaps_drops_buried_minority_material_patch",
+        "test_compact_mesh_strips_unreferenced_vertices_and_uvs",
+        "test_remove_coplanar_overlaps_clips_partial_overlap_without_losing_wall_area",
+        "test_restore_missing_visible_wall_faces_recovers_dropped_wall_polygon",
+        "test_normalize_enabled_stages_validates_and_filters"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_campus_census.py",
+      "functions_count": 18,
+      "functions_sample": [
+        "test_find_errors_timings_five_stage_keys",
+        "test_flicker_split_two_sided_wall_sums_to_total_pairs",
+        "test_flicker_split_two_materials_share_one_look",
+        "test_flicker_split_missing_map_or_material_raises",
+        "test_census_two_fixture_units_and_timeout",
+        "test_errors_json_equal_to_find_errors",
+        "test_fix_plan_hidden_and_diff_look_flicker",
+        "test_fix_plan_full_order_all_engines",
+        "test_unit_building_classifier",
+        "test_format_census_md",
+        "test_cli_census_subcommand",
+        "test_cli_census_error_exit_code",
+        "test_census_wall_seconds_and_atomic_writes",
+        "test_census_worker_unit_with_mtl_missing_materials_map_fails",
+        "test_census_worker_unit_with_mtl_empty_materials_map_fails",
+        "test_census_holds_no_machine_specific_path",
+        "test_census_md_default_is_beside_the_json_even_in_a_campus_folder",
+        "test_the_cli_defaults_write_under_data_not_under_the_tracked_records"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_campus_groups.py",
+      "functions_count": 7,
+      "functions_sample": [
+        "test_parse_group_paths_clean_sample",
+        "test_parse_group_line_fuller_path",
+        "test_parse_group_line_quoted",
+        "test_parse_group_paths_missing_file_raises",
+        "test_split_name_rules",
+        "test_index_by_split",
+        "test_build_group_index_structure"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_campus_inventory.py",
+      "functions_count": 60,
+      "functions_sample": [
+        "box",
+        "slab",
+        "mesh_of",
+        "group",
+        "test_three_stacked_slabs_make_three_levels_with_the_right_bases",
+        "test_building_prefix_table",
+        "test_floor_number_from_the_name",
+        "test_a_group_holding_two_slabs_gets_a_split_proposal_with_face_counts_per_band",
+        "test_a_stairs_group_spanning_two_levels_is_an_element_unit_not_a_split",
+        "test_a_group_with_no_building_prefix_is_a_site_unit",
+        "test_floor_units_know_their_neighbours_and_start_unconfirmed",
+        "strip",
+        "duplicates",
+        "test_two_groups_sharing_ninety_percent_of_their_faces_flag_a_duplicate_of_about_point_nine",
+        "test_the_flag_also_gives_the_share_of_the_smaller_group",
+        "test_a_copy_shifted_by_a_few_hundredths_of_an_inch_is_a_shifted_duplicate",
+        "test_a_flipped_copy_is_not_a_duplicate",
+        "test_groups_that_share_little_or_sit_in_different_buildings_are_not_flagged",
+        "stack",
+        "flags_of"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_campus_looks.py",
+      "functions_count": 8,
+      "functions_sample": [
+        "_pairs",
+        "test_two_materials_of_one_look_are_same_look",
+        "test_two_looks_are_different_look",
+        "test_a_material_missing_from_the_map_is_its_own_look",
+        "test_the_map_may_be_the_materials_json_with_its_materials_key_or_plain_name_to_look",
+        "test_a_pair_of_one_material_is_same_look_even_when_the_map_is_empty",
+        "test_face_sets_put_a_face_in_diff_when_any_of_its_pairs_differs",
+        "test_the_census_split_counts_what_the_shared_split_returns"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_campus_materials.py",
+      "functions_count": 22,
+      "functions_sample": [
+        "test_parse_kd_d_defaults",
+        "test_parse_kd_d_parsed",
+        "test_look_key_format",
+        "_make_fixture_mtl",
+        "test_build_materials_same_look_for_same_bytes_and_kd",
+        "test_build_materials_kd_differs_different_look",
+        "test_build_materials_missing_texture",
+        "test_build_materials_d_defaults_to_1",
+        "test_build_materials_stats_4_material_fixture",
+        "test_build_materials_untextured",
+        "test_cli_campus_materials",
+        "test_parse_kd_d_tr_support",
+        "test_kd_rounding_mutant",
+        "test_d_opacity_mutant",
+        "test_backslash_map_kd_equals_slash",
+        "test_same_name_textures_two_folders",
+        "test_missing_exact_path_is_missing_texture",
+        "test_reject_invalid_texture_paths",
+        "test_two_different_byte_textures_same_kd",
+        "test_cli_fabricated_source_json"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_campus_source.py",
+      "functions_count": 20,
+      "functions_sample": [
+        "_png",
+        "_export",
+        "_freeze",
+        "_listing",
+        "test_freeze_writes_source_json_and_snapshots",
+        "test_snapshots_follow_manifest_order_not_alphabet",
+        "test_manifest_mismatch_raises",
+        "test_rerun_reuses_content_addressed_snapshots_and_frozen_folder",
+        "test_changed_texture_under_same_obj_gets_its_own_frozen_folder",
+        "test_same_basename_textures_in_two_folders_are_both_kept",
+        "test_missing_texture_is_recorded_not_fatal",
+        "test_texture_outside_the_export_is_rejected",
+        "test_drive_relative_and_absolute_texture_paths_are_rejected",
+        "test_no_backup_files_raises",
+        "test_empty_manifest_raises_and_keeps_the_old_source_json",
+        "test_paths_in_source_json_are_absolute",
+        "test_live_export_is_opened_only_through_the_snapshot_module",
+        "caller_module",
+        "audited",
+        "wrapper"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_caster.py",
+      "functions_count": 21,
+      "functions_sample": [
+        "_stack",
+        "test_ray_straight_down_hits_cube_top_at_t_10",
+        "test_ray_missing_cube_reports_miss",
+        "test_any_hit_agrees_with_first_hit_non_negative",
+        "test_embree_and_brute_oracle_agree_on_random_rays",
+        "_sorted_hits",
+        "test_all_hits_reports_the_far_side_of_a_cube_as_well_as_the_near_one",
+        "test_all_hits_reports_nothing_for_a_ray_that_misses",
+        "_coincident_pair",
+        "test_all_hits_reports_both_faces_of_an_exactly_coincident_overlap",
+        "test_all_hits_agrees_with_the_brute_oracle_on_random_rays",
+        "test_reusable_caster_returns_the_identical_instance_for_the_same_geometry_objects",
+        "test_reusable_caster_rebuilds_for_a_different_geometry_object",
+        "test_reusable_caster_wraps_any_factory_and_only_skips_construction_not_ray_casts",
+        "_coincident_pair_sharing_no_vertex",
+        "test_all_hits_reports_a_coincident_face_that_shares_no_vertex",
+        "test_all_hits_leaves_a_separated_face_to_embrees_own_walk",
+        "_coplanar_bystander",
+        "test_all_hits_rejects_a_coplanar_triangle_that_does_not_contain_the_hit_point",
+        "test_the_bystander_is_reported_once_it_does_contain_the_hit_point"
+      ],
+      "classes": [
+        "CountingBrute"
+      ]
+    },
+    {
+      "id": "engine/tests/test_census_materials_message.py",
+      "functions_count": 3,
+      "functions_sample": [
+        "_mesh_pairs",
+        "test_a_named_map_that_is_missing_shows_its_resolved_path_and_says_pass_materials",
+        "test_the_default_map_that_is_missing_says_the_same"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_checkpoint_push.py",
+      "functions_count": 5,
+      "functions_sample": [
+        "_make_verified_bundle",
+        "test_refuses_to_publish_when_jev_or_validator_gate_failed",
+        "test_refuses_to_publish_when_owner_has_not_approved",
+        "test_publishes_verified_files_and_writes_sha256_session_receipt",
+        "test_ckpt17_to_unity_coord_roundtrip_and_stacked_seam_conflict_detection"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_cli.py",
+      "functions_count": 80,
+      "functions_sample": [
+        "_write_snapshot",
+        "test_load_snapshot_reads_mesh_and_flatness",
+        "test_cmd_fix_writes_expected_files_and_exits_zero",
+        "test_cmd_fix_accept_slit_flag_reaches_the_profile",
+        "test_cmd_fix_exits_two_when_a_visible_face_is_wrongly_removed",
+        "test_cmd_fix_writes_no_failing_view_images_when_the_run_is_clean",
+        "test_cmd_preview_data_writes_expected_shape",
+        "test_cmd_preview_data_writes_soft_creases_of_the_shipped_mesh",
+        "test_cmd_preview_data_classifies_triangulation_diagonals_by_region",
+        "test_cmd_preview_data_index_replaces_stale_entry_for_the_same_name",
+        "test_build_parser_fix_defaults",
+        "test_build_parser_fix_accept_slit_and_out",
+        "test_build_parser_preview_data_defaults",
+        "test_main_dispatches_to_cmd_fix",
+        "test_main_dispatches_to_cmd_preview_data",
+        "test_main_returns_the_command_exit_code",
+        "_run_with_tolerated_moves",
+        "test_tolerated_moved_same_flat_pixels_write_no_failing_view_image",
+        "test_the_same_pixels_do_write_failing_view_images_when_the_run_is_strict",
+        "_run_with_flicker"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_cli_validate_sites.py",
+      "functions_count": 4,
+      "functions_sample": [
+        "test_build_parser_fix_validate_sites_defaults_off_and_names_a_materials_file",
+        "test_main_passes_validate_sites_and_the_materials_to_cmd_fix",
+        "test_validate_sites_without_the_kernel_is_refused",
+        "test_cmd_fix_validate_sites_writes_the_kernels_files_and_a_check_line_per_stage"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_decide_jev.py",
+      "functions_count": 46,
+      "functions_sample": [
+        "_no_real_env",
+        "_noul",
+        "_choice",
+        "_score",
+        "_decider",
+        "test_ask_maps_a_canned_response_into_decisions",
+        "test_a_noul_has_no_confidence_so_it_is_derived_from_p_yes",
+        "test_accepted_follows_min_confidence",
+        "test_a_string_state_is_sent_as_text_and_a_dict_as_it_is",
+        "test_a_question_the_response_leaves_out_is_an_error",
+        "test_45_questions_with_batch_20_make_3_calls",
+        "test_an_sdk_exception_fails_only_its_batch",
+        "test_without_a_key_nothing_is_available_and_no_client_is_made",
+        "test_without_the_sdk_nothing_is_available_even_with_a_key",
+        "test_an_injected_client_is_available_without_a_key",
+        "test_the_environment_key_wins_over_the_env_file",
+        "test_the_env_file_yields_only_the_key_and_never_enters_os_environ",
+        "test_a_single_quoted_or_bare_key_and_an_empty_one",
+        "test_no_env_and_no_env_file_is_unavailable",
+        "test_the_default_env_file_is_the_repo_root_one"
+      ],
+      "classes": [
+        "FakeClient",
+        "StubClient"
+      ]
+    },
+    {
+      "id": "engine/tests/test_decide_pilot.py",
+      "functions_count": 18,
+      "functions_sample": [
+        "_no_real_env",
+        "_square",
+        "_campus",
+        "test_truth_comes_from_the_campus_map",
+        "test_rows_carry_height_and_footprint_building",
+        "test_type_classes_are_compared_in_three_coarse_groups",
+        "test_score_reports_accuracy_coverage_and_accuracy_within_coverage",
+        "test_the_pilot_runs_end_to_end_without_a_key_and_writes_none_counts",
+        "test_the_pilot_sends_the_texture_file_name_and_kd_never_pixels",
+        "test_the_cli_runs_without_a_key_and_writes_the_report",
+        "_answering_client",
+        "test_a_strict_floor_vs_non_floor_accuracy_sits_next_to_the_lenient_one",
+        "test_the_floor_choice_answer_scores_as_an_int_against_the_unit_level",
+        "test_each_row_carries_its_footprint_hint_and_agreement_is_counted",
+        "test_the_cli_never_leaks_a_key_through_a_failing_client",
+        "system_one",
+        "system_one",
+        "system_one"
+      ],
+      "classes": [
+        "LeakyClient"
+      ]
+    },
+    {
+      "id": "engine/tests/test_decide_pilot_import.py",
+      "functions_count": 40,
+      "functions_sample": [
+        "_no_real_env",
+        "serve",
+        "_square",
+        "_dec",
+        "_row",
+        "_inputs",
+        "_items",
+        "_by",
+        "test_each_group_gets_four_items_with_the_answer_mapped_back_to_its_option",
+        "test_every_answer_is_one_of_its_questions_options",
+        "test_materials_import_only_the_spot_check_names_and_only_the_category",
+        "test_a_decision_that_is_not_from_jev_or_has_no_answer_is_skipped",
+        "test_a_group_that_is_not_in_the_pilot_gives_no_items",
+        "test_an_answer_that_is_not_an_option_is_skipped",
+        "test_the_model_falls_back_to_the_pilot_model_name",
+        "test_each_item_key_equals_the_key_of_a_live_call_through_the_classifiers",
+        "test_a_material_key_matches_the_live_ask_the_pilot_makes_from_materials_json",
+        "test_a_group_whose_footprint_differs_from_the_paid_one_is_skipped_and_counted",
+        "test_a_group_with_a_missing_snapshot_is_skipped_and_counted",
+        "test_a_clean_run_has_no_unreproducible_group"
+      ],
+      "classes": [
+        "_Recorder"
+      ]
+    },
+    {
+      "id": "engine/tests/test_decide_providers.py",
+      "functions_count": 60,
+      "functions_sample": [
+        "_no_real_env",
+        "_jev_reply",
+        "_fq",
+        "test_choice_maps_to_a_choiceq_with_the_order_and_to_a_raw_label_answer",
+        "test_noul_maps_to_a_noulq_and_a_bool_answer",
+        "test_score_maps_to_a_scoreq_and_str_probability_keys",
+        "test_a_pilot_import_decision_is_mapped_like_a_jev_one",
+        "test_two_distinct_states_make_two_ask_calls_and_the_order_is_kept",
+        "test_owner_none_and_error_sources_and_an_exception_are_all_unavailable",
+        "test_an_exception_in_ask_gives_unavailable_with_the_class_name_only",
+        "test_a_missing_qid_in_the_reply_is_unavailable",
+        "test_tokens_are_the_sum_added_during_this_call_spread_evenly_over_the_answers",
+        "test_tokens_treat_none_as_zero_and_no_data_gives_none",
+        "_decider",
+        "_log",
+        "test_in_suggest_mode_a_jev_answer_is_the_suggestion_and_never_accepted",
+        "test_jev_off_is_asked_again_and_nothing_is_cached",
+        "test_the_decider_key_equals_the_wire_key_of_the_question_askprovider_builds",
+        "test_the_answer_key_is_the_decider_question_key",
+        "_write_confirmed"
+      ],
+      "classes": [
+        "FakeAsk",
+        "_Server",
+        "_BlackHole",
+        "Boom",
+        "Boom",
+        "Handler"
+      ]
+    },
+    {
+      "id": "engine/tests/test_decide_remote.py",
+      "functions_count": 46,
+      "functions_sample": [
+        "_no_real_env",
+        "serve",
+        "_answers_for",
+        "_decider",
+        "test_read_env_var_takes_the_named_variable_and_nothing_else",
+        "test_read_env_key_still_reads_the_typesafe_key",
+        "test_ask_posts_the_wire_questions_with_basic_auth_and_maps_the_answers_back",
+        "test_a_text_state_is_sent_as_a_dict_like_jevdecider_does",
+        "test_a_base_url_with_a_trailing_slash_works",
+        "test_calls_record_one_entry_per_http_call",
+        "test_the_server_may_mark_a_decision_source_none_or_error_and_it_is_kept",
+        "test_a_missing_answer_or_a_malformed_body_is_an_error_decision",
+        "test_a_server_that_sleeps_past_the_timeout_gives_none_within_the_timeout_plus_a_second",
+        "test_a_server_that_drips_bytes_still_ends_at_the_timeout",
+        "test_a_refused_connection_gives_none_with_the_class_name_only",
+        "test_a_non_2xx_gives_error_decisions_and_one_request_only",
+        "test_a_redirect_is_not_followed_and_is_an_error",
+        "test_a_question_past_the_limits_raises_before_any_request",
+        "test_with_no_password_it_is_unavailable_and_sends_nothing",
+        "test_the_environment_password_wins_over_the_env_file_and_the_file_gives_only_that_line"
+      ],
+      "classes": [
+        "Server",
+        "Drip",
+        "Handler"
+      ]
+    },
+    {
+      "id": "engine/tests/test_decide_wire.py",
+      "functions_count": 17,
+      "functions_sample": [
+        "test_question_round_trip_keeps_kind_criteria_and_metadata",
+        "test_question_key_ignores_metadata_but_not_text_or_state",
+        "test_decision_round_trip",
+        "test_options_of",
+        "test_classifiers_tag_every_question_with_qtype_and_subject",
+        "test_key_depends_on_choice_criteria_order",
+        "test_key_is_stable_across_the_question_round_trip",
+        "test_key_is_pinned",
+        "test_key_differs_between_kinds_with_the_same_text",
+        "test_probabilities_are_string_keyed_on_the_wire",
+        "test_unsupported_question_type_raises_type_error",
+        "test_bool_answer_stays_a_bool",
+        "test_choice_criteria_order_survives_the_round_trip",
+        "test_unknown_question_kind_raises_value_error",
+        "test_classifier_questions_have_the_right_count_and_kinds",
+        "__init__",
+        "ask"
+      ],
+      "classes": [
+        "_Capture"
+      ]
+    },
+    {
+      "id": "engine/tests/test_decider.py",
+      "functions_count": 56,
+      "functions_sample": [
+        "_q",
+        "_digest",
+        "test_question_key_choice_matches_convention",
+        "test_question_key_choice_is_order_sensitive",
+        "test_question_key_ignores_qtype_subject_and_state_order",
+        "test_question_key_noul_and_score_criteria",
+        "test_question_type_validation",
+        "_decider",
+        "_log",
+        "_rules",
+        "_chtm_rule",
+        "test_rules_answer_is_accepted_with_full_confidence",
+        "test_every_question_gets_a_rule_answer_or_goes_to_the_owner_queue",
+        "test_rule_returning_false_is_an_answer_not_a_miss",
+        "test_owner_answer_beats_rules_and_latest_wins",
+        "test_owner_answer_leaves_the_queue_and_must_be_a_valid_option",
+        "test_mode_off_goes_straight_to_the_owner_queue",
+        "test_a_rule_that_raises_is_logged_and_falls_through",
+        "test_a_rule_returning_an_invalid_option_falls_through",
+        "test_unknown_qtype_is_a_programming_error"
+      ],
+      "classes": [
+        "FakeProvider",
+        "RaisingProvider"
+      ]
+    },
+    {
+      "id": "engine/tests/test_decider_unavailable.py",
+      "functions_count": 12,
+      "functions_sample": [
+        "_decider",
+        "_log",
+        "_cache",
+        "_q",
+        "test_the_marker_caps_its_reason_at_200_characters",
+        "test_an_unavailable_result_is_asked_again_on_the_next_ask",
+        "test_a_none_is_a_real_miss_and_is_not_asked_again",
+        "test_an_unavailable_mixed_with_real_answers_keeps_the_real_ones_cached",
+        "test_unavailable_is_logged_as_an_error_event_with_a_capped_reason",
+        "test_an_all_unavailable_batch_writes_nothing_to_the_cache_and_no_stats",
+        "__init__",
+        "answer"
+      ],
+      "classes": [
+        "Scripted"
+      ]
+    },
+    {
+      "id": "engine/tests/test_double_layers_memory.py",
+      "functions_count": 8,
+      "functions_sample": [
+        "test_k_shrinks_as_n_grows_and_never_exceeds_the_old_200",
+        "_scene",
+        "_pairs",
+        "test_the_same_pairs_whatever_the_budget",
+        "test_the_peak_memory_follows_the_budget_not_n_times_200",
+        "_giant_scene",
+        "test_the_answer_equals_the_reference_for_any_budget",
+        "tri"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_double_layers_speed.py",
+      "functions_count": 23,
+      "functions_sample": [
+        "_call",
+        "_both",
+        "_quadtree_rects",
+        "_wall",
+        "_rotation",
+        "_layered",
+        "_three_layers",
+        "test_same_answer_on_the_engine_fixtures",
+        "test_same_answer_on_layered_walls",
+        "test_same_answer_when_tilted_layers_lie_far_from_the_origin",
+        "test_same_answer_at_the_parallel_depth_and_area_limits",
+        "test_same_answer_when_three_layers_chain_their_planes",
+        "test_same_answer_with_zero_area_faces_and_no_faces",
+        "test_same_pixels_whatever_the_chunk_size",
+        "test_two_runs_give_the_same_answer_and_counts",
+        "test_bbox_pairs_stay_far_below_all_pairs_on_a_large_scene",
+        "test_bbox_pairs_double_not_quadruple_when_the_scene_doubles",
+        "test_dense_cell_fan_gives_oracle_answer",
+        "test_giant_face_spanning_many_cells_takes_big_face_path",
+        "test_pairs_peak_stays_at_or_under_block_size"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_error_export_cli.py",
+      "functions_count": 10,
+      "functions_sample": [
+        "_campus",
+        "test_the_cli_refuses_a_protected_output_folder",
+        "test_the_cli_writes_one_file_and_report_per_building",
+        "_refused",
+        "test_a_snapshot_whose_bytes_are_not_the_sha256_in_the_map_is_refused",
+        "test_a_source_json_sha256_that_differs_from_the_map_is_refused",
+        "test_a_member_without_a_sha256_in_the_map_is_refused",
+        "test_an_excluded_duplicate_is_checked_against_source_json_alone",
+        "test_two_materials_of_one_look_come_out_as_same_look_flicker",
+        "test_a_missing_materials_map_is_refused_and_named"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_error_export_plan.py",
+      "functions_count": 33,
+      "functions_sample": [
+        "test_face_kinds_takes_the_first_kind_in_priority_order",
+        "test_face_kinds_ignores_out_of_range_indices_loudly",
+        "test_member_mask_follows_the_inventory_band_rule",
+        "test_grid_dedup_keeps_one_point_per_cell_deterministically",
+        "test_flag_label_is_short_and_drawable",
+        "_square",
+        "_mesh",
+        "_errors",
+        "campus",
+        "_plan",
+        "test_columns_are_floors_in_level_order_then_excluded",
+        "_label_width",
+        "test_columns_sit_side_by_side_at_the_origin_with_their_base_at_zero",
+        "test_each_face_is_drawn_once_in_its_first_kind",
+        "test_counts_keep_every_listing",
+        "test_open_edges_and_cracks_follow_the_member_band_and_are_moved",
+        "test_flags_labels_pending_and_mismatch",
+        "test_a_building_without_units_is_refused",
+        "test_exact_duplicates_counts_triangles_repeating_an_earlier_one_in_any_vertex_order",
+        "test_columns_leave_room_for_their_longest_label"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_error_export_skp.py",
+      "functions_count": 5,
+      "functions_sample": [
+        "sketchup",
+        "test_outputs_inside_the_protected_folders_are_refused",
+        "test_the_written_file_reads_back_with_every_kind_on_its_own_tag",
+        "test_a_relative_output_inside_a_protected_folder_is_refused",
+        "test_identical_triangles_in_one_group_read_back_once"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_errors.py",
+      "functions_count": 14,
+      "functions_sample": [
+        "test_a_clean_closed_cube_has_no_errors",
+        "test_a_two_sided_wall_is_red_flicker_with_its_partner",
+        "test_a_face_sealed_inside_a_box_is_hidden",
+        "test_a_face_turned_inside_out_is_reversed",
+        "test_a_flat_square_has_four_open_edges",
+        "test_a_t_junction_is_a_crack_and_its_stitch_is_loose",
+        "test_a_one_face_stray_is_loose_and_a_zero_area_face_stays_loose",
+        "test_an_attached_needle_is_loose_as_a_sliver_and_a_big_detached_quad_is_not",
+        "test_finding_errors_changes_nothing_in_the_mesh",
+        "test_the_file_carries_the_current_schema_version",
+        "test_the_result_is_plain_json",
+        "test_the_facade_layer_is_every_face_seen_from_outside",
+        "test_a_clean_cube_is_all_facade_and_still_has_no_errors",
+        "test_edges_covered_through_a_t_junction_are_not_open"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_exposure.py",
+      "functions_count": 14,
+      "functions_sample": [
+        "_centered",
+        "test_fib_dirs_returns_n_unit_vectors",
+        "test_bary_is_centroid_plus_three_biased_corners",
+        "test_eps_in_value",
+        "test_compute_exposure_is_deterministic",
+        "test_box_with_partition_inner_faces_hidden_outer_faces_outside",
+        "test_open_box_with_cells_deep_partition_less_exposed_than_near_both_nonzero",
+        "test_classify_exposure_degenerate_faces_use_ok_mask_not_exposure_value",
+        "test_classify_exposure_slit_band",
+        "test_compute_side_exposure_sums_to_exactly_compute_exposure",
+        "test_compute_exposure_pinned_unchanged_on_box_with_partition",
+        "test_compute_side_exposure_zero_for_degenerate_faces",
+        "test_compute_side_exposure_outer_cube_faces_are_front_only_hidden_faces_are_neither",
+        "test_compute_side_exposure_reversed_face_is_back_only"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_fixtures.py",
+      "functions_count": 3,
+      "functions_sample": [
+        "test_cube_is_12_outward_triangles",
+        "test_grid_slab_counts",
+        "test_t_junction_strip_has_one_zero_area_face"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_floor_gate.py",
+      "functions_count": 10,
+      "functions_sample": [
+        "_isolated_env",
+        "_sample_inputs",
+        "test_questions_use_all_three_jev_primitives_and_respect_limits",
+        "test_floor_state_contains_only_structured_text_and_counts",
+        "test_evaluate_floor_gate_combines_deterministic_checks_with_jev_decisions",
+        "test_evaluate_floor_gate_blocks_when_deterministic_validator_fails_even_if_jev_approves",
+        "test_build_pipeline_bundle_produces_six_horizontal_stages",
+        "test_coplanar_region_joins_across_internal_wall_edge_on_all_buildings",
+        "__init__",
+        "ask"
+      ],
+      "classes": [
+        "_FakeJevAsk"
+      ]
+    },
+    {
+      "id": "engine/tests/test_folds.py",
+      "functions_count": 16,
+      "functions_sample": [
+        "_folds",
+        "_fold",
+        "_z_down",
+        "test_a_folded_pair_is_one_fold",
+        "test_a_crossing_pair_is_a_fold_too",
+        "test_a_fold_between_two_materials_is_never_proposed",
+        "test_a_fold_with_a_face_solidify_invented_is_never_proposed",
+        "test_exact_duplicates_are_not_folds",
+        "test_fix_object_resolves_a_fold_by_removing_the_member_the_rest_still_covers",
+        "test_fix_object_keeps_the_member_over_a_slot_and_removes_the_one_the_rest_covers",
+        "test_fix_object_leaves_a_fold_where_each_member_covers_what_nothing_else_does",
+        "test_fix_object_reports_a_fold_it_never_proposed",
+        "test_when_the_rest_covers_both_members_the_smaller_goes",
+        "test_a_fold_member_is_judged_as_a_piece_that_must_stay_covered",
+        "test_fold_resolution_is_deterministic",
+        "spy"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_fragments.py",
+      "functions_count": 52,
+      "functions_sample": [
+        "_fast",
+        "_detected",
+        "test_a_detached_small_triangle_is_a_fragment_candidate",
+        "test_a_detached_twenty_square_inch_quad_is_kept_and_reported",
+        "test_an_attached_needle_is_a_sliver_candidate",
+        "test_nothing_is_a_candidate_when_there_is_nothing_stray",
+        "test_the_detector_invents_no_randomness_and_repeats_itself",
+        "test_fix_object_removes_the_stray_triangle_and_the_needle_and_keeps_the_quad",
+        "test_the_final_guard_tolerates_exactly_the_fragment_pixels",
+        "test_keep_fragments_removes_nothing",
+        "test_fragment_removal_is_deterministic",
+        "test_the_cli_flag_turns_the_pass_off",
+        "_quad",
+        "test_the_fragment_guard_sees_the_same_before_as_the_final_guard",
+        "_patch_faces",
+        "_centred",
+        "_exposed_sides",
+        "test_a_patch_joined_only_through_t_junctions_is_not_debris",
+        "test_an_upright_piece_joined_only_through_t_junctions_is_not_debris",
+        "test_fix_object_keeps_a_piece_joined_only_through_t_junctions"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_guard.py",
+      "functions_count": 116,
+      "functions_sample": [
+        "_centered_topo",
+        "_render_views",
+        "_depth_tol",
+        "test_views_26_are_the_26_nudged_axis_and_diagonal_directions",
+        "test_ortho_first_hit_matches_cube_silhouette_and_miss_background",
+        "test_ortho_first_hit_empty_faces_is_all_miss",
+        "test_classify_pixels_priority_order",
+        "test_classify_pixels_empty_flat_materials_treats_everything_as_patterned",
+        "test_identity_all_counts_zero_and_passed",
+        "test_delete_one_outer_face_fails",
+        "test_delete_hidden_inner_tris_all_zero_and_passed",
+        "test_material_change_on_visible_face_detected",
+        "test_open_box_flat_vs_patterned_removal_of_near_partition",
+        "_grazing_view",
+        "_quad",
+        "test_grazing_view_does_not_report_a_coplanar_shift_as_moved",
+        "test_grazing_view_still_catches_a_face_removed_over_a_surface_behind_it",
+        "test_depth_along_the_ray_fallback_must_be_asked_for_explicitly",
+        "test_compare_views_without_planes_needs_the_same_flag",
+        "test_undefined_plane_falls_back_to_depth_along_the_ray"
+      ],
+      "classes": [
+        "CountingCaster"
+      ]
+    },
+    {
+      "id": "engine/tests/test_kernel_observe.py",
+      "functions_count": 37,
+      "functions_sample": [
+        "_reversed_gridded_box",
+        "_not_converged_merge",
+        "_prepare",
+        "_report_bytes",
+        "_same_mesh_arrays",
+        "test_fix_object_is_the_seven_stages_in_order",
+        "test_fix_stages_compose_into_fix_objects_result",
+        "_keys",
+        "_view",
+        "_applied_keys",
+        "_removed_added",
+        "_with_faces",
+        "test_observe_names_a_removal_a_flip_and_an_add",
+        "test_observe_counts_stacked_duplicates_as_a_multiset",
+        "test_observe_a_solidify_add_carries_its_new_points_and_no_other_engine_may",
+        "test_observe_a_retriangulation_as_cut_edits_without_new_points",
+        "test_a_subset_view_keys_and_materialises_only_its_faces",
+        "_kernel",
+        "test_the_kernel_gives_fix_objects_report_and_mesh",
+        "test_every_stage_accounts_for_every_face"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_kernel_site_checks.py",
+      "functions_count": 24,
+      "functions_sample": [
+        "_slab",
+        "_scene",
+        "_ev",
+        "_good_edits",
+        "_bad",
+        "_run",
+        "_same",
+        "_cube_scene",
+        "test_two_good_sites_and_one_bad_only_the_bad_site_is_rolled_back_and_the_confirming_run_passes",
+        "test_each_p0_16_mutation_as_a_site_among_good_ones_is_the_one_rolled_back",
+        "test_a_failure_charged_to_no_site_is_logged_as_unknown_and_nothing_is_rolled_back",
+        "_covered_then_unmasked",
+        "test_a_failure_unmasked_by_a_rollback_is_charged_in_the_next_round",
+        "test_when_the_rounds_run_out_what_is_still_charged_is_rolled_back_and_says_so",
+        "test_the_next_stage_runs_on_the_kept_result",
+        "test_the_edit_log_has_a_check_record_per_stage_and_marks_rolled_back_edits",
+        "_overlap_drops_a_visible_face",
+        "_legacy",
+        "test_a_legacy_stage_that_fails_its_check_is_logged_and_kept",
+        "test_with_rollback_legacy_a_failing_legacy_stage_is_rolled_back_and_the_later_ones_do_not_run"
+      ],
+      "classes": [
+        "_Planned",
+        "_NoisyJudge",
+        "_Second"
+      ]
+    },
+    {
+      "id": "engine/tests/test_merge.py",
+      "functions_count": 84,
+      "functions_sample": [
+        "area",
+        "used",
+        "merged",
+        "test_grid_slab_merges_to_two_triangles",
+        "test_grid_slab_triangles_are_wound_to_the_region_normal",
+        "test_l_shaped_slab_merges_to_four_triangles",
+        "test_slab_with_hole_merges_to_eight_triangles",
+        "test_two_slabs_sharing_border_drop_all_nine_shared_vertices",
+        "test_wall_foot_on_the_slab_border_survives_and_the_interior_foot_does_not",
+        "vertices_inside_an_edge",
+        "test_merge_rounds_is_one_when_no_region_skips_late",
+        "_left_slab_fails_late",
+        "test_converged_is_false_when_max_rounds_cuts_the_loop_short",
+        "test_late_skipped_region_feeds_its_vertices_back_into_the_corner_pass",
+        "test_keep_all_fallback_feeds_its_ring_vertices_back_into_the_corner_pass",
+        "test_overlapping_triangle_and_the_cells_it_overlaps_are_copied_through",
+        "test_cube_keeps_its_twelve_triangles_and_drops_nothing",
+        "test_merge_is_deterministic",
+        "test_positions_are_never_altered",
+        "test_source_faces_map_every_new_face_back_to_its_region"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_meshbuf.py",
+      "functions_count": 5,
+      "functions_sample": [
+        "test_round_trip_and_alignment",
+        "test_header_serializes_path_texture_value",
+        "test_header_serializes_backslash_string_texture_value",
+        "test_header_keeps_missing_texture_as_null",
+        "test_degenerate_face_and_missing_material_produce_correct_sentinels"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_mtl.py",
+      "functions_count": 2,
+      "functions_sample": [
+        "test_parse_and_subset",
+        "test_texture_flatness"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_obj_reader.py",
+      "functions_count": 5,
+      "functions_sample": [
+        "test_reads_arrays_and_keeps_face_order",
+        "test_rejects_quads",
+        "test_name_falls_back_to_stem",
+        "test_rejects_exponent_form_coordinates",
+        "test_rejects_uppercase_exponent_form_coordinates"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_obj_writer.py",
+      "functions_count": 7,
+      "functions_sample": [
+        "test_round_trip_preserves_everything",
+        "test_write_is_deterministic",
+        "_face_lines",
+        "test_grid_slab_ngon_file_has_exactly_one_four_vertex_face",
+        "test_slab_with_hole_ngon_file_stays_eight_triangles",
+        "test_ngon_polygon_face_uses_the_ring_vertex_ids_in_order",
+        "test_write_obj_polygons_is_deterministic"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_orient.py",
+      "functions_count": 23,
+      "functions_sample": [
+        "_centered",
+        "test_orientation_constants",
+        "test_classify_orientation_flip_when_back_exceeds_front",
+        "test_classify_orientation_hidden_faces_are_ok",
+        "test_classify_orientation_not_ok_faces_are_ok_even_if_back_exceeds_front",
+        "test_a_thin_sheet_is_never_flipped_even_when_its_back_sees_more",
+        "test_classify_orientation_thin_sheet_ratio_threshold",
+        "test_classify_orientation_cube_with_three_reversed_faces",
+        "test_flip_faces_reverses_vertex_and_uv_order_and_drops_the_normal",
+        "test_flip_faces_all_false_is_identity",
+        "test_flip_faces_wrong_shape_raises",
+        "test_flip_faces_never_changes_the_render",
+        "test_one_sided_holes_zero_for_a_correctly_wound_closed_cube",
+        "test_one_sided_holes_positive_when_a_face_is_reversed",
+        "test_one_sided_holes_fixed_by_flip_faces",
+        "test_backface_pixels_counts_every_view_separately_and_sums_to_one_sided_holes",
+        "test_backface_pixels_are_zero_in_every_view_of_a_correctly_wound_cube",
+        "test_backface_counts_reads_renders_that_were_already_made",
+        "_sheet_inputs",
+        "test_a_thin_face_takes_the_winding_of_the_sheet_it_belongs_to"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_overlap.py",
+      "functions_count": 25,
+      "functions_sample": [
+        "_centred",
+        "_removed",
+        "test_find_overlaps_pairs_every_duplicated_face_with_its_own_copy",
+        "test_find_overlaps_sees_across_regions_into_the_same_plane",
+        "test_find_overlaps_ignores_faces_that_merely_touch_along_an_edge",
+        "test_find_overlaps_is_the_test_the_merge_excludes_triangles_with",
+        "test_a_duplicated_face_is_fully_covered_by_the_rest_of_its_region",
+        "test_a_partial_overlap_is_never_a_candidate",
+        "test_an_exactly_duplicated_layer_loses_exactly_one_copy",
+        "test_the_de_duplicated_slab_merges_back_to_one_region",
+        "test_the_duplicated_slab_is_what_stops_the_merge_before_the_removal",
+        "test_a_different_material_overlap_is_reported_and_never_removed",
+        "test_overlap_removal_is_deterministic",
+        "test_nothing_is_removed_from_a_slab_with_no_overlap_at_all",
+        "test_a_candidate_the_guard_refuses_stays_and_is_counted",
+        "test_the_covered_threshold_is_a_parameter",
+        "test_two_exactly_stacked_layers_are_one_patch_not_two",
+        "test_double_layers_measures_two_layers_of_one_plane",
+        "test_double_layers_counts_an_opposite_wound_pair_and_nothing_on_a_single_layer",
+        "test_double_layers_lists_every_pair_with_its_partner"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_piece_rays.py",
+      "functions_count": 24,
+      "functions_sample": [
+        "_setup",
+        "_check",
+        "_verdict",
+        "_first_z_down",
+        "test_the_points_are_one_per_equal_area_stratum_and_spread_along_a_needle",
+        "test_review_experiment_e2b_the_sandwiched_strip_is_refused",
+        "test_review_c2s_infill_patch_is_refused_as_one_unit",
+        "test_a_lip_over_a_slot_is_refused_by_the_lines_crossing_the_slot",
+        "test_a_free_needle_pointing_into_the_sky_is_confirmed",
+        "test_a_double_layer_lying_on_a_coplanar_face_is_confirmed",
+        "test_a_face_level_with_the_piece_was_seen_along_the_same_line",
+        "test_a_piece_that_must_stay_covered_goes_only_where_every_line_meets_a_level_face",
+        "test_a_piece_that_must_stay_covered_is_refused_where_debris_would_go",
+        "test_judged_alone_each_piece_is_followed_on_with_only_itself_gone",
+        "test_the_lines_are_followed_on_with_every_marked_piece_gone",
+        "test_the_ray_check_is_deterministic",
+        "_names_as_sliver",
+        "test_fix_object_refuses_the_e2b_strip_even_when_the_detector_names_it",
+        "test_fix_object_keeps_a_lip_over_a_slot",
+        "test_fix_object_removes_a_free_needle_pointing_into_the_sky"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_pipeline.py",
+      "functions_count": 51,
+      "functions_sample": [
+        "_mesh_with_materials",
+        "test_flat_material_indices_maps_names_to_indices",
+        "test_untextured_material_with_no_flatness_entry_is_flat",
+        "test_patterned_material_above_threshold_is_not_flat",
+        "test_analyse_topology_raises_type_error_on_material_name_in_flat_materials",
+        "_fast",
+        "_centered",
+        "test_box_with_partition_removes_only_the_sealed_partition",
+        "test_gridded_closed_box_has_nothing_hidden_and_merges_to_twelve_triangles",
+        "test_fix_object_is_deterministic",
+        "test_accept_slit_removes_a_barely_exposed_interior_face_under_a_colour_tolerant_guard",
+        "test_rolled_back_when_merge_does_not_converge",
+        "test_fix_object_flips_a_reversed_interior_triangle_and_still_fully_merges",
+        "test_flip_step_never_introduces_guard_damage",
+        "test_render_reuses_one_caster_across_all_26_views",
+        "test_fix_object_reports_a_thin_sheet_without_touching_it",
+        "test_a_free_standing_quad_seen_from_both_sides_is_a_sheet_not_a_flip",
+        "_assert_backface_block",
+        "test_fix_object_counts_back_face_pixels_for_the_input_the_reference_and_the_final_mesh",
+        "test_closing_an_open_slab_removes_the_back_faces_seen_through_its_open_side"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_pixfont.py",
+      "functions_count": 5,
+      "functions_sample": [
+        "test_every_glyph_is_seven_rows_of_five",
+        "test_the_label_characters_exist",
+        "_cells",
+        "test_text_rects_cover_exactly_the_on_pixels",
+        "test_unknown_characters_are_spaces_and_text_is_upper_cased"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_qa_render.py",
+      "functions_count": 10,
+      "functions_sample": [
+        "_edge_pixels",
+        "_quad_and_triangle",
+        "test_a_merged_region_draws_its_loop_and_not_its_triangulation_diagonal",
+        "test_a_region_with_a_hole_draws_its_inner_loop_too",
+        "test_a_rolled_back_merge_draws_every_triangle_edge",
+        "test_an_edge_behind_a_surface_is_not_drawn",
+        "test_the_sheet_is_21_files_even_when_a_close_up_slice_is_empty",
+        "test_the_sheet_is_deterministic",
+        "test_an_edge_just_under_a_flat_surface_is_not_drawn",
+        "test_an_edge_on_a_steep_visible_surface_is_still_drawn"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_refuse_protected.py",
+      "functions_count": 11,
+      "functions_sample": [
+        "_bad",
+        "test_the_resolved_path_decides",
+        "test_a_relative_path_is_judged_where_it_lands",
+        "test_an_ordinary_output_is_accepted",
+        "test_error_export_uses_the_shared_guard",
+        "test_skp_check_refuses_an_output_in_the_export_folder_before_it_writes",
+        "test_campus_skp_check_out_in_the_export_folder_is_refused",
+        "test_every_writing_command_refuses_a_protected_output",
+        "test_the_functions_refuse_too_when_called_directly",
+        "test_fix_errors_and_preview_data_refuse_a_protected_output_before_they_read_anything",
+        "test_fix_with_an_ordinary_output_is_not_stopped_by_the_pre_check"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_regions.py",
+      "functions_count": 22,
+      "functions_sample": [
+        "regions",
+        "test_cube_has_six_regions_and_six_removable_diagonals",
+        "test_grid_slab_is_one_region",
+        "test_whole_tile_uv_shift_does_not_split",
+        "test_real_uv_seam_splits_patterned_texture_only",
+        "test_material_change_splits",
+        "test_t_junction_joins_one_region_and_edges_are_removable",
+        "test_shared_tjunction_edge_keeps_its_count_class_when_chain_regions_differ",
+        "test_rounded_long_slab_is_one_region_despite_seed_plane_rounding_noise",
+        "test_three_degree_crease_stays_two_regions",
+        "test_region_growing_is_deterministic",
+        "hinge_edge",
+        "test_three_degree_crease_edge_is_soft",
+        "test_a_half_degree_crease_is_a_coplanar_region_border_not_a_soft_edge",
+        "test_a_ten_degree_crease_stays_a_real_edge",
+        "test_soft_and_coplanar_thresholds_are_settable",
+        "test_a_cube_has_no_soft_edges_and_no_coplanar_region_borders",
+        "test_two_copied_through_faces_never_make_a_soft_edge",
+        "_fitted_planes",
+        "_degrees_between"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_remove.py",
+      "functions_count": 4,
+      "functions_sample": [
+        "test_dropping_nothing_is_identity",
+        "test_dropping_faces_keeps_order_of_survivors",
+        "test_source_face_maps_back_exactly",
+        "test_round_trip_through_write_and_read_preserves_face_count"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_repair_types.py",
+      "functions_count": 31,
+      "functions_sample": [
+        "_edit",
+        "_same_mesh",
+        "_renumber_vertices",
+        "_permute_faces",
+        "test_face_keys_one_per_face_and_hex_sha256",
+        "test_face_keys_stable_under_face_vertex_order_and_duplication",
+        "test_face_keys_snap_to_the_print_step",
+        "test_face_keys_differ_for_look_and_for_flipped_winding",
+        "test_face_keys_unknown_material_falls_back_to_material_name",
+        "test_new_points_from_other_engines_raise",
+        "test_new_points_from_e5_and_e8_accepted",
+        "test_edit_is_frozen_and_validates_vocabulary",
+        "test_apply_edits_no_edits_is_identity",
+        "test_apply_edits_remove",
+        "test_apply_edits_flip_reverses_winding_and_uv_order",
+        "test_apply_edits_add_appends_faces_with_existing_ids_and_new_points",
+        "test_apply_edits_add_without_material_raises",
+        "test_apply_edits_cut_replaces_input_faces_and_inherits_material",
+        "test_apply_edits_new_point_ids_are_local_to_each_edit",
+        "test_apply_edits_conflicting_edits_raise"
+      ],
+      "classes": [
+        "Engine"
+      ]
+    },
+    {
+      "id": "engine/tests/test_repair_uv.py",
+      "functions_count": 16,
+      "functions_sample": [
+        "_edit",
+        "_corner_values",
+        "test_edit_without_uv_or_normal_keeps_none",
+        "test_edit_copies_uv_and_normal_and_makes_them_read_only",
+        "test_edit_wrong_shapes_raise",
+        "test_edit_non_finite_values_raise",
+        "test_edit_a_whole_face_of_nan_is_the_documented_placeholder",
+        "test_edit_uv_needs_new_faces",
+        "test_apply_edits_add_writes_the_uvs_and_normals_of_the_new_faces",
+        "test_apply_edits_without_uv_or_normal_keeps_minus_one_and_the_tables",
+        "test_apply_edits_only_uv_given_leaves_the_normals_minus_one",
+        "test_apply_edits_cut_pieces_carry_their_uvs_and_normals",
+        "test_apply_edits_a_nan_face_stays_minus_one_while_its_neighbour_gets_values",
+        "test_apply_edits_identical_rows_share_one_index_and_the_result_is_deterministic",
+        "test_apply_edits_does_not_modify_the_input_mesh",
+        "test_apply_edits_flip_is_unchanged_it_reverses_vt_and_blanks_vn"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_repair_uv_observer.py",
+      "functions_count": 6,
+      "functions_sample": [
+        "_with_uvs",
+        "_rows",
+        "test_observed_cut_edits_reproduce_the_outputs_uv_and_normal_values",
+        "test_observed_solidify_add_reproduces_the_outputs_uvs",
+        "test_observed_face_without_a_uv_in_the_output_stays_without_one",
+        "test_observed_adds_with_no_uv_in_the_output_pass_none"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_site_attribution.py",
+      "functions_count": 7,
+      "functions_sample": [
+        "_judge",
+        "test_the_verdict_names_each_failing_samples_face_point_and_judging_viewpoint",
+        "test_a_failure_on_a_face_a_site_touched_is_charged_to_that_site_only",
+        "_two_plates",
+        "test_two_sites_add_plates_and_only_the_one_whose_plate_is_between_the_sample_and_its_viewer_is_charged",
+        "test_a_failure_no_given_site_could_have_caused_is_unknown_and_kept",
+        "test_a_new_face_lying_on_the_sample_is_between_it_and_its_viewer"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_site_judge.py",
+      "functions_count": 16,
+      "functions_sample": [
+        "_judge",
+        "test_the_focus_holds_the_touched_faces_and_every_face_within_the_grown_box_and_nothing_further",
+        "test_a_plate_over_the_top_has_the_top_as_cover_candidates_and_the_box_shadow_over_approximates",
+        "test_a_new_layer_lying_on_a_face_has_that_face_as_a_cover_candidate",
+        "test_the_eye_height_probes_find_the_cover_candidates_inside_a_closed_room",
+        "test_the_check_is_the_validators_focus_run_and_names_its_failing_samples",
+        "_tiny_under_plate",
+        "_scattered_specks",
+        "_cube_plate_and_removal",
+        "_room_panel",
+        "_overlaid",
+        "_failing",
+        "_site",
+        "test_a_visible_face_smaller_than_the_sample_gap_under_a_new_plate_fails_the_focus_run_like_the_full_run",
+        "test_every_failing_sample_of_the_full_run_is_a_failing_sample_of_the_sites_focus_run",
+        "test_the_repair_package_imports_nothing_from_the_validator"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_site_judge_cover.py",
+      "functions_count": 7,
+      "functions_sample": [
+        "_face",
+        "test_meets_shadow_edge_cases",
+        "_random_mesh",
+        "_exhaustive",
+        "test_the_culled_cover_candidates_equal_the_exhaustive_shadow_test",
+        "test_a_block_of_the_cover_step_stays_within_its_memory_budget",
+        "test_the_default_block_budget_is_at_most_500_mb"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_skp_check.py",
+      "functions_count": 124,
+      "functions_sample": [
+        "node",
+        "holder",
+        "walk_of",
+        "box",
+        "test_the_exporter_writes_every_character_that_is_not_a_letter_digit_or_underscore_as_underscore",
+        "key",
+        "test_the_outermost_group_with_a_floor_like_name_gives_the_file",
+        "test_the_words_that_make_a_group_a_floor",
+        "test_without_a_floor_like_name_the_outermost_named_group_gives_the_file",
+        "test_names_the_import_made_are_not_names_a_person_gave",
+        "test_when_every_ancestor_is_an_import_name_the_outermost_one_gives_the_file",
+        "test_faces_directly_in_a_top_level_group_or_in_the_model_go_to_unnamed",
+        "test_the_selected_group_is_returned_with_the_key",
+        "test_a_component_instance_is_named_by_its_own_name_else_by_its_definition",
+        "test_skp_check_and_campus_groups_give_the_same_split_name_for_every_path_in_group_index",
+        "test_units_collect_every_face_a_file_gets_and_leave_out_the_floors_split_off_above",
+        "test_two_groups_with_one_name_are_two_units_with_one_key",
+        "test_a_unit_adds_up_its_nested_groups_and_takes_the_union_of_their_boxes",
+        "test_the_model_s_own_faces_and_faces_in_top_level_groups_are_the_unnamed_unit",
+        "test_a_group_with_no_faces_makes_no_unit"
+      ],
+      "classes": [
+        "Walker"
+      ]
+    },
+    {
+      "id": "engine/tests/test_skp_reader.py",
+      "functions_count": 51,
+      "functions_sample": [
+        "sketchup",
+        "_write_triangles",
+        "test_the_reader_binds_no_save_call",
+        "test_the_loaded_api_has_no_save_call_bound",
+        "test_two_triangles_read_back_with_the_right_face_count_and_area",
+        "test_a_face_with_a_hole_counts_the_triangles_a_triangulation_needs",
+        "_child",
+        "_world",
+        "test_a_group_is_a_child_node_with_its_own_faces_in_world_coordinates",
+        "test_the_world_box_and_area_agree_with_sketchups_own_answers",
+        "test_nested_groups_compose_their_transforms",
+        "test_a_uniform_scale_multiplies_area_by_its_square",
+        "test_a_non_uniform_scale_scales_each_face_by_its_own_plane",
+        "test_a_mirrored_group_keeps_its_area_and_its_box_is_mirrored",
+        "_with_w",
+        "test_a_transform_that_keeps_its_scale_in_w_is_applied_as_sketchup_applies_it",
+        "test_transforms_with_w_compose_like_the_scales_they_stand_for",
+        "_transformation",
+        "test_a_matrix_is_divided_by_its_w_and_left_with_a_last_row_of_0_0_0_1",
+        "test_a_matrix_that_is_not_affine_is_refused_instead_of_misread"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_skp_writer.py",
+      "functions_count": 49,
+      "functions_sample": [
+        "sketchup",
+        "_merged",
+        "_copied_through",
+        "_write",
+        "_texture",
+        "_mesh_uv_at",
+        "test_missing_dll_raises_sketchup_unavailable_naming_the_path",
+        "test_dll_path_comes_from_the_environment_when_not_given",
+        "test_dll_path_defaults_to_sketchup_2026",
+        "test_a_dll_without_the_sketchup_symbols_is_unavailable_and_says_which",
+        "test_ctypes_is_imported_only_by_the_sketchup_binding_modules",
+        "test_the_writers_docstring_names_every_module_that_binds_a_save",
+        "test_merged_grid_slab_is_one_face_with_four_hard_edges",
+        "test_slab_with_hole_is_one_face_whose_hole_is_an_inner_loop",
+        "test_holed_region_is_written_as_its_triangles_when_the_dll_has_no_inner_loops",
+        "test_merged_cube_is_six_faces_and_twelve_edges",
+        "test_zero_area_face_is_skipped_not_written",
+        "test_writing_over_an_existing_file_replaces_it",
+        "test_three_degree_crease_is_two_faces_sharing_one_soft_edge",
+        "test_coplanar_copied_through_triangles_share_a_soft_edge"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_snapshot.py",
+      "functions_count": 26,
+      "functions_sample": [
+        "make_source",
+        "test_manifest_parses_thousands_commas",
+        "test_snapshot_copies_hashes_and_subsets",
+        "test_source_changing_during_read_is_rejected",
+        "test_missing_source_is_rejected",
+        "test_manifest_mismatch",
+        "test_mtl_changing_during_copy_raises_source_unstable",
+        "test_texture_changing_during_copy_raises_source_unstable",
+        "test_source_mtl_kept_and_materials_subset_correct",
+        "test_read_manifest_stable_matches_read_manifest_when_unchanged",
+        "test_read_manifest_stable_rejects_change_during_read",
+        "test_failed_snapshot_leaves_no_incoming_dir",
+        "test_two_sequential_calls_succeed_and_stale_incoming_dir_survives_untouched",
+        "test_identical_bytes_under_another_name_reuse_the_existing_snapshot",
+        "test_snapshot_wraps_permission_error_during_copy_as_source_unstable",
+        "test_texture_basename_collision_between_different_source_paths_is_refused",
+        "test_read_manifest_stable_wraps_os_error_as_source_unstable",
+        "test_texture_only_change_creates_new_snapshot",
+        "test_dir_name_carries_both_hashes",
+        "test_mtl_only_change_creates_new_snapshot"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_solidify.py",
+      "functions_count": 129,
+      "functions_sample": [
+        "_fast",
+        "_solidified",
+        "_face_normals",
+        "test_a_slab_open_on_one_side_gets_that_skirt_and_a_bottom",
+        "test_the_added_skirt_closes_the_slab",
+        "test_the_skirt_is_wound_outward",
+        "test_a_region_that_already_has_a_bottom_gets_no_new_one",
+        "test_the_open_box_is_closed_and_the_partitions_inside_it_may_be_covered",
+        "test_a_top_sheet_wound_downwards_is_still_a_top_sheet",
+        "test_fix_object_closes_the_open_box_and_removes_the_partitions_inside_it",
+        "test_a_fin_at_the_corner_no_longer_sets_the_edge_height",
+        "test_the_same_fixture_is_fine_once_the_measurement_is_right",
+        "test_solidify_is_deterministic",
+        "test_no_solidify_reproduces_the_previous_result_on_box_with_partition",
+        "test_a_closed_box_has_nothing_to_solidify",
+        "_front_exposure",
+        "test_a_partial_underside_is_never_boxed_in_whatever_its_winding",
+        "test_a_wall_seen_only_through_a_side_opening_may_be_covered_and_is_then_removed",
+        "test_fix_object_closes_the_compartment_and_removes_its_deep_wall",
+        "_skirt_faces"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_t_vertex_search.py",
+      "functions_count": 25,
+      "functions_sample": [
+        "_same",
+        "_triples",
+        "_quadtree_rects",
+        "_wall",
+        "_rotation",
+        "_scene_raw",
+        "_prepared",
+        "_scene",
+        "_edge_index",
+        "test_same_answer_as_the_reference_on_random_walls",
+        "test_same_answer_on_the_engine_fixtures",
+        "test_same_answer_with_zero_area_hints_on_vertices_no_face_shares",
+        "test_same_answer_at_the_tolerance_and_end_limits",
+        "test_same_answer_when_the_tolerance_reaches_another_surface",
+        "test_same_answer_when_vertices_sit_just_off_flat_edges_at_many_heights",
+        "test_same_answer_when_the_table_leaves_faces_out",
+        "test_an_empty_table_gives_nothing",
+        "test_two_runs_give_the_same_answer_and_count",
+        "test_pairs_tested_stays_near_linear_on_a_large_scene",
+        "test_pairs_tested_doubles_not_quadruples_when_the_scene_doubles"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_topo_basics.py",
+      "functions_count": 11,
+      "functions_sample": [
+        "test_weld_merges_printed_duplicates_and_negative_zero",
+        "test_axis_quanta_follow_magnitude",
+        "test_cube_edges",
+        "test_grid_slab_open_edges",
+        "test_t_junction_found",
+        "test_t_junction_sub_edges_walks_chain_to_real_sub_edge_indices",
+        "test_t_junction_sub_edges_yields_none_for_missing_sub_edge",
+        "_find_long_top_edge",
+        "test_shared_edge_t_vertex_found_via_hint_when_zero_area_face_present",
+        "test_shared_edge_t_vertex_found_via_geometry_alone_when_zero_area_face_absent",
+        "test_degenerate_face_with_repeated_vertex_id_yields_no_hint_and_no_crash"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_topology_memo.py",
+      "functions_count": 18,
+      "functions_sample": [
+        "_fresh_memo",
+        "counted",
+        "_same_topology",
+        "_copy",
+        "test_same_content_is_computed_once",
+        "test_mutated_vertex_is_recomputed",
+        "test_mutating_the_same_object_in_place_is_recomputed",
+        "test_every_array_analyse_topology_reads_is_in_the_key",
+        "test_flat_materials_and_angles_are_part_of_the_key",
+        "test_default_angles_equal_the_explicit_defaults",
+        "test_bad_flat_materials_still_raise",
+        "test_memo_is_bounded",
+        "test_clear_drops_everything",
+        "_unmemoised",
+        "test_fix_object_computes_each_distinct_input_once_with_identical_results",
+        "test_the_references_topology_is_served_to_the_cli",
+        "counting",
+        "fresh"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_unit_before.py",
+      "functions_count": 19,
+      "functions_sample": [
+        "_png",
+        "_tri",
+        "_write_snapshot",
+        "campus",
+        "_build",
+        "test_an_all_member_and_a_banded_member_combine",
+        "test_a_face_exactly_on_a_band_edge_belongs_to_the_upper_band",
+        "test_the_bands_of_one_group_partition_it",
+        "test_materials_are_merged_by_name_and_faces_keep_theirs",
+        "test_the_output_is_a_snapshot_folder_the_validator_can_load_and_textures_are_referenced",
+        "test_textures_are_copied_only_when_asked",
+        "test_one_material_name_with_two_definitions_is_refused",
+        "test_a_snapshot_that_changed_since_the_freeze_is_refused",
+        "test_an_unknown_unit_and_a_protected_output_are_refused",
+        "test_a_face_count_that_differs_from_the_campus_map_is_reported",
+        "test_the_cli_subcommand_builds_the_folder",
+        "test_the_cli_refuses_a_protected_output_and_an_unknown_unit",
+        "test_a_source_row_without_a_sha256_is_refused",
+        "test_an_empty_sha256_in_a_source_row_is_refused_too"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_validate_checks.py",
+      "functions_count": 100,
+      "functions_sample": [
+        "_png",
+        "test_png_size_reads_the_ihdr_header_and_nothing_else",
+        "test_the_print_step_is_the_exports_own_precision_and_the_depth_tolerance_follows_it",
+        "test_looks_map_materials_to_look_keys_and_an_unknown_material_keeps_its_own_name",
+        "test_load_looks_reads_look_keys_texture_sizes_and_mean_colours",
+        "_fingerprints",
+        "test_a_face_fingerprint_is_its_snapped_corners_in_winding_order_plus_its_look_and_uvs",
+        "_looks",
+        "_check",
+        "_checks",
+        "_without_faces",
+        "_with_flipped",
+        "_with_plate",
+        "_moved",
+        "_two_looks",
+        "_with_material",
+        "_with_shifted_uv",
+        "test_identity_passes_every_check_on_a_cube",
+        "test_identity_passes_every_check_on_a_two_sided_wall",
+        "test_identity_passes_every_check_in_a_closed_room_whose_walls_only_the_probes_see"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_validate_core.py",
+      "functions_count": 75,
+      "functions_sample": [
+        "_merged",
+        "_flipped",
+        "_lifted",
+        "_weights_of",
+        "test_face_samples_gives_at_least_four_inside_each_triangle_and_repeats_exactly",
+        "test_face_samples_spreads_by_area_and_every_sample_stands_for_the_same_area",
+        "test_face_samples_can_be_limited_to_some_faces_in_the_order_given",
+        "test_face_samples_on_a_zero_area_face_still_gives_points_on_the_face_but_no_normal",
+        "test_a_face_collinear_up_to_float_noise_has_no_normal_but_a_real_sliver_has_one",
+        "test_face_normals_follow_the_winding",
+        "test_uv_at_a_corners_weight_returns_that_corners_uv",
+        "test_uv_at_follows_the_surface_when_the_texture_is_linear_in_position",
+        "test_uv_at_is_nan_for_a_face_without_texture_coordinates",
+        "test_recentred_puts_the_bbox_centre_at_the_origin_and_touches_nothing_else",
+        "test_the_bbox_centre_ignores_vertices_no_face_uses",
+        "test_used_bbox_is_the_box_of_the_vertices_some_face_uses",
+        "test_outside_directions_are_unit_fibonacci_vectors_spread_over_the_sphere",
+        "test_pedestrian_ring_stands_n_cameras_at_eye_height_a_margin_outside_the_bbox",
+        "_inside_the_room",
+        "test_the_closed_room_fixture_is_wound_as_documented"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_validate_focus.py",
+      "functions_count": 13,
+      "functions_sample": [
+        "_every_face",
+        "_cube_with_three_defects",
+        "_room_with_two_defects",
+        "_slab_overlaid",
+        "_reason",
+        "test_a_focus_on_every_face_gives_checks_1_and_3_and_the_sites_exactly_as_no_focus",
+        "test_a_focus_run_skips_check_2_gives_no_floor_verdict_and_says_whether_its_faces_broke",
+        "test_a_focus_run_says_in_its_notes_that_it_is_not_a_floor_verdict",
+        "test_a_focus_samples_only_its_before_faces_and_finds_a_defect_inside_it_as_the_full_run_does",
+        "test_the_after_faces_of_a_focus_are_the_new_faces_the_overlay_pass_lays_over_the_samples",
+        "test_a_focus_with_face_ids_outside_the_meshes_is_refused",
+        "test_the_validator_imports_nothing_from_the_repair_kernel_the_fixes_or_the_guard",
+        "refuse"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_validate_mutations.py",
+      "functions_count": 10,
+      "functions_sample": [
+        "two_look_cube",
+        "_site_at",
+        "_failed",
+        "test_mutation_1_delete_one_visible_face_fails_check_3_at_that_face",
+        "test_mutation_2_a_visible_face_in_a_different_look_fails_check_1_at_that_face",
+        "test_mutation_3_uvs_shifted_by_half_fail_check_1_at_that_face",
+        "test_mutation_4_a_flipped_visible_face_is_seen_from_behind_and_fails_check_1_at_that_face",
+        "test_mutation_5_a_face_one_inch_in_front_of_a_visible_face_covers_it_for_check_3",
+        "test_mutation_6_a_deleted_inner_wall_only_a_probe_sees_fails_check_3_at_that_wall",
+        "test_mutation_7_after_equals_before_passes_everything"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/tests/test_validate_targets_shape.py",
+      "functions_count": 5,
+      "functions_sample": [
+        "_write",
+        "test_a_file_that_is_not_an_object_is_a_value_error",
+        "test_kinds_that_is_not_an_object_is_a_value_error",
+        "test_a_file_without_kinds_and_an_empty_kinds_still_load",
+        "test_the_signed_file_still_loads_and_unknown_kinds_still_refuse"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/topo/__init__.py",
+      "functions_count": 0,
+      "functions_sample": [],
+      "classes": []
+    },
+    {
+      "id": "engine/topo/adjacency.py",
+      "functions_count": 8,
+      "functions_sample": [
+        "degenerate_mask",
+        "build_edge_table",
+        "edge_face_lists",
+        "_t_vertex_hints",
+        "find_t_vertices_reference",
+        "find_t_vertices",
+        "t_junction_sub_edges",
+        "eval_chunk"
+      ],
+      "classes": [
+        "EdgeTable"
+      ]
+    },
+    {
+      "id": "engine/topo/edges.py",
+      "functions_count": 3,
+      "functions_sample": [
+        "dihedral_degrees",
+        "region_border_angles",
+        "classify_edges"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/topo/planes.py",
+      "functions_count": 9,
+      "functions_sample": [
+        "face_normals",
+        "plane_basis",
+        "fit_plane",
+        "cluster_planes",
+        "fit_uv",
+        "cluster_uv",
+        "build_regions",
+        "find",
+        "join"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/topo/weld.py",
+      "functions_count": 2,
+      "functions_sample": [
+        "weld_exact",
+        "axis_quanta"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/transport/__init__.py",
+      "functions_count": 0,
+      "functions_sample": [],
+      "classes": []
+    },
+    {
+      "id": "engine/transport/meshbuf.py",
+      "functions_count": 4,
+      "functions_sample": [
+        "_pad4",
+        "_texture_value",
+        "pack_meshbuf",
+        "unpack_meshbuf"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/validate/__init__.py",
+      "functions_count": 0,
+      "functions_sample": [],
+      "classes": []
+    },
+    {
+      "id": "engine/validate/checks.py",
+      "functions_count": 44,
+      "functions_sample": [
+        "png_size",
+        "print_step",
+        "depth_tolerance",
+        "face_look_ids",
+        "_mean_rgb",
+        "_mtl_kd",
+        "load_looks",
+        "face_fingerprints",
+        "_barycentric",
+        "_uv_equal",
+        "_scores",
+        "_witnesses",
+        "_crossings",
+        "default_targets_path",
+        "load_targets",
+        "_target_of",
+        "check_problems",
+        "_focus_ids",
+        "_rows_in",
+        "_points"
+      ],
+      "classes": [
+        "Looks",
+        "LookTable",
+        "Settings",
+        "_Witnesses",
+        "_Judge",
+        "_FaceGrid",
+        "_Overlay",
+        "Focus",
+        "Validation"
+      ]
+    },
+    {
+      "id": "engine/validate/diff_overlay.py",
+      "functions_count": 5,
+      "functions_sample": [
+        "_top_spots",
+        "compute_before_after_diff_overlay",
+        "write_diff_overlay_obj",
+        "restore_destroyed_facade_faces",
+        "_emit_group"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/validate/evidence.py",
+      "functions_count": 5,
+      "functions_sample": [
+        "_basis",
+        "_face_colours",
+        "render_crop",
+        "_viewers",
+        "write_evidence"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/validate/facade_integrity.py",
+      "functions_count": 4,
+      "functions_sample": [
+        "_edge_midpoints_and_lengths",
+        "_coverage_7pt",
+        "_spots_from_faces",
+        "verify_facade_and_mesh_integrity"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/validate/hole_detector.py",
+      "functions_count": 2,
+      "functions_sample": [
+        "_open_edge_records",
+        "detect_new_mesh_holes"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/validate/sampling.py",
+      "functions_count": 11,
+      "functions_sample": [
+        "_cross_and_longest_edge2",
+        "face_areas",
+        "face_normals",
+        "_lattice",
+        "face_samples",
+        "uv_at",
+        "used_bbox",
+        "bbox_centre",
+        "check_frame",
+        "recentred",
+        "__len__"
+      ],
+      "classes": [
+        "Samples"
+      ]
+    },
+    {
+      "id": "engine/validate/viewpoints.py",
+      "functions_count": 5,
+      "functions_sample": [
+        "outside_directions",
+        "pedestrian_ring",
+        "_lattice_points_in",
+        "_back_votes",
+        "interior_probes"
+      ],
+      "classes": []
+    },
+    {
+      "id": "engine/validate/visibility.py",
+      "functions_count": 15,
+      "functions_sample": [
+        "build_caster",
+        "check_caster",
+        "_rows",
+        "_side",
+        "_seen_by_directions",
+        "_seen_by_points",
+        "visible_samples",
+        "dir_cols",
+        "cam_cols",
+        "probe_cols",
+        "visible",
+        "front_seen",
+        "back_seen",
+        "seen_outside",
+        "seen_inside"
+      ],
+      "classes": [
+        "VisibleSet"
+      ]
+    },
+    {
+      "id": "engine/vis/__init__.py",
+      "functions_count": 0,
+      "functions_sample": [],
+      "classes": []
+    },
+    {
+      "id": "engine/vis/exposure.py",
+      "functions_count": 4,
+      "functions_sample": [
+        "fib_dirs",
+        "compute_side_exposure",
+        "compute_exposure",
+        "classify_exposure"
+      ],
+      "classes": []
+    },
+    {
+      "id": "tools/v2_error_handlers/assemble_campus_buildings.py",
+      "functions_count": 4,
+      "functions_sample": [
+        "_col_bbox",
+        "_aim",
+        "_render_qa_views",
+        "main"
+      ],
+      "classes": []
+    },
+    {
+      "id": "tools/v2_error_handlers/blender_lock.py",
+      "functions_count": 7,
+      "functions_sample": [
+        "_detect_running_blender",
+        "_read_lock",
+        "_is_stale",
+        "cmd_status",
+        "cmd_acquire",
+        "cmd_release",
+        "main"
+      ],
+      "classes": []
+    },
+    {
+      "id": "tools/v2_error_handlers/build_campus_building_clean_pbr.py",
+      "functions_count": 40,
+      "functions_sample": [
+        "_append_campus_pbr_materials",
+        "_enhance_amber_concrete_texture",
+        "_slot_source_key",
+        "_classify_slot_or_split",
+        "_apply_sciene_a_roof_split",
+        "_trim_main_infra_baseline_shell",
+        "_trim_and_dedupe_sciene_a_2",
+        "_add_clean_harrison_lower_retaining_wall",
+        "_snapshot_baseline_wall_candidates",
+        "_restore_main_infra_missing_baseline_walls",
+        "_load_main_infra_studio_fixed_assembly",
+        "_unify_main_infra_harrison_wall_texture",
+        "_strip_west_connector_outside_orange_outline",
+        "_clean_main_infra_2nd_floor_corner_and_pillars",
+        "_restore_stairwell_169_diagonal_plinth_and_clean_slivers",
+        "_apply_curved_pillar_smooth_shading",
+        "_set_material_preview_viewports",
+        "_remap_object_materials",
+        "_measure_mesh_stats",
+        "_count_d15_overlaps"
+      ],
+      "classes": []
+    },
+    {
+      "id": "tools/v2_error_handlers/build_gym_clean_pbr.py",
+      "functions_count": 9,
+      "functions_sample": [
+        "_find_normal_map_image",
+        "_attach_subtle_normal",
+        "_build_gym_pbr_materials",
+        "_slot_source_key",
+        "_classify_gym_material",
+        "_remap_object_materials",
+        "_aim",
+        "render_gym_qa_suite",
+        "main"
+      ],
+      "classes": []
+    },
+    {
+      "id": "tools/v2_error_handlers/h01_graft_missing_exterior.py",
+      "functions_count": 5,
+      "functions_sample": [
+        "_in_boxes",
+        "_resolve_donor_pbr_name",
+        "_ensure_mat_slot",
+        "graft_missing_exterior_for_object",
+        "run_default_archi_grafts"
+      ],
+      "classes": []
+    },
+    {
+      "id": "tools/v2_error_handlers/h02_clean_flat_walls_and_tetris_seams.py",
+      "functions_count": 7,
+      "functions_sample": [
+        "_dissolve_edges_safe",
+        "_dissolve_verts_safe",
+        "_can_merge_convex",
+        "_dissolve_convex_coplanar_batch",
+        "_is_face_concave",
+        "count_sharp_edges",
+        "clean_flat_walls_and_tetris_seams"
+      ],
+      "classes": []
+    },
+    {
+      "id": "tools/v2_error_handlers/h03_fix_zfight_and_normals.py",
+      "functions_count": 4,
+      "functions_sample": [
+        "_face_bbox",
+        "_bbox_overlap",
+        "_point_in_face",
+        "fix_zfight_and_normals"
+      ],
+      "classes": []
+    },
+    {
+      "id": "tools/v2_error_handlers/h04_local_uvs_and_solid_colors.py",
+      "functions_count": 4,
+      "functions_sample": [
+        "load_uc_tile_sizes",
+        "infer_tile_size",
+        "sync_materials_and_colorspaces",
+        "apply_local_metric_box_uvs"
+      ],
+      "classes": []
+    },
+    {
+      "id": "tools/v2_error_handlers/h05_fix_floor_slab_pokethrough.py",
+      "functions_count": 5,
+      "functions_sample": [
+        "_floor_tier",
+        "_floor_num",
+        "_pip2d",
+        "_shrink_samples",
+        "fix_floor_slab_pokethrough"
+      ],
+      "classes": [
+        "_HFace"
+      ]
+    },
+    {
+      "id": "tools/v2_error_handlers/h06_prune_trapped_wall_fins.py",
+      "functions_count": 6,
+      "functions_sample": [
+        "_build_local_26_dirs",
+        "_build_combined_bvh",
+        "_build_local_protection_fn",
+        "prune_trapped_wall_fins",
+        "prune_floor_plenum_hidden_baffles",
+        "_is_protected"
+      ],
+      "classes": []
+    },
+    {
+      "id": "tools/v2_error_handlers/run_v2_handlers.py",
+      "functions_count": 10,
+      "functions_sample": [
+        "load_building_profile",
+        "filter_target_objects",
+        "run_building_handler_chain",
+        "parse_args",
+        "world_bbox",
+        "signed_poly_area_m2",
+        "aim_cam",
+        "_find_flat_wall_shot",
+        "render_qa_suite",
+        "main"
+      ],
+      "classes": []
+    },
+    {
+      "id": "tools/v3_engine/01_triage/scan_v3_interior_defects.py",
+      "functions_count": 4,
+      "functions_sample": [
+        "_parse_args",
+        "_uv_tangent_angle_deg",
+        "scan_object",
+        "main"
+      ],
+      "classes": []
+    },
+    {
+      "id": "tools/v3_engine/02_planar_cleaner/v3_planar_line_cleaner.py",
+      "functions_count": 7,
+      "functions_sample": [
+        "_plane_basis",
+        "_safe_snap_close",
+        "_slice_hole_free_axis_aligned",
+        "_poly_to_clean_faces",
+        "clean_floor_payload",
+        "main",
+        "_add_vert"
+      ],
+      "classes": []
+    },
+    {
+      "id": "tools/v3_engine/03_corner_welder/v3_plinth_corner_sealer.py",
+      "functions_count": 3,
+      "functions_sample": [
+        "_parse_args",
+        "seal_plinth_corners",
+        "main"
+      ],
+      "classes": []
+    },
+    {
+      "id": "tools/v3_engine/04_texture_uv_auditor/v3_texture_uv_audit.py",
+      "functions_count": 4,
+      "functions_sample": [
+        "_parse_args",
+        "_uv_angle_deg",
+        "audit_and_fix_textures",
+        "main"
+      ],
+      "classes": []
+    },
+    {
+      "id": "tools/v3_engine/05_visual_qa/v3_visual_qa_runner.py",
+      "functions_count": 4,
+      "functions_sample": [
+        "_parse_args",
+        "_look_at",
+        "_ensure_lighting_and_cam",
+        "main"
+      ],
+      "classes": []
+    },
+    {
+      "id": "tools/v3_engine/06_ledger/ingest_defect_dataset.py",
+      "functions_count": 6,
+      "functions_sample": [
+        "_compute_dhash",
+        "_hamming",
+        "init_and_ingest",
+        "query_text",
+        "match_image",
+        "main"
+      ],
+      "classes": []
+    },
+    {
+      "id": "tools/v3_engine/run_v3_floor_pilot.py",
+      "functions_count": 5,
+      "functions_sample": [
+        "_d_env",
+        "_run_blender",
+        "_write_blender_bridge_scripts",
+        "_score_images",
+        "main"
+      ],
+      "classes": []
+    },
+    {
+      "id": "api/routers/docs.py",
+      "functions_count": 6,
+      "functions_sample": [
+        "validation_file",
+        "read_validation",
+        "_write_validation",
+        "get_doc_image",
+        "get_validation",
+        "put_verdict"
+      ],
+      "classes": [
+        "VerdictIn"
+      ]
+    },
+    {
+      "id": "api/routers/errors.py",
+      "functions_count": 4,
+      "functions_sample": [
+        "errors_file",
+        "write_errors",
+        "compute_errors",
+        "get_errors"
+      ],
+      "classes": []
+    },
+    {
+      "id": "api/routers/fixes.py",
+      "functions_count": 2,
+      "functions_sample": [
+        "get_fix_run",
+        "get_guard_image"
+      ],
+      "classes": []
+    },
+    {
+      "id": "api/routers/models.py",
+      "functions_count": 3,
+      "functions_sample": [
+        "list_models",
+        "get_model",
+        "import_model_endpoint"
+      ],
+      "classes": []
+    },
+    {
+      "id": "api/routers/source.py",
+      "functions_count": 1,
+      "functions_sample": [
+        "list_source_files"
+      ],
+      "classes": []
+    },
+    {
+      "id": "api/routers/v3_engine.py",
+      "functions_count": 7,
+      "functions_sample": [
+        "_d_env",
+        "get_floor_audit",
+        "get_floors_ledger",
+        "get_blender_lock_status",
+        "get_loop_state",
+        "run_pilot_floor",
+        "get_qa_image"
+      ],
+      "classes": [
+        "PilotRequest"
+      ]
+    },
+    {
+      "id": "api/routers/versions.py",
+      "functions_count": 11,
+      "functions_sample": [
+        "meshbuf_cache_file",
+        "_is_valid_meshbuf_format",
+        "_meshbuf_response",
+        "_sanitize_filename",
+        "get_version",
+        "get_meshbuf",
+        "get_texture",
+        "get_version_asset",
+        "get_version_face",
+        "get_version_run",
+        "run_fix_pipeline"
+      ],
+      "classes": []
+    }
+  ],
+  "edges": [
+    {
+      "source": "engine/campus/bpy_apply_repaired_floors_to_staging.py",
+      "target": "bmesh",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/bpy_apply_repaired_floors_to_staging.py",
+      "target": "bpy",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/census.py",
+      "target": "engine.campus.inventory",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/census.py",
+      "target": "engine.campus.materials",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/census.py",
+      "target": "engine.campus.winprobe",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/census.py",
+      "target": "engine.detectors.errors",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/census.py",
+      "target": "engine.io.obj_reader",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/census.py",
+      "target": "engine.io.protected",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/census.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/error_export.py",
+      "target": "engine.campus.census",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/error_export.py",
+      "target": "engine.campus.inventory",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/error_export.py",
+      "target": "engine.campus.materials",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/error_export.py",
+      "target": "engine.campus.pixfont",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/error_export.py",
+      "target": "engine.io.protected",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/error_export.py",
+      "target": "engine.io.skp_writer",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/groups.py",
+      "target": "engine.io.protected",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/inventory.py",
+      "target": "engine.io.obj_reader",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/inventory.py",
+      "target": "engine.io.protected",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/inventory.py",
+      "target": "engine.io.snapshot",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/inventory.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/materials.py",
+      "target": "engine.campus.source",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/materials.py",
+      "target": "engine.io.mtl",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/skp_check.py",
+      "target": "engine.io",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/skp_check.py",
+      "target": "engine.io.obj_reader",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/skp_check.py",
+      "target": "engine.io.protected",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/skp_check.py",
+      "target": "engine.io.snapshot",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/source.py",
+      "target": "engine.io.mtl",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/source.py",
+      "target": "engine.io.protected",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/source.py",
+      "target": "engine.io.snapshot",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/unit_before.py",
+      "target": "engine.campus.error_export",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/unit_before.py",
+      "target": "engine.io.mtl",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/unit_before.py",
+      "target": "engine.io.obj_reader",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/unit_before.py",
+      "target": "engine.io.obj_writer",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/unit_before.py",
+      "target": "engine.io.protected",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/unit_before.py",
+      "target": "engine.io.snapshot",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/campus/unit_before.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.campus",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.campus.census",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.campus.checkpoint_push",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.campus.error_export",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.campus.groups",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.campus.inventory",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.campus.materials",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.campus.source",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.campus.unit_before",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.campus.winprobe",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.decide",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.decide.floor_gate",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.decide.jev",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.decide.pilot",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.decide.remote",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.detectors.errors",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.fixes.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.guard.compare",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.guard.qa_render",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.guard.render",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.guard.views",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.io.mtl",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.io.obj_reader",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.io.obj_writer",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.io.protected",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.io.skp_writer",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.io.snapshot",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.repair.kernel",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.repair.types",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.site_judge",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.topo.adjacency",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.topo.edges",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.topo.weld",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.validate.checks",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/cli.py",
+      "target": "engine.validate.evidence",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/decide/floor_gate.py",
+      "target": "engine.decide",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/decide/floor_gate.py",
+      "target": "engine.decide.jev",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/decide/pilot.py",
+      "target": "engine.campus.inventory",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/decide/pilot.py",
+      "target": "engine.decide.jev",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/decide/pilot.py",
+      "target": "engine.io.protected",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/decide/pilot_import.py",
+      "target": "engine.decide",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/decide/pilot_import.py",
+      "target": "engine.decide.jev",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/decide/pilot_import.py",
+      "target": "engine.decide.pilot",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/decide/pilot_import.py",
+      "target": "engine.decide.remote",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/decide/providers.py",
+      "target": "engine.decide",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/decide/providers.py",
+      "target": "engine.decide.decider",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/decide/remote.py",
+      "target": "engine.decide",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/decide/remote.py",
+      "target": "engine.decide.jev",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/decide/wire.py",
+      "target": "engine.decide.jev",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/detectors/errors.py",
+      "target": "engine.detectors.fragments",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/detectors/errors.py",
+      "target": "engine.fixes.orient",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/detectors/errors.py",
+      "target": "engine.fixes.overlap",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/detectors/errors.py",
+      "target": "engine.fixes.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/detectors/errors.py",
+      "target": "engine.guard.views",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/detectors/errors.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/detectors/errors.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/detectors/errors.py",
+      "target": "engine.topo.edges",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/detectors/errors.py",
+      "target": "engine.vis.exposure",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/detectors/folds.py",
+      "target": "engine.topo.adjacency",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/detectors/folds.py",
+      "target": "shapely",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/detectors/fragments.py",
+      "target": "engine.topo.adjacency",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/building_repair.py",
+      "target": "engine.fixes.merge",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/building_repair.py",
+      "target": "engine.fixes.patch_protect",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/building_repair.py",
+      "target": "engine.fixes.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/building_repair.py",
+      "target": "engine.fixes.remove",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/building_repair.py",
+      "target": "engine.io.mtl",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/building_repair.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/building_repair.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/building_repair.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/building_repair.py",
+      "target": "engine.topo.planes",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/building_repair.py",
+      "target": "engine.validate.diff_overlay",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/building_repair.py",
+      "target": "engine.validate.facade_integrity",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/building_repair.py",
+      "target": "engine.vis.exposure",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/building_repair.py",
+      "target": "shapely",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/building_repair.py",
+      "target": "shapely.geometry",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/building_repair.py",
+      "target": "shapely.ops",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/merge.py",
+      "target": "engine.fixes.overlap",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/merge.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/merge.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/merge.py",
+      "target": "engine.topo.adjacency",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/merge.py",
+      "target": "engine.topo.edges",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/merge.py",
+      "target": "engine.topo.planes",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/merge.py",
+      "target": "shapely",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/orient.py",
+      "target": "engine.guard.views",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/orient.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/orient.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/orient.py",
+      "target": "engine.topo.adjacency",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/orient.py",
+      "target": "engine.topo.edges",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/orient.py",
+      "target": "engine.topo.planes",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/orient.py",
+      "target": "shapely",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/overlap.py",
+      "target": "engine.fixes.remove",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/overlap.py",
+      "target": "engine.guard.compare",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/overlap.py",
+      "target": "engine.guard.views",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/overlap.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/overlap.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/overlap.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/overlap.py",
+      "target": "engine.topo.adjacency",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/overlap.py",
+      "target": "engine.topo.planes",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/overlap.py",
+      "target": "shapely",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/patch_protect.py",
+      "target": "engine.fixes.building_repair",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/patch_protect.py",
+      "target": "engine.fixes.remove",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/patch_protect.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/patch_protect.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/patch_protect.py",
+      "target": "engine.topo.adjacency",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/patch_protect.py",
+      "target": "engine.topo.edges",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/patch_protect.py",
+      "target": "engine.topo.planes",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/pipeline.py",
+      "target": "engine.detectors.folds",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/pipeline.py",
+      "target": "engine.detectors.fragments",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/pipeline.py",
+      "target": "engine.fixes.merge",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/pipeline.py",
+      "target": "engine.fixes.orient",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/pipeline.py",
+      "target": "engine.fixes.overlap",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/pipeline.py",
+      "target": "engine.fixes.remove",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/pipeline.py",
+      "target": "engine.fixes.solidify",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/pipeline.py",
+      "target": "engine.guard.compare",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/pipeline.py",
+      "target": "engine.guard.piece_rays",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/pipeline.py",
+      "target": "engine.guard.views",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/pipeline.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/pipeline.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/pipeline.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/pipeline.py",
+      "target": "engine.topo.edges",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/pipeline.py",
+      "target": "engine.topo.weld",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/pipeline.py",
+      "target": "engine.vis.exposure",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/remove.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/smooth_plane_dissolve.py",
+      "target": "engine.fixes.remove",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/smooth_plane_dissolve.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/smooth_plane_dissolve.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/smooth_plane_dissolve.py",
+      "target": "engine.topo.planes",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/smooth_plane_dissolve.py",
+      "target": "shapely",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/smooth_plane_dissolve.py",
+      "target": "shapely.geometry",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/smooth_plane_dissolve.py",
+      "target": "shapely.ops",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/solidify.py",
+      "target": "engine.fixes.merge",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/solidify.py",
+      "target": "engine.guard.compare",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/solidify.py",
+      "target": "engine.guard.views",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/solidify.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/solidify.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/solidify.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/solidify.py",
+      "target": "engine.topo.planes",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/solidify.py",
+      "target": "engine.topo.weld",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/solidify.py",
+      "target": "engine.vis.exposure",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/fixes/solidify.py",
+      "target": "shapely",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/guard/compare.py",
+      "target": "engine.guard.views",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/guard/compare.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/guard/piece_rays.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/guard/qa_render.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/guard/qa_render.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/guard/render.py",
+      "target": "engine.guard.compare",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/guard/views.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/io/obj_reader.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/io/obj_writer.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/io/skp_reader.py",
+      "target": "engine.campus.winprobe",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/io/skp_reader.py",
+      "target": "engine.io.protected",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/io/skp_reader.py",
+      "target": "engine.io.skp_writer",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/io/skp_writer.py",
+      "target": "engine.io.mtl",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/io/skp_writer.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/io/skp_writer.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/io/skp_writer.py",
+      "target": "engine.topo.adjacency",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/io/skp_writer.py",
+      "target": "engine.topo.edges",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/io/skp_writer.py",
+      "target": "engine.topo.weld",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/io/snapshot.py",
+      "target": "engine.io.mtl",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/io/snapshot.py",
+      "target": "engine.io.obj_reader",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/io/snapshot.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/pipeline.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/pipeline.py",
+      "target": "engine.topo.adjacency",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/pipeline.py",
+      "target": "engine.topo.edges",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/pipeline.py",
+      "target": "engine.topo.planes",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/pipeline.py",
+      "target": "engine.topo.weld",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/rays/caster.py",
+      "target": "trimesh",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/rays/caster.py",
+      "target": "trimesh.ray.ray_pyembree",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/repair/engines/legacy.py",
+      "target": "engine.fixes.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/repair/engines/legacy.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/repair/engines/legacy.py",
+      "target": "engine.repair.types",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/repair/kernel.py",
+      "target": "engine.cli",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/repair/kernel.py",
+      "target": "engine.fixes.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/repair/kernel.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/repair/kernel.py",
+      "target": "engine.repair.engines.legacy",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/repair/kernel.py",
+      "target": "engine.repair.types",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/repair/types.py",
+      "target": "engine.fixes.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/repair/types.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/site_judge.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/site_judge.py",
+      "target": "engine.validate.checks",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/site_judge.py",
+      "target": "engine.validate.sampling",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/site_judge.py",
+      "target": "engine.validate.viewpoints",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/site_judge.py",
+      "target": "engine.validate.visibility",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/fixtures/build.py",
+      "target": "engine.io.obj_reader",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/fixtures/build.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/fixtures/build.py",
+      "target": "shapely",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/skp_scene.py",
+      "target": "engine.io.skp_writer",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_blender_staging.py",
+      "target": "engine.campus.blender_staging",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_building_repair.py",
+      "target": "engine.fixes.building_repair",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_building_repair.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_building_repair.py",
+      "target": "engine.topo.planes",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_campus_census.py",
+      "target": "engine.campus.census",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_campus_census.py",
+      "target": "engine.cli",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_campus_census.py",
+      "target": "engine.detectors.errors",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_campus_census.py",
+      "target": "engine.io.obj_writer",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_campus_census.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_campus_groups.py",
+      "target": "engine.campus.groups",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_campus_inventory.py",
+      "target": "engine.campus",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_campus_inventory.py",
+      "target": "engine.cli",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_campus_inventory.py",
+      "target": "engine.io.snapshot",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_campus_inventory.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_campus_looks.py",
+      "target": "engine.campus.census",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_campus_looks.py",
+      "target": "engine.campus.materials",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_campus_looks.py",
+      "target": "engine.detectors.errors",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_campus_looks.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_campus_materials.py",
+      "target": "engine.campus",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_campus_materials.py",
+      "target": "engine.campus.materials",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_campus_materials.py",
+      "target": "engine.cli",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_campus_materials.py",
+      "target": "engine.io.mtl",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_campus_source.py",
+      "target": "engine.campus.source",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_campus_source.py",
+      "target": "engine.io.snapshot",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_caster.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_caster.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_census_materials_message.py",
+      "target": "engine.campus.census",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_census_materials_message.py",
+      "target": "engine.detectors.errors",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_census_materials_message.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_checkpoint_push.py",
+      "target": "engine.campus.checkpoint_push",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_cli.py",
+      "target": "engine",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_cli.py",
+      "target": "engine.cli",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_cli.py",
+      "target": "engine.fixes.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_cli.py",
+      "target": "engine.guard.compare",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_cli.py",
+      "target": "engine.guard.qa_render",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_cli.py",
+      "target": "engine.io.obj_reader",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_cli.py",
+      "target": "engine.io.obj_writer",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_cli.py",
+      "target": "engine.io.skp_writer",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_cli.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_cli.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_cli_validate_sites.py",
+      "target": "engine",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_cli_validate_sites.py",
+      "target": "engine.fixes.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_cli_validate_sites.py",
+      "target": "engine.repair.engines.legacy",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_cli_validate_sites.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_cli_validate_sites.py",
+      "target": "engine.tests.test_cli",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_decide_jev.py",
+      "target": "engine.decide",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_decide_jev.py",
+      "target": "engine.decide.jev",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_decide_pilot.py",
+      "target": "engine",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_decide_pilot.py",
+      "target": "engine.decide",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_decide_pilot.py",
+      "target": "engine.decide.jev",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_decide_pilot_import.py",
+      "target": "engine",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_decide_pilot_import.py",
+      "target": "engine.decide",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_decide_pilot_import.py",
+      "target": "engine.decide.jev",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_decide_pilot_import.py",
+      "target": "engine.tests.test_decide_remote",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_decide_providers.py",
+      "target": "engine.decide",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_decide_providers.py",
+      "target": "engine.decide.decider",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_decide_providers.py",
+      "target": "engine.decide.jev",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_decide_providers.py",
+      "target": "engine.decide.providers",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_decide_providers.py",
+      "target": "engine.decide.remote",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_decide_remote.py",
+      "target": "engine",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_decide_remote.py",
+      "target": "engine.cli",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_decide_remote.py",
+      "target": "engine.decide",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_decide_remote.py",
+      "target": "engine.decide.jev",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_decide_remote.py",
+      "target": "engine.decide.remote",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_decide_wire.py",
+      "target": "engine.decide",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_decide_wire.py",
+      "target": "engine.decide.jev",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_decider.py",
+      "target": "engine.decide.decider",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_decider_unavailable.py",
+      "target": "engine.decide.decider",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_double_layers_memory.py",
+      "target": "engine.fixes",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_double_layers_memory.py",
+      "target": "engine.fixes.overlap",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_double_layers_memory.py",
+      "target": "engine.guard.views",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_double_layers_speed.py",
+      "target": "engine.fixes.overlap",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_double_layers_speed.py",
+      "target": "engine.guard.views",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_double_layers_speed.py",
+      "target": "engine.tests.fixtures",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_error_export_cli.py",
+      "target": "engine",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_error_export_cli.py",
+      "target": "engine.campus",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_error_export_cli.py",
+      "target": "engine.io",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_error_export_cli.py",
+      "target": "engine.io.skp_writer",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_error_export_plan.py",
+      "target": "engine.campus",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_error_export_plan.py",
+      "target": "engine.campus.pixfont",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_error_export_skp.py",
+      "target": "engine.campus",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_error_export_skp.py",
+      "target": "engine.io",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_error_export_skp.py",
+      "target": "engine.io.skp_writer",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_error_export_skp.py",
+      "target": "engine.tests.test_error_export_plan",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_errors.py",
+      "target": "engine.detectors.errors",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_errors.py",
+      "target": "engine.fixes.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_errors.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_exposure.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_exposure.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_exposure.py",
+      "target": "engine.vis.exposure",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_fixtures.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_floor_gate.py",
+      "target": "engine.decide",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_floor_gate.py",
+      "target": "engine.decide.floor_gate",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_floor_gate.py",
+      "target": "engine.decide.jev",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_floor_gate.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_floor_gate.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_folds.py",
+      "target": "engine.detectors.folds",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_folds.py",
+      "target": "engine.fixes.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_folds.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_folds.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_folds.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_fragments.py",
+      "target": "engine.cli",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_fragments.py",
+      "target": "engine.detectors.fragments",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_fragments.py",
+      "target": "engine.fixes.merge",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_fragments.py",
+      "target": "engine.fixes.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_fragments.py",
+      "target": "engine.fixes.solidify",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_fragments.py",
+      "target": "engine.guard.compare",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_fragments.py",
+      "target": "engine.guard.piece_rays",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_fragments.py",
+      "target": "engine.guard.views",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_fragments.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_fragments.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_fragments.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_fragments.py",
+      "target": "engine.tests.test_cli",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_fragments.py",
+      "target": "engine.vis.exposure",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_guard.py",
+      "target": "engine.guard",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_guard.py",
+      "target": "engine.guard.compare",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_guard.py",
+      "target": "engine.guard.render",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_guard.py",
+      "target": "engine.guard.views",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_guard.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_guard.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_guard.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_guard.py",
+      "target": "engine.tests.test_guard",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_kernel_observe.py",
+      "target": "engine",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_kernel_observe.py",
+      "target": "engine.fixes.merge",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_kernel_observe.py",
+      "target": "engine.fixes.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_kernel_observe.py",
+      "target": "engine.repair.engines.legacy",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_kernel_observe.py",
+      "target": "engine.repair.kernel",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_kernel_observe.py",
+      "target": "engine.repair.types",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_kernel_observe.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_kernel_observe.py",
+      "target": "engine.tests.test_cli",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_kernel_site_checks.py",
+      "target": "engine.fixes.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_kernel_site_checks.py",
+      "target": "engine.repair.engines.legacy",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_kernel_site_checks.py",
+      "target": "engine.repair.kernel",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_kernel_site_checks.py",
+      "target": "engine.repair.types",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_kernel_site_checks.py",
+      "target": "engine.site_judge",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_kernel_site_checks.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_kernel_site_checks.py",
+      "target": "engine.tests.test_validate_checks",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_kernel_site_checks.py",
+      "target": "engine.tests.test_validate_mutations",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_merge.py",
+      "target": "engine.fixes",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_merge.py",
+      "target": "engine.fixes.merge",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_merge.py",
+      "target": "engine.io.obj_reader",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_merge.py",
+      "target": "engine.io.obj_writer",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_merge.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_merge.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_merge.py",
+      "target": "engine.topo.weld",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_merge.py",
+      "target": "shapely",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_meshbuf.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_meshbuf.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_meshbuf.py",
+      "target": "engine.transport.meshbuf",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_mtl.py",
+      "target": "engine.io.mtl",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_obj_reader.py",
+      "target": "engine.io.obj_reader",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_obj_writer.py",
+      "target": "engine.fixes.merge",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_obj_writer.py",
+      "target": "engine.io.obj_reader",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_obj_writer.py",
+      "target": "engine.io.obj_writer",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_obj_writer.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_obj_writer.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_orient.py",
+      "target": "engine.fixes.orient",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_orient.py",
+      "target": "engine.guard.views",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_orient.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_orient.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_orient.py",
+      "target": "engine.vis.exposure",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_overlap.py",
+      "target": "engine.fixes",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_overlap.py",
+      "target": "engine.fixes.merge",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_overlap.py",
+      "target": "engine.fixes.overlap",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_overlap.py",
+      "target": "engine.guard.views",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_overlap.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_overlap.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_overlap.py",
+      "target": "engine.tests.fixtures",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_overlap.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_piece_rays.py",
+      "target": "engine.detectors.fragments",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_piece_rays.py",
+      "target": "engine.fixes.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_piece_rays.py",
+      "target": "engine.guard.piece_rays",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_piece_rays.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_piece_rays.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_piece_rays.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_piece_rays.py",
+      "target": "engine.vis.exposure",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_pipeline.py",
+      "target": "engine.fixes.merge",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_pipeline.py",
+      "target": "engine.fixes.orient",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_pipeline.py",
+      "target": "engine.fixes.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_pipeline.py",
+      "target": "engine.fixes.remove",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_pipeline.py",
+      "target": "engine.guard.compare",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_pipeline.py",
+      "target": "engine.guard.views",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_pipeline.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_pipeline.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_pipeline.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_pipeline.py",
+      "target": "engine.vis.exposure",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_pixfont.py",
+      "target": "engine.campus",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_qa_render.py",
+      "target": "engine.guard.qa_render",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_qa_render.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_refuse_protected.py",
+      "target": "engine",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_refuse_protected.py",
+      "target": "engine.campus",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_refuse_protected.py",
+      "target": "engine.campus.census",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_refuse_protected.py",
+      "target": "engine.campus.inventory",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_refuse_protected.py",
+      "target": "engine.io",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_refuse_protected.py",
+      "target": "engine.io.protected",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_regions.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_regions.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_regions.py",
+      "target": "engine.topo.adjacency",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_regions.py",
+      "target": "engine.topo.edges",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_regions.py",
+      "target": "engine.topo.planes",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_regions.py",
+      "target": "engine.topo.weld",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_remove.py",
+      "target": "engine.fixes.remove",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_remove.py",
+      "target": "engine.io.obj_reader",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_remove.py",
+      "target": "engine.io.obj_writer",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_remove.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_repair_types.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_repair_types.py",
+      "target": "engine.repair.types",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_repair_types.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_repair_uv.py",
+      "target": "engine.repair.types",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_repair_uv.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_repair_uv_observer.py",
+      "target": "engine.repair.engines.legacy",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_repair_uv_observer.py",
+      "target": "engine.repair.types",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_repair_uv_observer.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_repair_uv_observer.py",
+      "target": "engine.tests.test_repair_uv",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_site_attribution.py",
+      "target": "engine.site_judge",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_site_attribution.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_site_attribution.py",
+      "target": "engine.tests.test_validate_checks",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_site_attribution.py",
+      "target": "engine.tests.test_validate_mutations",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_site_judge.py",
+      "target": "engine.repair",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_site_judge.py",
+      "target": "engine.site_judge",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_site_judge.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_site_judge.py",
+      "target": "engine.tests.test_validate_checks",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_site_judge.py",
+      "target": "engine.tests.test_validate_mutations",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_site_judge.py",
+      "target": "engine.validate.checks",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_site_judge_cover.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_site_judge_cover.py",
+      "target": "engine.site_judge",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_site_judge_cover.py",
+      "target": "engine.tests.test_validate_checks",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_skp_check.py",
+      "target": "engine",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_skp_check.py",
+      "target": "engine.campus",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_skp_check.py",
+      "target": "engine.io",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_skp_check.py",
+      "target": "engine.io.skp_writer",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_skp_check.py",
+      "target": "engine.io.snapshot",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_skp_check.py",
+      "target": "engine.tests.skp_scene",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_skp_reader.py",
+      "target": "engine.fixes.merge",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_skp_reader.py",
+      "target": "engine.io",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_skp_reader.py",
+      "target": "engine.io.skp_writer",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_skp_reader.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_skp_reader.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_skp_reader.py",
+      "target": "engine.tests.skp_scene",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_skp_writer.py",
+      "target": "engine.fixes.merge",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_skp_writer.py",
+      "target": "engine.io",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_skp_writer.py",
+      "target": "engine.io.mtl",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_skp_writer.py",
+      "target": "engine.io.skp_writer",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_skp_writer.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_skp_writer.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_skp_writer.py",
+      "target": "engine.topo.edges",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_snapshot.py",
+      "target": "engine.io.snapshot",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_solidify.py",
+      "target": "engine.fixes.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_solidify.py",
+      "target": "engine.fixes.solidify",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_solidify.py",
+      "target": "engine.guard.compare",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_solidify.py",
+      "target": "engine.guard.views",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_solidify.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_solidify.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_solidify.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_solidify.py",
+      "target": "engine.topo.planes",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_solidify.py",
+      "target": "engine.topo.weld",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_solidify.py",
+      "target": "engine.vis.exposure",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_solidify.py",
+      "target": "shapely",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_t_vertex_search.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_t_vertex_search.py",
+      "target": "engine.topo.adjacency",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_t_vertex_search.py",
+      "target": "engine.topo.weld",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_topo_basics.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_topo_basics.py",
+      "target": "engine.topo.adjacency",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_topo_basics.py",
+      "target": "engine.topo.weld",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_topology_memo.py",
+      "target": "engine.fixes.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_topology_memo.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_topology_memo.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_unit_before.py",
+      "target": "engine",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_unit_before.py",
+      "target": "engine.campus.unit_before",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_unit_before.py",
+      "target": "engine.io.mtl",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_unit_before.py",
+      "target": "engine.io.obj_reader",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_unit_before.py",
+      "target": "engine.io.snapshot",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_checks.py",
+      "target": "engine.campus",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_checks.py",
+      "target": "engine.cli",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_checks.py",
+      "target": "engine.detectors.errors",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_checks.py",
+      "target": "engine.io",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_checks.py",
+      "target": "engine.io.mtl",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_checks.py",
+      "target": "engine.io.obj_writer",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_checks.py",
+      "target": "engine.io.snapshot",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_checks.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_checks.py",
+      "target": "engine.validate",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_checks.py",
+      "target": "engine.validate.checks",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_checks.py",
+      "target": "engine.validate.evidence",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_checks.py",
+      "target": "engine.validate.sampling",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_checks.py",
+      "target": "engine.validate.viewpoints",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_checks.py",
+      "target": "engine.validate.visibility",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_core.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_core.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_core.py",
+      "target": "engine.validate",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_core.py",
+      "target": "engine.validate.sampling",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_core.py",
+      "target": "engine.validate.viewpoints",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_core.py",
+      "target": "engine.validate.visibility",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_focus.py",
+      "target": "engine.detectors.errors",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_focus.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_focus.py",
+      "target": "engine.tests.test_validate_checks",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_focus.py",
+      "target": "engine.tests.test_validate_mutations",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_focus.py",
+      "target": "engine.validate",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_focus.py",
+      "target": "engine.validate.checks",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_mutations.py",
+      "target": "engine.tests.fixtures.build",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_mutations.py",
+      "target": "engine.tests.test_validate_checks",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/tests/test_validate_targets_shape.py",
+      "target": "engine.validate.checks",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/topo/edges.py",
+      "target": "engine.topo.adjacency",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/topo/planes.py",
+      "target": "engine.topo.adjacency",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/checks.py",
+      "target": "engine.detectors.errors",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/checks.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/checks.py",
+      "target": "engine.validate.sampling",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/checks.py",
+      "target": "engine.validate.viewpoints",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/checks.py",
+      "target": "engine.validate.visibility",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/diff_overlay.py",
+      "target": "engine.detectors.errors",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/diff_overlay.py",
+      "target": "engine.fixes.patch_protect",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/diff_overlay.py",
+      "target": "engine.fixes.remove",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/diff_overlay.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/diff_overlay.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/diff_overlay.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/diff_overlay.py",
+      "target": "engine.topo.planes",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/diff_overlay.py",
+      "target": "engine.validate",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/diff_overlay.py",
+      "target": "engine.validate.facade_integrity",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/diff_overlay.py",
+      "target": "engine.validate.hole_detector",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/diff_overlay.py",
+      "target": "engine.vis.exposure",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/diff_overlay.py",
+      "target": "shapely.geometry",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/evidence.py",
+      "target": "engine.validate.checks",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/evidence.py",
+      "target": "engine.validate.sampling",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/evidence.py",
+      "target": "engine.validate.visibility",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/facade_integrity.py",
+      "target": "engine.detectors.errors",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/facade_integrity.py",
+      "target": "engine.fixes.patch_protect",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/facade_integrity.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/facade_integrity.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/facade_integrity.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/facade_integrity.py",
+      "target": "engine.topo.adjacency",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/facade_integrity.py",
+      "target": "engine.topo.edges",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/facade_integrity.py",
+      "target": "engine.topo.planes",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/facade_integrity.py",
+      "target": "engine.validate",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/facade_integrity.py",
+      "target": "engine.vis.exposure",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/hole_detector.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/hole_detector.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/hole_detector.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/hole_detector.py",
+      "target": "engine.topo.adjacency",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/hole_detector.py",
+      "target": "engine.topo.edges",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/hole_detector.py",
+      "target": "engine.topo.planes",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/hole_detector.py",
+      "target": "engine.validate",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/hole_detector.py",
+      "target": "engine.vis.exposure",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/sampling.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/viewpoints.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/viewpoints.py",
+      "target": "engine.validate.sampling",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/viewpoints.py",
+      "target": "engine.validate.visibility",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/visibility.py",
+      "target": "engine.model",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/visibility.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/validate/visibility.py",
+      "target": "engine.validate.sampling",
+      "relation": "imports"
+    },
+    {
+      "source": "engine/vis/exposure.py",
+      "target": "engine.rays.caster",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v2_error_handlers/assemble_campus_buildings.py",
+      "target": "bmesh",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v2_error_handlers/assemble_campus_buildings.py",
+      "target": "bpy",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v2_error_handlers/build_campus_building_clean_pbr.py",
+      "target": "bmesh",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v2_error_handlers/build_campus_building_clean_pbr.py",
+      "target": "bpy",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v2_error_handlers/build_gym_clean_pbr.py",
+      "target": "bmesh",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v2_error_handlers/build_gym_clean_pbr.py",
+      "target": "bpy",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v2_error_handlers/h01_graft_missing_exterior.py",
+      "target": "bmesh",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v2_error_handlers/h01_graft_missing_exterior.py",
+      "target": "bpy",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v2_error_handlers/h02_clean_flat_walls_and_tetris_seams.py",
+      "target": "bmesh",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v2_error_handlers/h02_clean_flat_walls_and_tetris_seams.py",
+      "target": "bpy",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v2_error_handlers/h03_fix_zfight_and_normals.py",
+      "target": "bmesh",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v2_error_handlers/h03_fix_zfight_and_normals.py",
+      "target": "bpy",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v2_error_handlers/h04_local_uvs_and_solid_colors.py",
+      "target": "bmesh",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v2_error_handlers/h04_local_uvs_and_solid_colors.py",
+      "target": "bpy",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v2_error_handlers/h05_fix_floor_slab_pokethrough.py",
+      "target": "bmesh",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v2_error_handlers/h05_fix_floor_slab_pokethrough.py",
+      "target": "bpy",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v2_error_handlers/h06_prune_trapped_wall_fins.py",
+      "target": "bmesh",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v2_error_handlers/h06_prune_trapped_wall_fins.py",
+      "target": "bpy",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v2_error_handlers/run_v2_handlers.py",
+      "target": "bmesh",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v2_error_handlers/run_v2_handlers.py",
+      "target": "bpy",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v3_engine/01_triage/scan_v3_interior_defects.py",
+      "target": "bmesh",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v3_engine/01_triage/scan_v3_interior_defects.py",
+      "target": "bpy",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v3_engine/02_planar_cleaner/v3_planar_line_cleaner.py",
+      "target": "shapely.geometry",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v3_engine/02_planar_cleaner/v3_planar_line_cleaner.py",
+      "target": "shapely.ops",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v3_engine/03_corner_welder/v3_plinth_corner_sealer.py",
+      "target": "bmesh",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v3_engine/03_corner_welder/v3_plinth_corner_sealer.py",
+      "target": "bpy",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v3_engine/04_texture_uv_auditor/v3_texture_uv_audit.py",
+      "target": "bmesh",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v3_engine/04_texture_uv_auditor/v3_texture_uv_audit.py",
+      "target": "bpy",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v3_engine/05_visual_qa/v3_visual_qa_runner.py",
+      "target": "bpy",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v3_engine/06_ledger/ingest_defect_dataset.py",
+      "target": "cv2",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v3_engine/run_v3_floor_pilot.py",
+      "target": "cv2",
+      "relation": "imports"
+    },
+    {
+      "source": "tools/v3_engine/run_v3_floor_pilot.py",
+      "target": "skimage.metrics",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/docs.py",
+      "target": "api.settings",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/errors.py",
+      "target": "api.db",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/errors.py",
+      "target": "api.models",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/errors.py",
+      "target": "api.settings",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/errors.py",
+      "target": "engine.detectors.errors",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/errors.py",
+      "target": "engine.fixes.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/errors.py",
+      "target": "engine.io.obj_reader",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/fixes.py",
+      "target": "api.db",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/fixes.py",
+      "target": "api.models",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/fixes.py",
+      "target": "api.schemas",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/fixes.py",
+      "target": "api.settings",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/models.py",
+      "target": "api.db",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/models.py",
+      "target": "api.models",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/models.py",
+      "target": "api.schemas",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/models.py",
+      "target": "api.services.importer",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/models.py",
+      "target": "api.settings",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/models.py",
+      "target": "engine.io.snapshot",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/source.py",
+      "target": "api.schemas",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/source.py",
+      "target": "api.services.importer",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/source.py",
+      "target": "api.settings",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/source.py",
+      "target": "engine.io.snapshot",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/versions.py",
+      "target": "api.db",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/versions.py",
+      "target": "api.models",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/versions.py",
+      "target": "api.routers.errors",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/versions.py",
+      "target": "api.schemas",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/versions.py",
+      "target": "api.settings",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/versions.py",
+      "target": "engine.cli",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/versions.py",
+      "target": "engine.detectors.errors",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/versions.py",
+      "target": "engine.fixes.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/versions.py",
+      "target": "engine.io.mtl",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/versions.py",
+      "target": "engine.io.obj_reader",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/versions.py",
+      "target": "engine.io.obj_writer",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/versions.py",
+      "target": "engine.io.snapshot",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/versions.py",
+      "target": "engine.pipeline",
+      "relation": "imports"
+    },
+    {
+      "source": "api/routers/versions.py",
+      "target": "engine.transport.meshbuf",
+      "relation": "imports"
+    }
+  ]
+}

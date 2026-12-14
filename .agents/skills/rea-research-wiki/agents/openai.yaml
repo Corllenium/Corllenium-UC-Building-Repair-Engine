@@ -1,0 +1,4 @@
+interface:
+  display_name: "REA Research Wiki"
+  short_description: "Compile app research into a source-backed wiki"
+  default_prompt: "Use $rea-research-wiki to research the target app and update this project's wiki with evidence and unknowns."

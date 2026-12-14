@@ -1,0 +1,4 @@
+interface:
+  display_name: "Corllenium Handoff"
+  short_description: "Continue scoped work across coding tools and sessions"
+  default_prompt: "Use $corllenium-handoff to checkpoint, transfer or resume this authorized Corllenium task."

@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>EDS-GF · 3D Model Floor Plan + Studio 2D Details Pipeline Mapping Output</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 16px;
+    background: #0b1120;
+    color: #f8fafc;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  .header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 16px;
+    border-radius: 12px;
+    background: #111827;
+    border: 1px solid rgba(255,255,255,0.12);
+    margin-bottom: 14px;
+  }
+  .header h1 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 700;
+    color: #ffffff;
+  }
+  .header p {
+    margin: 4px 0 0;
+    font-size: 12px;
+    color: #94a3b8;
+  }
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .btn {
+    background: #1e293b;
+    color: #cbd5e1;
+    border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 8px;
+    padding: 7px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn.active {
+    background: rgba(14, 165, 233, 0.22);
+    color: #ffffff;
+    border-color: rgba(56, 189, 248, 0.65);
+  }
+  .grid-4 {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(220px, 1fr));
+    gap: 12px;
+  }
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(340px, 1fr));
+    gap: 14px;
+  }
+  .card {
+    background: #111827;
+    border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 10px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .card-head {
+    padding: 9px 12px;
+    background: rgba(255,255,255,0.04);
+    border-bottom: 1px solid rgba(255,255,255,0.08);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    color: #e2e8f0;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .badge {
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    background: rgba(16, 185, 129, 0.2);
+    color: #6ee7b7;
+    border: 1px solid rgba(16, 185, 129, 0.4);
+  }
+  .canvas-wrap {
+    padding: 10px;
+    background: #0f172a;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+  }
+  canvas {
+    width: 100%;
+    height: auto;
+    border-radius: 6px;
+    background: #ffffff;
+    box-shadow: 0 4px 20px rgba(0,0,0,0.35);
+  }
+  .legend {
+    margin-top: 12px;
+    padding: 12px 14px;
+    background: #111827;
+    border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 10px;
+    font-size: 12px;
+    color: #cbd5e1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    align-items: center;
+  }
+  .swatch {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+  }
+  .swatch i {
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+    display: inline-block;
+    border: 1px solid rgba(0,0,0,0.4);
+  }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>EDS First Floor (EDS-GF) · 3D Model Floor Plan + Floor Plan Generation Studio Sync Output</h1>
+      <p>Piecewise 18-Zone Room-Detail Transfer: Authoritative 3D Model Walls &amp; Columns (GF-plan.svg) + Updated Studio 2D Interior Details (MAIN KITCHEN, HAND WASHING, DISHWASHING, ELEV, DVR, DINING AREA, SANDWICH BAR)</p>
+    </div>
+    <div class="tabs">
+      <button class="btn active" id="btn-4panel" onclick="setView('4panel')">All 4 Stages Side-by-Side</button>
+      <button class="btn" id="btn-2panel" onclick="setView('2panel')">Large Output Comparison (Nodes 12/14 &amp; Node 16)</button>
+    </div>
+  </div>
+
+  <div id="viewGrid" class="grid-4">
+    <div class="card" id="card1">
+      <div class="card-head">
+        <span>1. 3D MODEL FLOOR PLAN (GF-traced)</span>
+        <span class="badge">3D Mesh Skeleton</span>
+      </div>
+      <div class="canvas-wrap"><canvas id="c1" width="646" height="980"></canvas></div>
+    </div>
+
+    <div class="card" id="card2">
+      <div class="card-head">
+        <span>2. FLOOR PLAN STUDIO 2D (UPDATED)</span>
+        <span class="badge">Source Details</span>
+      </div>
+      <div class="canvas-wrap"><canvas id="c2" width="646" height="980"></canvas></div>
+    </div>
+
+    <div class="card" id="card3">
+      <div class="card-head">
+        <span>3. NEW 3D FLOOR PLAN + 2D DETAILS (Node 14)</span>
+        <span class="badge">Piecewise Fitted</span>
+      </div>
+      <div class="canvas-wrap"><canvas id="c3" width="646" height="980"></canvas></div>
+    </div>
+
+    <div class="card" id="card4">
+      <div class="card-head">
+        <span>4. COLOR-CODED 3D PLAN + DETAILS (Node 16)</span>
+        <span class="badge">Wall-Locked Sync</span>
+      </div>
+      <div class="canvas-wrap"><canvas id="c4" width="646" height="980"></canvas></div>
+    </div>
+  </div>
+
+  <div class="legend">
+    <strong>3D-Model-Locked Room Legend (EDS-GF):</strong>
+    <span class="swatch"><i style="background:#edad7d"></i> GF-01 Main Kitchen &amp; East Kitchen</span>
+    <span class="swatch"><i style="background:#c2e5ed"></i> GF-02 Hand Washing &amp; Dishwashing Area</span>
+    <span class="swatch"><i style="background:#f4deb5"></i> GF-08/11 Upper &amp; Lower Dining Area</span>
+    <span class="swatch"><i style="background:#d1e3bd"></i> GF-09 Sandwich Bar</span>
+    <span class="swatch"><i style="background:#ffe228"></i> GF-05/06 Stairs, Foyer &amp; Elev</span>
+    <span class="swatch"><i style="background:#d6dae0"></i> GF-04/07 Elevator Lobby &amp; DVR Core</span>
+    <span class="swatch"><i style="background:#12161e"></i> Authoritative 3D Model Walls &amp; Square Columns</span>
+    <span class="swatch"><i style="background:#1c408e"></i> Transferred 2D Interior Details (Zero Wall Collisions)</span>
+  </div>
+
+<script>
+const W = 646, H = 980;
+const BASE = "https://corllenium.ai.dev-environment.site";
+
+function setView(mode) {
+  const g = document.getElementById("viewGrid");
+  const c1 = document.getElementById("card1");
+  const c2 = document.getElementById("card2");
+  document.getElementById("btn-4panel").classList.toggle("active", mode === "4panel");
+  document.getElementById("btn-2panel").classList.toggle("active", mode === "2panel");
+  if (mode === "2panel") {
+    g.className = "grid-2";
+    c1.style.display = "none";
+    c2.style.display = "none";
+  } else {
+    g.className = "grid-4";
+    c1.style.display = "flex";
+    c2.style.display = "flex";
+  }
+}
+
+function loadImg(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = url;
+  });
+}
+
+// 18-Zone Piecewise Room Mapping from Studio Source (646x980 fit) -> 3D Model Rooms (646x980)
+const ZONE_MAPS = [
+  // [name, [sx0, sy0, sx1, sy1], [dx0, dy0, dx1, dy1]] in 646x980 normalized coordinates
+  ["MAIN_KITCHEN_UPPER", [36, 26, 266, 98],   [58, 27, 301, 161]],
+  ["MAIN_KITCHEN_MAIN",  [36, 98, 266, 248],  [58, 178, 301, 333]],
+  ["DISHWASHING_AREA",   [68, 252, 224, 312], [106, 296, 282, 346]],
+  ["ELEVATOR_LOBBY",     [66, 314, 158, 378], [106, 353, 214, 382]],
+  ["ELEV_CAB",           [112, 380, 156, 424],[169, 381, 210, 426]],
+  ["LEFT_STOOLS",        [188, 346, 208, 452],[273, 382, 291, 492]],
+  ["DVR_STAIR_CORE",     [208, 302, 282, 432],[298, 372, 363, 516]],
+  ["RIGHT_STOOLS",       [282, 298, 306, 432],[370, 372, 392, 516]],
+  ["HAND_WASHING_ENTRY", [348, 24, 522, 96],  [367, 21, 547, 98]],
+  ["UPPER_RIGHT_DINING", [318, 98, 472, 535], [371, 109, 476, 541]],
+  ["RIGHT_BAY_DINING",   [412, 98, 498, 365], [501, 109, 579, 364]],
+  ["SANDWICH_BAR",       [468, 378, 532, 520],[484, 377, 559, 495]],
+  ["RIGHT_KITCHEN",      [534, 378, 576, 475],[563, 377, 585, 472]],
+  ["UPPER_LOUNGE_TABLES",[108, 434, 180, 540],[106, 434, 216, 519]],
+  ["LOWER_LEFT_DINING",  [14, 502, 180, 756], [33, 522, 248, 740]],
+  ["BOTTOM_3_STALLS",    [16, 758, 194, 818], [52, 741, 255, 776]],
+  ["LOWER_CENTER_TABLES",[270, 568, 340, 714],[279, 542, 405, 675]],
+  ["EXTERIOR_WALL_STAIR",[202, 556, 588, 922],[195, 574, 618, 958]]
+];
+
+const STUDIO_ROOMS = [
+  ["GF-01", "MAIN KITCHEN",        [237, 173, 125], [49, 11, 309, 341]],
+  ["GF-02", "HAND WASHING AREA",   [194, 229, 237], [365, 11, 549, 102]],
+  ["GF-03", "DISHWASHING AREA",    [194, 229, 237], [100, 291, 287, 350]],
+  ["GF-04", "ELEVATOR LOBBY",      [214, 218, 224], [100, 350, 214, 440]],
+  ["GF-05", "ELEV",                [255, 235, 130], [167, 378, 212, 428]],
+  ["GF-06", "STAIRS & FOYER",      [255, 226, 40],  [212, 291, 309, 430]],
+  ["GF-07", "DVR & CENTRAL STAIR", [214, 218, 224], [293, 369, 368, 520]],
+  ["GF-08", "DINING AREA (UPPER)", [244, 222, 181], [309, 102, 583, 555]],
+  ["GF-09", "SANDWICH BAR",        [209, 227, 189], [478, 372, 561, 498]],
+  ["GF-10", "KITCHEN (EAST)",      [237, 173, 125], [561, 372, 587, 473]],
+  ["GF-11", "DINING AREA (LOWER)", [244, 222, 181], [49, 428, 425, 778]]
+];
+
+async function renderAll() {
+  const [tracedImg, mergedLegImg, studioFitImg, renderImg] = await Promise.all([
+    loadImg(BASE + "/model-plans/EDS/GF-traced.png"),
+    loadImg(BASE + "/model-plans/EDS/GF-merged.png"),
+    loadImg(BASE + "/model-plans/EDS/GF-colour-sheet-fit.png"),
+    loadImg(BASE + "/model-renders/EDS/GF.png")
+  ]);
+
+  // Extract authoritative 3D Model Walls & Columns from mergedLegImg (black pixels < 48)
+  const offM = document.createElement("canvas");
+  offM.width = W; offM.height = H;
+  const ctxM = offM.getContext("2d");
+  ctxM.drawImage(mergedLegImg, 0, 0, W, H);
+  const mData = ctxM.getImageData(0, 0, W, H).data;
+
+  // Extract 3D Traced wireframe
+  const offT = document.createElement("canvas");
+  offT.width = W; offT.height = H;
+  const ctxT = offT.getContext("2d");
+  ctxT.drawImage(tracedImg, 0, 0, W, H);
+  const tData = ctxT.getImageData(0, 0, W, H).data;
+
+  // Extract Studio 2D Plan (GF-colour-sheet-fit.png has the exact Studio 2D plan in 646x980!)
+  const offS = document.createElement("canvas");
+  offS.width = W; offS.height = H;
+  const ctxS = offS.getContext("2d");
+  ctxS.drawImage(studioFitImg, 0, 0, W, H);
+  const sData = ctxS.getImageData(0, 0, W, H).data;
+
+  // Extract 3D Render silhouette for building floor plate mask
+  const offR = document.createElement("canvas");
+  offR.width = W; offR.height = H;
+  const ctxR = offR.getContext("2d");
+  ctxR.drawImage(renderImg, 0, 0, W, H);
+  const rData = ctxR.getImageData(0, 0, W, H).data;
+  const bgR = rData[0], bgG = rData[1], bgB = rData[2];
+
+  const isWall3D = new Uint8Array(W * H);
+  const isWallGuard = new Uint8Array(W * H);
+  const isPlate3D = new Uint8Array(W * H);
+
+  for (let i = 0; i < W * H; i++) {
+    const p = i * 4;
+    if (mData[p] < 50 && mData[p+1] < 50 && mData[p+2] < 50) {
+      isWall3D[i] = 1;
+    }
+    const dr = Math.max(Math.abs(rData[p] - bgR), Math.abs(rData[p+1] - bgG), Math.abs(rData[p+2] - bgB));
+    if (dr > 12 && i < W * 790) {
+      isPlate3D[i] = 1;
+    }
+  }
+
+  // Dilate 3D walls by 2px for collision guard so transferred furniture/labels never touch a 3D wall/column
+  for (let y = 2; y < H - 2; y++) {
+    for (let x = 2; x < W - 2; x++) {
+      const idx = y * W + x;
+      if (isWall3D[idx]) {
+        for (let dy = -2; dy <= 2; dy++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            isWallGuard[(y + dy) * W + (x + dx)] = 1;
+          }
+        }
+      }
+    }
+  }
+
+  // Detect Studio 2D ink vs thick outer walls in sData
+  const isStudioInk = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) {
+    const p = i * 4;
+    const lum = 0.299 * sData[p] + 0.587 * sData[p+1] + 0.114 * sData[p+2];
+    if (lum < 145) isStudioInk[i] = 1;
+  }
+  // Identify thick solid wall blocks in Studio 2D (3x3 all ink) so we only transfer interior details!
+  const isStudioThick = new Uint8Array(W * H);
+  for (let y = 2; y < H - 2; y++) {
+    for (let x = 2; x < W - 2; x++) {
+      let all = 1;
+      for (let dy = -2; dy <= 2 && all; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          if (!isStudioInk[(y + dy) * W + (x + dx)]) { all = 0; break; }
+        }
+      }
+      if (all) isStudioThick[y * W + x] = 1;
+    }
+  }
+
+  // PANEL 1: Pure 3D Model Floor Plan (Authoritative 3D Walls, Columns & Stairs)
+  const c1 = document.getElementById("c1").getContext("2d");
+  const img1 = c1.createImageData(W, H);
+  for (let i = 0; i < W * H; i++) {
+    const p = i * 4;
+    if (isWall3D[i]) {
+      img1.data[p] = 18; img1.data[p+1] = 22; img1.data[p+2] = 30; img1.data[p+3] = 255;
+    } else if (tData[p] < 225) {
+      img1.data[p] = 100; img1.data[p+1] = 116; img1.data[p+2] = 139; img1.data[p+3] = 255;
+    } else if (isPlate3D[i]) {
+      img1.data[p] = 248; img1.data[p+1] = 250; img1.data[p+2] = 252; img1.data[p+3] = 255;
+    } else {
+      img1.data[p] = 255; img1.data[p+1] = 255; img1.data[p+2] = 255; img1.data[p+3] = 255;
+    }
+  }
+  c1.putImageData(img1, 0, 0);
+
+  // PANEL 2: Studio 2D Floor Plan (Clean B&W from Studio source)
+  const c2 = document.getElementById("c2").getContext("2d");
+  const img2 = c2.createImageData(W, H);
+  for (let i = 0; i < W * H; i++) {
+    const p = i * 4;
+    if (isStudioInk[i]) {
+      img2.data[p] = 24; img2.data[p+1] = 30; img2.data[p+2] = 42; img2.data[p+3] = 255;
+    } else {
+      img2.data[p] = 255; img2.data[p+1] = 255; img2.data[p+2] = 255; img2.data[p+3] = 255;
+    }
+  }
+  c2.putImageData(img2, 0, 0);
+
+  // Piecewise 18-Zone Transfer of Studio 2D Interior Details into 3D Model Rooms
+  const transferredDetail = new Uint8Array(W * H);
+  for (const [zName, [sx0, sy0, sx1, sy1], [dx0, dy0, dx1, dy1]] of ZONE_MAPS) {
+    const sw = Math.max(1, sx1 - sx0), sh = Math.max(1, sy1 - sy0);
+    const dw = Math.max(1, dx1 - dx0), dh = Math.max(1, dy1 - dy0);
+    const allowThick = zName.includes("EXTERIOR");
+    for (let dy = 0; dy < dh; dy++) {
+      const ty = dy0 + dy;
+      if (ty < 0 || ty >= H) continue;
+      const sy = Math.min(H - 1, Math.max(0, Math.round(sy0 + (dy / dh) * sh)));
+      for (let dx = 0; dx < dw; dx++) {
+        const tx = dx0 + dx;
+        if (tx < 0 || tx >= W) continue;
+        const sx = Math.min(W - 1, Math.max(0, Math.round(sx0 + (dx / dw) * sw)));
+        const sIdx = sy * W + sx;
+        const dIdx = ty * W + tx;
+        if (isStudioInk[sIdx] && (allowThick || !isStudioThick[sIdx]) && !isWallGuard[dIdx]) {
+          transferredDetail[dIdx] = 1;
+        }
+      }
+    }
+  }
+
+  // PANEL 3: New Recreated 3D Floor Plan + Transferred 2D Interior Details (Node 12/14 Merged & Polished)
+  const c3 = document.getElementById("c3").getContext("2d");
+  const img3 = c3.createImageData(W, H);
+  for (let i = 0; i < W * H; i++) {
+    const p = i * 4;
+    if (isWall3D[i]) {
+      img3.data[p] = 15; img3.data[p+1] = 20; img3.data[p+2] = 28; img3.data[p+3] = 255;
+    } else if (transferredDetail[i]) {
+      img3.data[p] = 28; img3.data[p+1] = 64; img3.data[p+2] = 142; img3.data[p+3] = 255;
+    } else if (tData[p] < 220) {
+      img3.data[p] = 120; img3.data[p+1] = 132; img3.data[p+2] = 150; img3.data[p+3] = 255;
+    } else if (isPlate3D[i]) {
+      img3.data[p] = 250; img3.data[p+1] = 251; img3.data[p+2] = 253; img3.data[p+3] = 255;
+    } else {
+      img3.data[p] = 255; img3.data[p+1] = 255; img3.data[p+2] = 255; img3.data[p+3] = 255;
+    }
+  }
+  c3.putImageData(img3, 0, 0);
+
+  // PANEL 4: Color-Coded 3D Model Floor Plan + Transferred 2D Interior Details (Node 16 Sync)
+  const roomWashR = new Uint8Array(W * H).fill(255);
+  const roomWashG = new Uint8Array(W * H).fill(255);
+  const roomWashB = new Uint8Array(W * H).fill(255);
+  for (let i = 0; i < W * H; i++) {
+    if (isPlate3D[i]) {
+      roomWashR[i] = 244; roomWashG[i] = 222; roomWashB[i] = 181;
+    }
+  }
+  for (const [, , [rr, rg, rb], [bx0, by0, bx1, by1]] of STUDIO_ROOMS) {
+    for (let y = by0; y < by1 && y < H; y++) {
+      for (let x = bx0; x < bx1 && x < W; x++) {
+        const idx = y * W + x;
+        if (isPlate3D[idx] && !isWall3D[idx]) {
+          roomWashR[idx] = rr; roomWashG[idx] = rg; roomWashB[idx] = rb;
+        }
+      }
+    }
+  }
+
+  const c4 = document.getElementById("c4").getContext("2d");
+  const img4 = c4.createImageData(W, H);
+  for (let i = 0; i < W * H; i++) {
+    const p = i * 4;
+    if (isWall3D[i]) {
+      img4.data[p] = 15; img4.data[p+1] = 20; img4.data[p+2] = 28; img4.data[p+3] = 255;
+    } else if (transferredDetail[i]) {
+      img4.data[p] = 24; img4.data[p+1] = 48; img4.data[p+2] = 108; img4.data[p+3] = 255;
+    } else if (tData[p] < 215) {
+      img4.data[p] = 95; img4.data[p+1] = 105; img4.data[p+2] = 120; img4.data[p+3] = 255;
+    } else {
+      img4.data[p] = roomWashR[i]; img4.data[p+1] = roomWashG[i]; img4.data[p+2] = roomWashB[i]; img4.data[p+3] = 255;
+    }
+  }
+  c4.putImageData(img4, 0, 0);
+}
+
+renderAll();
+</script>
+</body>
+</html>

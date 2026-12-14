@@ -1,0 +1,21 @@
+# Machine-readable safety policy for UC Building Repair continuous loop (checked via bin/loop-eng.ps1 gate check).
+version: 1
+
+denylist:
+  - "**/.env"
+  - "**/.env.*"
+  - "**/private/**"
+  - "**/secrets/**"
+  - "**/credentials/**"
+  - "engine/guard/**"
+  - "**/engine/guard/**"
+  - "engine/validate/facade_integrity.py"
+  - "**/UC-ENVIRONMENT-MASTER.blend"
+  - "**/*CHECKPOINT-17*"
+  - "**/.github/workflows/**"
+
+# Escalate to human review when a single repair cycle touches more than 10 files.
+maxFiles: 10
+
+# Auto-merge is completely disabled (human approval required for any merge to main).
+autoMergeAllowlist: []

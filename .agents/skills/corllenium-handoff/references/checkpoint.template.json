@@ -1,0 +1,78 @@
+{
+  "schemaVersion": 1,
+  "recordType": "sanitized-handoff-checkpoint-template-not-a-grant",
+  "taskId": "REPLACE_WITH_AUTHORIZED_TASK",
+  "project": "REPLACE_WITH_VERIFIED_PROJECT",
+  "role": "execution",
+  "source": {
+    "repository": null,
+    "root": null,
+    "branch": null,
+    "head": null,
+    "dirtyFileHashes": {}
+  },
+  "sourceOwner": null,
+  "sourceRuntime": null,
+  "sourceSessionId": null,
+  "sourceStop": {
+    "status": "unverified",
+    "evidenceRef": null
+  },
+  "target": {
+    "runtime": null,
+    "sessionMode": "new",
+    "exactSessionId": null,
+    "profileBindingRef": null
+  },
+  "model": {
+    "requested": null,
+    "requestedEffort": null,
+    "effective": null,
+    "effectiveEffort": null,
+    "evidenceRef": null
+  },
+  "scope": {
+    "acceptedPlanRef": null,
+    "allowedReadPaths": [],
+    "allowedWritePaths": [],
+    "tools": [],
+    "acceptanceChecks": []
+  },
+  "completed": [],
+  "nextSteps": [],
+  "dependencies": [],
+  "checks": [
+    {
+      "name": null,
+      "commandRef": null,
+      "exitCode": null,
+      "sourceRevision": null,
+      "evidenceRef": null,
+      "observedAtUtc": null,
+      "status": "unverified"
+    }
+  ],
+  "artifacts": [
+    {
+      "path": null,
+      "sha256": null,
+      "sourceRevision": null,
+      "inspectedAtUtc": null,
+      "inspectionStatus": "unverified",
+      "savedReadback": false
+    }
+  ],
+  "unresolved": [],
+  "limits": {
+    "budgetRef": null,
+    "remainingAttempts": null,
+    "remainingReviewRounds": null
+  },
+  "ownership": {
+    "leaseId": null,
+    "status": "unverified",
+    "admissionRef": null
+  },
+  "savedAtUtc": null,
+  "status": "template"
+}

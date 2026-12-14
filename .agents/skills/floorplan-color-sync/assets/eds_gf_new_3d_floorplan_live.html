@@ -1,0 +1,586 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>New EDS-GF 3D Model Floor Plan (2D Vector, Color-Coded & 3D Render Drape)</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 14px;
+    background: #090d16;
+    color: #f8fafc;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  .bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 16px;
+    border-radius: 10px;
+    background: #111827;
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    margin-bottom: 12px;
+  }
+  .bar h1 { margin: 0; font-size: 15px; font-weight: 700; color: #fff; }
+  .bar p { margin: 3px 0 0; font-size: 11.5px; color: #94a3b8; }
+  .btns { display: flex; flex-wrap: wrap; gap: 6px; }
+  .btn {
+    background: #1e293b;
+    color: #e2e8f0;
+    border: 1px solid rgba(255,255,255,0.16);
+    border-radius: 7px;
+    padding: 6px 11px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn.active {
+    background: rgba(14, 165, 233, 0.28);
+    color: #fff;
+    border-color: #38bdf8;
+  }
+  .grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(280px, 1fr));
+    gap: 12px;
+  }
+  .grid-1 {
+    display: grid;
+    grid-template-columns: minmax(480px, 860px);
+    justify-content: center;
+    gap: 14px;
+  }
+  .card {
+    background: #111827;
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 10px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .card-h {
+    padding: 9px 12px;
+    background: rgba(255,255,255,0.04);
+    border-bottom: 1px solid rgba(255,255,255,0.08);
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #f1f5f9;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .tag {
+    padding: 2px 8px;
+    border-radius: 99px;
+    font-size: 10px;
+    font-weight: 700;
+    background: rgba(16, 185, 129, 0.2);
+    color: #6ee7b7;
+    border: 1px solid rgba(16, 185, 129, 0.4);
+  }
+  .cwrap {
+    padding: 10px;
+    background: #0f172a;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+  }
+  canvas {
+    width: 100%;
+    height: auto;
+    border-radius: 6px;
+    background: #ffffff;
+    box-shadow: 0 6px 24px rgba(0,0,0,0.45);
+  }
+</style>
+</head>
+<body>
+
+<div class="bar">
+  <div>
+    <h1>New EDS-GF 3D Model Floor Plan · Real 3D Mesh Walls (GF-plan.svg) + Reconstructed Interior Details</h1>
+    <p>Exact 2048 × 3105 3D Model Coordinate Frame: Real 3D walls, columns &amp; stairs + vector-crisp Main Kitchen, Hand Washing, Dishwashing, Elev, DVR, Dining Tables, Sandwich Bar &amp; 3 Stalls</p>
+  </div>
+  <div class="btns">
+    <button class="btn active" id="bAll" onclick="showTab('all')">All 3 Views Side-by-Side</button>
+    <button class="btn" id="bBW" onclick="showTab('bw')">1. New 3D Floor Plan (Clean 2D B&amp;W)</button>
+    <button class="btn" id="bCol" onclick="showTab('col')">2. New 3D Floor Plan (Color-Coded)</button>
+    <button class="btn" id="b3D" onclick="showTab('3d')">3. Draped on 3D Model Render (Eds_1st_Floor_obj)</button>
+  </div>
+</div>
+
+<div id="grid" class="grid-3">
+  <div class="card" id="pBW">
+    <div class="card-h">
+      <span>1. NEW 3D MODEL FLOOR PLAN (CLEAN 2D B&amp;W)</span>
+      <span class="tag">Real 3D Walls + Vector Details</span>
+    </div>
+    <div class="cwrap"><canvas id="cBW" width="1024" height="1552"></canvas></div>
+  </div>
+
+  <div class="card" id="pCol">
+    <div class="card-h">
+      <span>2. NEW 3D MODEL FLOOR PLAN (COLOR-CODED)</span>
+      <span class="tag">Node 16 Wall-Locked Wash</span>
+    </div>
+    <div class="cwrap"><canvas id="cCol" width="1024" height="1552"></canvas></div>
+  </div>
+
+  <div class="card" id="p3D">
+    <div class="card-h">
+      <span>3. NEW FLOOR PLAN ON 3D MODEL RENDER</span>
+      <span class="tag">Eds_1st_Floor_obj Drape</span>
+    </div>
+    <div class="cwrap"><canvas id="c3D" width="1024" height="1552"></canvas></div>
+  </div>
+</div>
+
+<script>
+// Exact half-scale of 2048x3105 -> 1024x1552 (divide 2048x3105 coordinates by 2)
+const W = 1024, H = 1552;
+const S = 0.5; // Scale factor from 2048x3105 to 1024x1552
+const BASE = "https://corllenium.ai.dev-environment.site";
+
+function showTab(mode) {
+  const g = document.getElementById("grid");
+  const pBW = document.getElementById("pBW");
+  const pCol = document.getElementById("pCol");
+  const p3D = document.getElementById("p3D");
+  for (const [id, m] of [["bAll","all"],["bBW","bw"],["bCol","col"],["b3D","3d"]]) {
+    document.getElementById(id).classList.toggle("active", mode === m);
+  }
+  if (mode === "all") {
+    g.className = "grid-3";
+    pBW.style.display = "flex";
+    pCol.style.display = "flex";
+    p3D.style.display = "flex";
+  } else {
+    g.className = "grid-1";
+    pBW.style.display = mode === "bw" ? "flex" : "none";
+    pCol.style.display = mode === "col" ? "flex" : "none";
+    p3D.style.display = mode === "3d" ? "flex" : "none";
+  }
+}
+
+function loadImg(url) {
+  return new Promise((resolve, reject) => {
+    const im = new Image();
+    im.crossOrigin = "anonymous";
+    im.onload = () => resolve(im);
+    im.onerror = reject;
+    im.src = url;
+  });
+}
+
+// Draw 4-seater diamond table in 2048x3105 coordinates (auto-scaled by S=0.5)
+function drawTable4(ctx, x2k, y2k, sz2k = 28, stroke = "#1e293b", fill = "#ffffff") {
+  const cx = x2k * S, cy = y2k * S, size = sz2k * S;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.strokeStyle = stroke;
+  ctx.fillStyle = fill;
+  ctx.lineWidth = 1.6;
+  const cDist = size * 0.82;
+  const cSize = size * 0.48;
+  for (const [ax, ay] of [[-1,-1],[1,-1],[-1,1],[1,1]]) {
+    ctx.save();
+    ctx.translate(ax * cDist, ay * cDist);
+    ctx.rotate(Math.PI / 4);
+    ctx.fillRect(-cSize/2, -cSize/2, cSize, cSize);
+    ctx.strokeRect(-cSize/2, -cSize/2, cSize, cSize);
+    ctx.restore();
+  }
+  ctx.rotate(Math.PI / 4);
+  ctx.fillRect(-size/2, -size/2, size, size);
+  ctx.strokeRect(-size/2, -size/2, size, size);
+  ctx.restore();
+}
+
+function drawStools(ctx, x2k, y0_2k, y1_2k, count, r2k = 10.5) {
+  ctx.save();
+  ctx.strokeStyle = "#1e293b";
+  ctx.fillStyle = "#ffffff";
+  ctx.lineWidth = 1.6;
+  for (let i = 0; i < count; i++) {
+    const yy = (y0_2k + (i + 0.5) * ((y1_2k - y0_2k) / count)) * S;
+    ctx.beginPath();
+    ctx.arc(x2k * S, yy, r2k * S, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawStairFlight(ctx, x0, y0, x1, y1, dir = "vertical", treads = 10) {
+  ctx.save();
+  ctx.fillStyle = "#ffffff";
+  ctx.strokeStyle = "#1e293b";
+  ctx.lineWidth = 1.6;
+  ctx.fillRect(x0*S, y0*S, (x1-x0)*S, (y1-y0)*S);
+  ctx.strokeRect(x0*S, y0*S, (x1-x0)*S, (y1-y0)*S);
+  for (let i = 1; i < treads; i++) {
+    if (dir === "vertical") {
+      const yy = (y0 + (i / treads) * (y1 - y0)) * S;
+      ctx.beginPath(); ctx.moveTo(x0*S, yy); ctx.lineTo(x1*S, yy); ctx.stroke();
+    } else {
+      const xx = (x0 + (i / treads) * (x1 - x0)) * S;
+      ctx.beginPath(); ctx.moveTo(xx, y0*S); ctx.lineTo(xx, y1*S); ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function drawStoveIsland2k(ctx, x, y, w, h) {
+  ctx.save();
+  ctx.fillStyle = "#ffffff";
+  ctx.strokeStyle = "#1e293b";
+  ctx.lineWidth = 1.8;
+  ctx.fillRect(x*S, y*S, w*S, h*S);
+  ctx.strokeRect(x*S, y*S, w*S, h*S);
+  const midY = (y + h/2) * S;
+  ctx.beginPath(); ctx.moveTo(x*S, midY); ctx.lineTo((x+w)*S, midY); ctx.stroke();
+  const bx = (x + w * 0.68) * S;
+  ctx.beginPath(); ctx.moveTo(bx, y*S); ctx.lineTo(bx, (y+h)*S); ctx.stroke();
+  ctx.lineWidth = 1.0;
+  for (let gx = (x + 14)*S; gx < bx - 6; gx += 7) {
+    ctx.beginPath(); ctx.moveTo(gx, (y+6)*S); ctx.lineTo(gx, (y+h-6)*S); ctx.stroke();
+  }
+  ctx.lineWidth = 1.5;
+  for (const cx of [x + w*0.78, x + w*0.91]) {
+    const cy = y + h*0.26;
+    ctx.beginPath(); ctx.arc(cx*S, cy*S, 14*S, 0, Math.PI*2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx*S, cy*S, 5*S, 0, Math.PI*2); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawDoor2k(ctx, hx, hy, r, a0, a1) {
+  ctx.save();
+  ctx.strokeStyle = "#1e293b";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(hx*S, hy*S);
+  ctx.lineTo((hx + r*Math.cos(a0))*S, (hy + r*Math.sin(a0))*S);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(hx*S, hy*S, r*S, a0, a1, false);
+  ctx.stroke();
+  ctx.restore();
+}
+
+// Draw all reconstructed interior details inside the exact 2048x3105 3D Model rooms!
+function drawInteriorDetails2k(ctx, isWall3D) {
+  function rect2k(x, y, w, h, fill = "#ffffff") {
+    ctx.fillStyle = fill;
+    ctx.strokeStyle = "#1e293b";
+    ctx.lineWidth = 1.6;
+    ctx.fillRect(x*S, y*S, w*S, h*S);
+    ctx.strokeRect(x*S, y*S, w*S, h*S);
+  }
+
+  function safeTable(x2k, y2k) {
+    // Check 18px radius in 1024x1552 for any real 3D Model wall/column pixel
+    const cx = Math.round(x2k * S), cy = Math.round(y2k * S);
+    for (let dy = -16; dy <= 16; dy += 4) {
+      for (let dx = -16; dx <= 16; dx += 4) {
+        const nx = cx + dx, ny = cy + dy;
+        if (nx >= 0 && nx < W && ny >= 0 && ny < H) {
+          if (isWall3D[ny * W + nx]) return;
+        }
+      }
+    }
+    drawTable4(ctx, x2k, y2k, 27);
+  }
+
+  // 1. MAIN KITCHEN (Upper Bay [156..980, 34..540] & Main Bay [156..980, 540..924])
+  rect2k(185, 58, 720, 48); // Top counter bank
+  rect2k(185, 210, 42, 260); // Upper-left wall counter
+  rect2k(185, 575, 42, 240); // Lower-left wall prep & sink counter
+  rect2k(285, 225, 38, 195); // Vertical prep island
+  // Stove Island 1 (in Upper Bay to the right of column [406..504, 212..310])
+  drawStoveIsland2k(ctx, 535, 205, 285, 165);
+  // Stove Island 2 (in Main Bay to the right of central column [498..596, 680..780])
+  drawStoveIsland2k(ctx, 618, 605, 255, 165);
+  // Right servery counter line ([895..955, 240..880])
+  rect2k(896, 255, 56, 610);
+  for (let sy = 285; sy < 830; sy += 58) {
+    rect2k(904, sy, 40, 42);
+  }
+  // Bottom Kitchen dual double-sink counter above Dishwashing ([320..860, 845..908])
+  rect2k(325, 848, 530, 54);
+  for (const sx of [430, 585]) {
+    rect2k(sx, 856, 115, 38);
+  }
+  drawDoor2k(ctx, 880, 590, 48, Math.PI, Math.PI*1.5);
+
+  // 2. DISHWASHING AREA ([316..910, 924..1110])
+  rect2k(335, 938, 520, 45);
+  rect2k(490, 942, 95, 36);
+  drawDoor2k(ctx, 780, 1102, 52, Math.PI, Math.PI*1.5);
+
+  // 3. ELEVATOR LOBBY & ELEV ([316..720, 1110..1396], Cab [530..672, 1200..1358])
+  rect2k(538, 1208, 126, 142);
+  rect2k(550, 1220, 102, 118);
+  ctx.beginPath();
+  ctx.moveTo(550*S, 1220*S); ctx.lineTo(652*S, 1338*S);
+  ctx.moveTo(652*S, 1220*S); ctx.lineTo(550*S, 1338*S);
+  ctx.stroke();
+  drawDoor2k(ctx, 385, 1185, 52, 0, Math.PI/2);
+
+  // 4. CENTRAL STAIRS, RAMP & DVR CORE ([930..1166, 1170..1650]) + STOOLS
+  drawStairFlight(ctx, 730, 1165, 922, 1348, "vertical", 9);
+  drawStairFlight(ctx, 946, 1360, 1148, 1635, "vertical", 10);
+  // Left Bar Counter + 7 Stools (West of Central Stair Wall at x=930)
+  rect2k(896, 1360, 24, 285);
+  drawStools(ctx, 874, 1365, 1640, 7, 11);
+  // Right Bar Counter + 12 Stools (East of Central Stair Wall at x=1166)
+  rect2k(1172, 1180, 24, 455);
+  drawStools(ctx, 1216, 1185, 1630, 12, 11);
+
+  // 5. HAND WASHING AREA & TOP-RIGHT DOUBLE DOORS ([1156..1850, 34..324])
+  rect2k(1168, 52, 330, 210);
+  drawDoor2k(ctx, 1545, 265, 58, -Math.PI/2, 0);
+  drawDoor2k(ctx, 1662, 265, 58, Math.PI, Math.PI*1.5);
+
+  // 6. UPPER-RIGHT & CENTRAL DINING AREA (4-Seater Diamond Tables avoiding 3D Columns!)
+  for (const ry of [385, 485, 585, 685, 785, 885, 985, 1085]) {
+    for (const cx of [1220, 1315, 1410, 1505, 1600, 1695]) {
+      if (ry > 920 && cx < 1300) continue;
+      safeTable(cx, ry);
+    }
+  }
+  // Middle Canteen Dining Tables (between DVR stools x=1240 and Sandwich Bar x=1516)
+  for (const ry of [1225, 1325, 1425, 1525]) {
+    for (const cx of [1315, 1415]) {
+      safeTable(cx, ry);
+    }
+  }
+  for (const ry of [1625, 1715]) {
+    for (const cx of [1265, 1365, 1465, 1565]) {
+      safeTable(cx, ry);
+    }
+  }
+
+  // 7. SANDWICH BAR ([1516..1780, 1180..1580]) & EAST KITCHEN ([1780..1860, 1180..1500])
+  rect2k(1540, 1505, 220, 56);
+  rect2k(1532, 1340, 48, 115);
+  drawDoor2k(ctx, 1615, 1188, 54, 0, Math.PI/2);
+  rect2k(1805, 1210, 42, 265);
+
+  // 8. LOWER-LEFT DINING AREA ([156..930, 1356..2466]), STOOL COUNTER, WINDOW STOOLS & 3 STALLS
+  // Upper-left table group (below Elevator Lobby)
+  for (const ry of [1435, 1530, 1625]) {
+    for (const cx of [430, 530, 630, 730]) {
+      safeTable(cx, ry);
+    }
+  }
+  // Main lower-left dining tables
+  for (const ry of [1760, 1860, 1960, 2060, 2160, 2255]) {
+    for (const cx of [275, 385, 575]) {
+      safeTable(cx, ry);
+    }
+  }
+  // Vertical Bar Counter + 7 Stools in Lower-Left Dining
+  rect2k(655, 1765, 36, 485);
+  drawStools(ctx, 712, 1775, 2240, 7, 11.5);
+  // 8 Window Stools along West exterior wall
+  drawStools(ctx, 122, 1750, 2265, 8, 11.5);
+  // Lower-Center 2x4 Dining Tables (below DVR core)
+  for (const ry of [1755, 1855, 1955, 2055]) {
+    for (const cx of [985, 1105]) {
+      safeTable(cx, ry);
+    }
+  }
+  // 3 Bottom-Left Food Stalls ([175..805, 2325..2455])
+  for (const kx of [190, 405, 620]) {
+    rect2k(kx, 2330, 165, 118);
+    rect2k(kx + 16, 2345, 133, 44);
+    rect2k(kx + 16, 2400, 60, 36);
+    rect2k(kx + 88, 2400, 60, 36);
+  }
+
+  // 9. BOTTOM-RIGHT EXTERIOR ANGLED RETAINING WALL & STAIRCASE
+  ctx.save();
+  ctx.fillStyle = "#475569";
+  ctx.strokeStyle = "#0f172a";
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(816*S, 2860*S);
+  ctx.lineTo(1610*S, 2560*S);
+  ctx.lineTo(1910*S, 1990*S);
+  ctx.lineTo(1880*S, 1972*S);
+  ctx.lineTo(1585*S, 2530*S);
+  ctx.lineTo(802*S, 2825*S);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.translate(1765*S, 2150*S);
+  ctx.rotate(-0.98);
+  drawStairFlight(ctx, -95, -55, 95, 55, "horizontal", 9);
+  ctx.restore();
+
+  // 10. ARCHITECTURAL ROOM LABELS (Centered in Real 3D Model Rooms)
+  ctx.save();
+  ctx.textAlign = "center";
+  function labelPill(txt1, txt2, x2k, y2k) {
+    const x = x2k * S, y = y2k * S;
+    ctx.font = "700 12px 'Segoe UI', Arial, sans-serif";
+    const w = Math.max(ctx.measureText(txt1).width, txt2 ? ctx.measureText(txt2).width : 0) + 14;
+    const h = txt2 ? 30 : 18;
+    ctx.fillStyle = "rgba(255,255,255,0.88)";
+    ctx.strokeStyle = "rgba(15,23,42,0.45)";
+    ctx.lineWidth = 1;
+    ctx.fillRect(x - w/2, y - h/2, w, h);
+    ctx.strokeRect(x - w/2, y - h/2, w, h);
+    ctx.fillStyle = "#0f172a";
+    if (txt2) {
+      ctx.fillText(txt1, x, y - 3);
+      ctx.fillText(txt2, x, y + 11);
+    } else {
+      ctx.fillText(txt1, x, y + 4);
+    }
+  }
+  labelPill("MAIN KITCHEN", "", 720, 480);
+  labelPill("HAND WASHING", "AREA", 1335, 155);
+  labelPill("DISHWASHING AREA", "", 595, 1035);
+  labelPill("ELEVATOR", "LOBBY", 445, 1155);
+  labelPill("ELEV", "", 601, 1280);
+  labelPill("DVR", "", 1048, 1290);
+  labelPill("DINING AREA", "", 1460, 635);
+  labelPill("DINING AREA", "", 430, 1910);
+  labelPill("SANDWICH", "BAR", 1648, 1445);
+  ctx.restore();
+}
+
+// Room color definitions in 2048x3105 3D Model coordinates
+const ROOM_WASHES_2K = [
+  [156, 34, 980, 924,   [237, 173, 125]], // Main Kitchen (Upper & Main)
+  [1156, 34, 1740, 324, [194, 229, 237]], // Hand Washing Area
+  [316, 924, 910, 1110, [194, 229, 237]], // Dishwashing Area
+  [316, 1110, 720, 1396,[214, 218, 224]], // Elevator Lobby
+  [530, 1200, 672, 1358,[255, 235, 130]], // ELEV
+  [672, 924, 980, 1365, [255, 226, 40]],  // Stairs & Foyer
+  [930, 1170, 1166,1650,[214, 218, 224]], // DVR & Central Stair Core
+  [980, 324, 1850, 1760,[244, 222, 181]], // Upper & Central Dining Area
+  [1516,1180, 1780,1580,[209, 227, 189]], // Sandwich Bar
+  [1780,1180, 1860,1500,[237, 173, 125]], // East Kitchen
+  [156, 1356, 1346,2466,[244, 222, 181]]  // Lower-Left & Lower-Center Dining Area
+];
+
+async function init() {
+  const [tracedIm, mergedIm, renderIm] = await Promise.all([
+    loadImg(BASE + "/model-plans/EDS/GF-traced.png"),
+    loadImg(BASE + "/model-plans/EDS/GF-merged.png"),
+    loadImg(BASE + "/model-renders/EDS/GF.png")
+  ]);
+
+  const offM = document.createElement("canvas");
+  offM.width = W; offM.height = H;
+  const ctxM = offM.getContext("2d");
+  ctxM.drawImage(mergedIm, 0, 0, W, H);
+  const mData = ctxM.getImageData(0, 0, W, H).data;
+
+  const offT = document.createElement("canvas");
+  offT.width = W; offT.height = H;
+  const ctxT = offT.getContext("2d");
+  ctxT.drawImage(tracedIm, 0, 0, W, H);
+  const tData = ctxT.getImageData(0, 0, W, H).data;
+
+  const offR = document.createElement("canvas");
+  offR.width = W; offR.height = H;
+  const ctxR = offR.getContext("2d");
+  ctxR.drawImage(renderIm, 0, 0, W, H);
+  const rData = ctxR.getImageData(0, 0, W, H).data;
+  const bgR = rData[0], bgG = rData[1], bgB = rData[2];
+
+  const isWall3D = new Uint8Array(W * H);
+  const isPlate3D = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) {
+    const p = i * 4;
+    if (mData[p] < 52 && mData[p+1] < 52 && mData[p+2] < 52) {
+      isWall3D[i] = 1;
+    }
+    const diff = Math.max(Math.abs(rData[p] - bgR), Math.abs(rData[p+1] - bgG), Math.abs(rData[p+2] - bgB));
+    if (diff > 12 && i < W * 1240) {
+      isPlate3D[i] = 1;
+    }
+  }
+
+  // 1. Render Clean 2D B&W 3D Model Floor Plan (Real 3D Walls & Columns + Vector Interior Details)
+  const ctxBW = document.getElementById("cBW").getContext("2d");
+  const bwImg = ctxBW.createImageData(W, H);
+  for (let i = 0; i < W * H; i++) {
+    const p = i * 4;
+    if (isWall3D[i]) {
+      bwImg.data[p] = 18; bwImg.data[p+1] = 22; bwImg.data[p+2] = 30; bwImg.data[p+3] = 255;
+    } else if (tData[p] < 225) {
+      bwImg.data[p] = 110; bwImg.data[p+1] = 122; bwImg.data[p+2] = 138; bwImg.data[p+3] = 255;
+    } else {
+      bwImg.data[p] = 255; bwImg.data[p+1] = 255; bwImg.data[p+2] = 255; bwImg.data[p+3] = 255;
+    }
+  }
+  ctxBW.putImageData(bwImg, 0, 0);
+  drawInteriorDetails2k(ctxBW, isWall3D);
+
+  // 2. Render Color-Coded 3D Model Floor Plan (Real 3D Walls & Columns + Room Washes + Vector Interior Details)
+  const ctxCol = document.getElementById("cCol").getContext("2d");
+  const colImg = ctxCol.createImageData(W, H);
+  const washR = new Uint8Array(W * H).fill(255);
+  const washG = new Uint8Array(W * H).fill(255);
+  const washB = new Uint8Array(W * H).fill(255);
+  for (let i = 0; i < W * H; i++) {
+    if (isPlate3D[i]) {
+      washR[i] = 244; washG[i] = 222; washB[i] = 181;
+    }
+  }
+  for (const [x0, y0, x1, y1, [rr, rg, rb]] of ROOM_WASHES_2K) {
+    const sx0 = Math.round(x0*S), sy0 = Math.round(y0*S), sx1 = Math.round(x1*S), sy1 = Math.round(y1*S);
+    for (let y = sy0; y < sy1 && y < H; y++) {
+      for (let x = sx0; x < sx1 && x < W; x++) {
+        const idx = y * W + x;
+        if (isPlate3D[idx] && !isWall3D[idx]) {
+          washR[idx] = rr; washG[idx] = rg; washB[idx] = rb;
+        }
+      }
+    }
+  }
+  for (let i = 0; i < W * H; i++) {
+    const p = i * 4;
+    if (isWall3D[i]) {
+      colImg.data[p] = 18; colImg.data[p+1] = 22; colImg.data[p+2] = 30; colImg.data[p+3] = 255;
+    } else if (tData[p] < 220) {
+      colImg.data[p] = 100; colImg.data[p+1] = 112; colImg.data[p+2] = 128; colImg.data[p+3] = 255;
+    } else {
+      colImg.data[p] = washR[i]; colImg.data[p+1] = washG[i]; colImg.data[p+2] = washB[i]; colImg.data[p+3] = 255;
+    }
+  }
+  ctxCol.putImageData(colImg, 0, 0);
+  drawInteriorDetails2k(ctxCol, isWall3D);
+
+  // 3. Render Draped on Real 3D Model Render (Eds_1st_Floor_obj)
+  const ctx3D = document.getElementById("c3D").getContext("2d");
+  const drImg = ctx3D.createImageData(W, H);
+  for (let i = 0; i < W * H; i++) {
+    const p = i * 4;
+    if (isWall3D[i]) {
+      drImg.data[p] = 18; drImg.data[p+1] = 22; drImg.data[p+2] = 30; drImg.data[p+3] = 255;
+    } else if (isPlate3D[i]) {
+      drImg.data[p] = Math.round(0.35 * rData[p] + 0.65 * washR[i]);
+      drImg.data[p+1] = Math.round(0.35 * rData[p+1] + 0.65 * washG[i]);
+      drImg.data[p+2] = Math.round(0.35 * rData[p+2] + 0.65 * washB[i]);
+      drImg.data[p+3] = 255;
+    } else {
+      drImg.data[p] = rData[p]; drImg.data[p+1] = rData[p+1]; drImg.data[p+2] = rData[p+2]; drImg.data[p+3] = 255;
+    }
+  }
+  ctx3D.putImageData(drImg, 0, 0);
+  drawInteriorDetails2k(ctx3D, isWall3D);
+}
+
+init();
+</script>
+</body>
+</html>

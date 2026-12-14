@@ -1,0 +1,14 @@
+{
+  "name": "uc-building-repair",
+  "displayName": "UC Building Repair Suite",
+  "description": "Specialized multi-agent UC campus building repair suite, single-owner Blender 5.1 lock rules, and continuous scheduled repair loop (Maker/Checker + 11-gate Engine V2 + visual QA).",
+  "version": "1.0.0",
+  "author": "Corllenium",
+  "homepage": "https://github.com/Corllenium/Corllenium-UC-Building-Repair-Engine",
+  "suggestedPrompts": [
+    "Run one UC building repair cycle on the top queued defect in STATE.md",
+    "Triage a new Blender 5.1 screenshot error and add it to the UC repair queue in STATE.md",
+    "Check UC repair loop status, Blender single-owner lock, and latest QA renders",
+    "Unpause or pause the continuous UC building repair schedule (loop-pause-all)"
+  ]
+}

@@ -1,0 +1,188 @@
+{
+  "name": "UC Engine V3 — Automated Per-Floor Repair Loop (Schedule + Dashboard Intake Webhook)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "uc-engine-v3-intake",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "n0-intake-webhook",
+      "name": "Dashboard Intake Webhook (/pipelines/engine-v3)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [180, 100]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "n1-schedule",
+      "name": "Hourly Repair Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [180, 260]
+    },
+    {
+      "parameters": {
+        "url": "http://127.0.0.1:8055/api/v3/state",
+        "options": {}
+      },
+      "id": "n2-check-state",
+      "name": "Check loop-pause-all",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [400, 260]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.paused }}",
+              "value2": false
+            }
+          ]
+        }
+      },
+      "id": "n3-if-active",
+      "name": "Loop Not Paused?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [620, 260]
+    },
+    {
+      "parameters": {
+        "url": "http://127.0.0.1:8055/api/v3/lock",
+        "options": {}
+      },
+      "id": "n4-check-lock",
+      "name": "Check Blender Single-Owner Lock",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [840, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.safe_for_headless_write }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "n5-if-lock-free",
+      "name": "Blender Lock Free?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1060, 200]
+    },
+    {
+      "parameters": {
+        "url": "http://127.0.0.1:8055/api/v3/audit",
+        "options": {}
+      },
+      "id": "n6-get-audit",
+      "name": "Fetch 67-Floor Severity Audit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1280, 160]
+    },
+    {
+      "parameters": {
+        "jsCode": "const floors = $json.floors || [];\nif (!floors.length) return [];\nconst top = floors[0];\nreturn [{ json: { object_name: top.name, severity_score: top.severity_score } }];"
+      },
+      "id": "n7-pick-floor",
+      "name": "Select Top Priority Floor",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1500, 160]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8055/api/v3/pilot/run",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ object_name: $json.object_name }) }}",
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "id": "n8-run-v3",
+      "name": "Run Isolated Engine V3 Floor Pass",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1720, 160]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $json.visual_qa_shaded.ssim }}",
+              "operation": "largerEqual",
+              "value2": 0.97
+            }
+          ]
+        }
+      },
+      "id": "n9-harness-gate",
+      "name": "Harness2 & SSIM >= 0.97?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1940, 160]
+    },
+    {
+      "parameters": {
+        "resume": "webhook",
+        "options": {}
+      },
+      "id": "n10-human-approval",
+      "name": "Wait for Owner Visual Approval",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [2180, 100]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { status: 'NEEDS_AGENT_RETRY', object: $json.object, ssim: $json.visual_qa_shaded?.ssim, qa_pngs: $json.qa_pngs } }];"
+      },
+      "id": "n11-escalate-fail",
+      "name": "Log Failure & Route to uc-geometry-fixer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2180, 260]
+    }
+  ],
+  "connections": {
+    "Dashboard Intake Webhook (/pipelines/engine-v3)": { "main": [[{ "node": "Check Blender Single-Owner Lock", "type": "main", "index": 0 }]] },
+    "Hourly Repair Trigger": { "main": [[{ "node": "Check loop-pause-all", "type": "main", "index": 0 }]] },
+    "Check loop-pause-all": { "main": [[{ "node": "Loop Not Paused?", "type": "main", "index": 0 }]] },
+    "Loop Not Paused?": { "main": [[{ "node": "Check Blender Single-Owner Lock", "type": "main", "index": 0 }], []] },
+    "Check Blender Single-Owner Lock": { "main": [[{ "node": "Blender Lock Free?", "type": "main", "index": 0 }]] },
+    "Blender Lock Free?": { "main": [[{ "node": "Fetch 67-Floor Severity Audit", "type": "main", "index": 0 }], []] },
+    "Fetch 67-Floor Severity Audit": { "main": [[{ "node": "Select Top Priority Floor", "type": "main", "index": 0 }]] },
+    "Select Top Priority Floor": { "main": [[{ "node": "Run Isolated Engine V3 Floor Pass", "type": "main", "index": 0 }]] },
+    "Run Isolated Engine V3 Floor Pass": { "main": [[{ "node": "Harness2 & SSIM >= 0.97?", "type": "main", "index": 0 }]] },
+    "Harness2 & SSIM >= 0.97?": {
+      "main": [
+        [{ "node": "Wait for Owner Visual Approval", "type": "main", "index": 0 }],
+        [{ "node": "Log Failure & Route to uc-geometry-fixer", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

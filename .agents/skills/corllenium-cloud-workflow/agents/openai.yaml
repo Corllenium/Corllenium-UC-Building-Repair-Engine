@@ -1,0 +1,4 @@
+interface:
+  display_name: "Corllenium cloud workflow"
+  short_description: "Route cloud code tasks and verify restoration"
+  default_prompt: "Use $corllenium-cloud-workflow to check the tools and source for this cloud task, then complete its authorized work."
