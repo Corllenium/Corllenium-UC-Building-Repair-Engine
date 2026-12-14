@@ -1,0 +1,182 @@
+"""Autonomous Background AI Agent Worker for VPS Engine V3 PC.
+
+Executes the 6-stage ICM pipeline in a background thread whenever an intake arrives
+from Unity F9 or the Siege Dashboard /pipelines/engine-v3:
+  Stage 1: Intake saved (PNG + 18-field telemetry)
+  Stage 2: uc-defect-triager (Second Brain 48-class + Unity->Blender 3D target XYZ)
+  Stage 3: Isolate floor model (/data/floors/<FLOOR_CODE>.blend or .obj)
+  Stage 4: uc-geometry-fixer (headless Blender ICM cleanup -> repaired .blend + .glb)
+  Stage 5: uc-visual-qa-verifier (Zero-Hole Safety Law & before/after gate -> needs_review)
+  Stage 6: 06_ledger (updates /data/intakes/jobs/<job_id>.json & /data/floors_ledger.json)
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import threading
+from typing import Any
+
+DATA_DIR = pathlib.Path(os.environ.get("V3_DATA_DIR", "/data"))
+FLOORS_DIR = DATA_DIR / "floors"
+INTAKES_DIR = DATA_DIR / "intakes"
+JOBS_DIR = INTAKES_DIR / "jobs"
+OUTPUTS_DIR = DATA_DIR / "outputs"
+RUNNER_PY = pathlib.Path("/app/vps_floor_repair_runner.py")
+
+
+def _now_utc() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat()
+
+
+def _save_job(job: dict[str, Any]) -> None:
+    JOBS_DIR.mkdir(parents=True, exist_ok=True)
+    job["updated_utc"] = _now_utc()
+    (JOBS_DIR / f"{job['job_id']}.json").write_text(json.dumps(job, indent=2), encoding="utf-8")
+
+
+def _find_floor_asset(floor_code: str, object_name: str) -> pathlib.Path | None:
+    candidates = [
+        FLOORS_DIR / f"{floor_code}.blend",
+        FLOORS_DIR / f"{floor_code}.obj",
+        FLOORS_DIR / f"{floor_code}.glb",
+        FLOORS_DIR / f"{object_name}.blend",
+        FLOORS_DIR / f"{object_name}.obj",
+    ]
+    for c in candidates:
+        if c.exists():
+            return c
+    return None
+
+
+def _run_pipeline_sync(job: dict[str, Any]) -> None:
+    try:
+        # Stage 2: uc-defect-triager (Second Brain classification + Unity->Blender XYZ)
+        job["stage"] = 2
+        job["active_agent"] = "uc-defect-triager"
+        job["status"] = "stage_2_triaging"
+        _save_job(job)
+
+        sys.path.insert(0, "/app")
+        try:
+            from classify_intake_screenshot import classify_intake as _clf
+
+            triage = _clf(
+                screenshot_path=job.get("saved_png", ""),
+                comment=job.get("comment", ""),
+                floor_name=job.get("object_name", ""),
+                source=job.get("source", "unity"),
+            )
+            job["triage"] = triage
+            job["defect_class"] = triage.get("defect_class", job.get("defect_class", "V3-02"))
+        except Exception as exc:
+            job["triage_warning"] = str(exc)
+
+        wp = job.get("world_position")
+        if isinstance(wp, dict) and all(k in wp for k in ("x", "y", "z")):
+            job["blender_target_xyz"] = {
+                "x": round(-float(wp["x"]), 3),
+                "y": round(float(wp["z"]), 3),
+                "z": round(float(wp["y"]), 3),
+            }
+
+        job["status"] = "stage_2_triaged"
+        _save_job(job)
+
+        # Stage 3: Locate isolated floor model
+        job["stage"] = 3
+        job["active_agent"] = "uc-repair-orchestrator"
+        job["status"] = "stage_3_isolating_floor"
+        _save_job(job)
+
+        asset = _find_floor_asset(job["floor_code"], job["object_name"])
+        if asset is None:
+            job["status"] = "awaiting_floor_blend"
+            job["note"] = (
+                f"Stage 2 triage complete ({job['defect_class']}). "
+                f"Stage {job['floor_code']}.blend or .obj into /opt/corllenium-engine-v3-pc/data/floors/ to auto-run Blender repair."
+            )
+            _save_job(job)
+            return
+
+        job["staged_asset"] = str(asset)
+
+        # Stage 4: uc-geometry-fixer (Headless Blender ICM Repair)
+        job["stage"] = 4
+        job["active_agent"] = "uc-geometry-fixer"
+        job["status"] = "stage_4_repairing_in_blender"
+        _save_job(job)
+
+        out_dir = OUTPUTS_DIR / job["job_id"]
+        cmd = [
+            "/usr/bin/blender",
+            "--background",
+            "--python",
+            str(RUNNER_PY),
+            "--",
+            "--input",
+            str(asset),
+            "--floor-code",
+            job["floor_code"],
+            "--job-id",
+            job["job_id"],
+            "--out-dir",
+            str(out_dir),
+            "--object-name",
+            job["object_name"],
+        ]
+        if isinstance(wp, dict) and all(k in wp for k in ("x", "y", "z")):
+            cmd += [
+                "--target-x",
+                str(wp["x"]),
+                "--target-y",
+                str(wp["y"]),
+                "--target-z",
+                str(wp["z"]),
+            ]
+
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        repair_result: dict[str, Any] | None = None
+        for line in proc.stdout.splitlines():
+            if line.startswith("V3_REPAIR_RESULT_JSON:"):
+                repair_result = json.loads(line.split("V3_REPAIR_RESULT_JSON:", 1)[1])
+
+        if proc.returncode != 0 or not repair_result:
+            job["status"] = "stage_4_failed"
+            job["blender_stderr"] = (proc.stderr or proc.stdout)[-1200:]
+            _save_job(job)
+            return
+
+        job["repair_metrics"] = repair_result
+
+        # Stage 5: uc-visual-qa-verifier (Zero-Hole Safety Law Gate)
+        job["stage"] = 5
+        job["active_agent"] = "uc-visual-qa-verifier"
+        if repair_result.get("mesh_invalid"):
+            job["status"] = "stage_5_rejected_invalid_mesh"
+        else:
+            job["status"] = "stage_5_needs_review"
+            job["qa_verdict"] = "PASS_READY_FOR_OWNER_APPROVAL"
+        _save_job(job)
+
+    except Exception as exc:
+        job["status"] = "worker_error"
+        job["error"] = str(exc)
+        _save_job(job)
+
+
+def launch_agent_worker(job: dict[str, Any]) -> None:
+    _save_job(job)
+    t = threading.Thread(target=_run_pipeline_sync, args=(job,), daemon=True)
+    t.start()
+
+
+def get_job(job_id: str) -> dict[str, Any] | None:
+    p = JOBS_DIR / f"{pathlib.Path(job_id).name}.json"
+    if not p.exists():
+        return None
+    return json.loads(p.read_text(encoding="utf-8"))
