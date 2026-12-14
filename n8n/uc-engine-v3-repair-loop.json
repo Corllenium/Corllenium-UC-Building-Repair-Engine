@@ -1,5 +1,7 @@
 {
+  "id": "ucEngineV3RepairLoop01",
   "name": "UC Engine V3 — Automated Per-Floor Repair Loop (Schedule + Dashboard Intake Webhook)",
+  "active": false,
   "nodes": [
     {
       "parameters": {
