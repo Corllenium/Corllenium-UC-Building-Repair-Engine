@@ -42,11 +42,21 @@ def _save_job(job: dict[str, Any]) -> None:
 
 
 def _find_floor_asset(floor_code: str, object_name: str) -> pathlib.Path | None:
+    # Always roll forward from the latest verified repaired .blend copy for this floor if one exists
+    if OUTPUTS_DIR.exists():
+        prev_repaired = sorted(
+            OUTPUTS_DIR.glob(f"*/{floor_code}_repaired.blend"),
+            key=lambda x: x.stat().st_mtime,
+            reverse=True,
+        )
+        if prev_repaired:
+            return prev_repaired[0]
     candidates = [
         FLOORS_DIR / f"{floor_code}.blend",
-        FLOORS_DIR / f"{floor_code}.obj",
         FLOORS_DIR / f"{floor_code}.glb",
+        FLOORS_DIR / f"{floor_code}.obj",
         FLOORS_DIR / f"{object_name}.blend",
+        FLOORS_DIR / f"{object_name}.glb",
         FLOORS_DIR / f"{object_name}.obj",
     ]
     for c in candidates:

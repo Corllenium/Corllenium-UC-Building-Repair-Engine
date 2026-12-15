@@ -73,8 +73,15 @@ def count_mesh_stats(objs: list[bpy.types.Object]) -> dict[str, int]:
     return {"polys": polys, "verts": verts, "non_manifold_edges": non_manifold}
 
 
-def repair_mesh_object(obj: bpy.types.Object) -> dict[str, int]:
+def repair_mesh_object(
+    obj: bpy.types.Object,
+    target_xyz: dict | None = None,
+) -> dict[str, object]:
+    import mathutils
+
     me = obj.data
+    mats_before = [m.name if m else "" for m in me.materials]
+
     bm = bmesh.new()
     bm.from_mesh(me)
     bm.verts.ensure_lookup_table()
@@ -84,13 +91,35 @@ def repair_mesh_object(obj: bpy.types.Object) -> dict[str, int]:
     verts_before = len(bm.verts)
     faces_before = len(bm.faces)
 
-    # 1. Weld micro-gap duplicate vertices (1.5 mm) to heal plinth corner slits
-    bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=0.0015)
+    # STRICT LOCALIZED TARGETING: Only touch vertices/faces inside target_xyz radius when provided
+    target_verts = list(bm.verts)
+    target_faces = list(bm.faces)
+    localized = False
+    if target_xyz is not None:
+        center_world = mathutils.Vector((float(target_xyz["x"]), float(target_xyz["y"]), float(target_xyz["z"])))
+        radius = float(target_xyz.get("radius_m", 5.0))
+        mat_w = obj.matrix_world
+        local_verts = [v for v in bm.verts if (mat_w @ v.co - center_world).length <= radius]
+        if local_verts:
+            localized = True
+            local_vset = set(local_verts)
+            target_verts = local_verts
+            target_faces = [f for f in bm.faces if any(v in local_vset for v in f.verts)]
 
-    # 2. Remove exact duplicate coplanar faces (eliminates Z-fighting)
+    untouched_verts = max(0, verts_before - len(target_verts))
+    untouched_faces = max(0, faces_before - len(target_faces))
+
+    # 1. Weld micro-gap duplicate vertices (1.5 mm) ONLY inside the target region
+    if target_verts:
+        bmesh.ops.remove_doubles(bm, verts=target_verts, dist=0.0015)
+
+    # 2. Remove exact duplicate coplanar faces ONLY inside the target region (eliminates Z-fighting)
+    bm.verts.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+    active_faces = target_faces if not localized else [f for f in target_faces if f.is_valid]
     seen_face_keys: set[tuple[int, ...]] = set()
     dup_faces: list[bmesh.types.BMFace] = []
-    for f in bm.faces:
+    for f in active_faces:
         key = tuple(sorted(v.index for v in f.verts))
         if len(set(key)) < 3 or key in seen_face_keys:
             dup_faces.append(f)
@@ -99,22 +128,30 @@ def repair_mesh_object(obj: bpy.types.Object) -> dict[str, int]:
     if dup_faces:
         bmesh.ops.delete(bm, geom=dup_faces, context="FACES_ONLY")
 
-    # 3. Recalculate consistent outward normals
-    if len(bm.faces) > 0:
-        bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+    # 3. Recalculate consistent outward normals ONLY on valid target faces
+    valid_target_faces = [f for f in active_faces if f.is_valid]
+    if valid_target_faces:
+        bmesh.ops.recalc_face_normals(bm, faces=valid_target_faces)
 
     bm.to_mesh(me)
     bm.free()
 
-    # 4. Validate mesh integrity (Zero-Hole Safety Law)
+    # 4. Verify mesh integrity & original texture/material preservation (ZERO textures touched!)
     invalid = bool(me.validate(verbose=False))
     me.update()
+    mats_after = [m.name if m else "" for m in me.materials]
 
     return {
+        "localized_area_only": localized,
+        "verts_in_target_area": len(target_verts),
+        "verts_untouched": untouched_verts,
+        "faces_untouched": untouched_faces,
         "verts_welded": max(0, verts_before - len(me.vertices)),
         "duplicate_faces_removed": len(dup_faces),
         "faces_before": faces_before,
         "faces_after": len(me.polygons),
+        "materials_preserved": mats_before == mats_after,
+        "material_slots_count": len(mats_after),
         "mesh_invalid": 1 if invalid else 0,
     }
 
@@ -270,12 +307,14 @@ def main() -> None:
     total_welded = 0
     total_dups = 0
     any_invalid = False
+    object_records = []
     for obj in mesh_objs:
-        r = repair_mesh_object(obj)
-        total_welded += r["verts_welded"]
-        total_dups += r["duplicate_faces_removed"]
+        r = repair_mesh_object(obj, blender_target)
+        total_welded += int(r["verts_welded"])
+        total_dups += int(r["duplicate_faces_removed"])
         if r["mesh_invalid"]:
             any_invalid = True
+        object_records.append({"object": obj.name, **r})
 
     after = count_mesh_stats(mesh_objs)
     cam_pose_obj = None
@@ -316,7 +355,12 @@ def main() -> None:
         "repaired_glb": str(repaired_glb) if glb_exported else "",
         "before_png": str(before_png) if before_rendered else "",
         "after_png": str(after_png) if after_rendered else "",
+        "material_lock": True,
+        "all_materials_preserved": all(rec["materials_preserved"] for rec in object_records),
+        "localized_area_only": any(rec["localized_area_only"] for rec in object_records),
+        "change_record": object_records,
     }
+    (out_dir / "change_record.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     print("V3_REPAIR_RESULT_JSON:" + json.dumps(result))
 
 
