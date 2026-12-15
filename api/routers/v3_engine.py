@@ -121,7 +121,7 @@ def toggle_loop_pause(req: TogglePauseRequest, x_v3_token: str | None = Header(d
 
 class PilotRequest(BaseModel):
     object_name: str
-    blend_path: str = r"D:\PROJECTS\06-Environment-Authoring\BLENDER\UC-Campus-Repaired-Combined-ALL8-FullCampus-v2.0.11-20261212.blend"
+    blend_path: str = r"E:\Corllenium model backup\01_DEPLOYED_PRODUCTION\01_Campus_Master_Blends\UC-Campus-v5.8.14-FullEnvironment.blend"
 
 
 @router.post("/pilot/run")
@@ -239,7 +239,7 @@ def classify_intake_endpoint(req: IntakeClassifyRequest, x_v3_token: str | None 
 
 class UnitySyncRequest(BaseModel):
     object_name: str
-    unity_dir: str = r"D:\PROJECTS\03-Corllenium-UC-Game\Assets\Models\Campus\CHTM-Fresh\CHTM_F01"
+    unity_dir: str = r"E:\Corllenium model backup\03_ENGINE_V3_WORKFLOW\03_verified_outputs"
     stem: str = ""
     fbx: bool = True
 
@@ -247,7 +247,9 @@ class UnitySyncRequest(BaseModel):
 @router.post("/floor/sync-unity")
 def sync_floor_to_unity(req: UnitySyncRequest, x_v3_token: str | None = Header(default=None)) -> dict[str, object]:
     _verify_token(x_v3_token)
-    pilot_blend = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\tmp\v3_pilot") / f"{req.object_name}_V3_Pilot_Candidate.blend"
+    pilot_blend = pathlib.Path(r"E:\Corllenium model backup\03_ENGINE_V3_WORKFLOW\02_job_workspaces") / f"{req.object_name}_V3_Pilot_Candidate.blend"
+    if not pilot_blend.exists():
+        pilot_blend = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\tmp\v3_pilot") / f"{req.object_name}_V3_Pilot_Candidate.blend"
     if not pilot_blend.exists():
         raise HTTPException(status_code=404, detail=f"Isolated pilot blend not found for {req.object_name}. Run pilot first.")
     cmd = [
