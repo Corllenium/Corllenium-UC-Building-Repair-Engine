@@ -55,6 +55,41 @@ def _find_floor_asset(floor_code: str, object_name: str) -> pathlib.Path | None:
     return None
 
 
+def _infer_floor_code_from_object(obj_name: str, fallback: str = "") -> str:
+    """Resolve canonical UC floor code from a Blender/Unity mesh object name."""
+    if not obj_name or obj_name.lower() in ("none", "unknown"):
+        return fallback
+    u = obj_name.upper()
+    if "MAIN_INFRA" in u:
+        return "MAIN_INFRA_WHOLE"
+    if "BRIDGE" in u:
+        return "SITE_BRIDGE"
+    if "COURTYARD" in u:
+        return "SITE_COURTYARD"
+    if "EMERGENCY_STAIRS" in u:
+        return "ARCH_STAIRS"
+    if "MAIN_BUILDING" in u:
+        return "MAIN_SHELL"
+    import re
+    m = re.search(r"(\d+)(?:ST|ND|RD|TH|FT|F)?", u)
+    num = int(m.group(1)) if m else None
+    if "CHTM" in u and num:
+        return f"CHTM_F{num:02d}"
+    if "BRS" in u and num:
+        return f"BRS_{num}F"
+    if "EDS" in u and num:
+        return f"EDS_{num}F"
+    if "ARCH" in u and num:
+        return f"ARCH_{num}F"
+    if "GYM" in u and num:
+        return f"GYM_{num}F"
+    if (u.startswith("PE_") or "PE_" in u) and num:
+        return f"PE_{num}F"
+    if "MAIN" in u and num:
+        return f"MAIN_{num}F"
+    return fallback
+
+
 def _run_pipeline_sync(job: dict[str, Any]) -> None:
     try:
         # Stage 2: uc-defect-triager (Second Brain classification + Unity->Blender XYZ)
@@ -85,6 +120,22 @@ def _run_pipeline_sync(job: dict[str, Any]) -> None:
                 "y": round(float(wp["z"]), 3),
                 "z": round(float(wp["y"]), 3),
             }
+
+        # Cross-floor / connecting-floor detection (standing floor vs crosshair/annotation hit floor)
+        standing_floor = str(job.get("floor_code") or "")
+        hit_floor = _infer_floor_code_from_object(str(job.get("hit_object_name") or ""), fallback=standing_floor)
+        affected: list[str] = []
+        for fc in (hit_floor, standing_floor):
+            if fc and fc not in affected:
+                affected.append(fc)
+        job["standing_floor_code"] = standing_floor
+        job["hit_floor_code"] = hit_floor
+        job["primary_repair_floor"] = hit_floor or standing_floor
+        job["affected_floors"] = affected
+        job["cross_floor"] = len(affected) > 1
+        # Target the actual floor mesh hit by the crosshair/annotation
+        if hit_floor and hit_floor != standing_floor:
+            job["floor_code"] = hit_floor
 
         job["status"] = "stage_2_triaged"
         _save_job(job)
