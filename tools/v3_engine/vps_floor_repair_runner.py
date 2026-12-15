@@ -123,6 +123,7 @@ def render_qa_snapshot(
     mesh_objs: list[bpy.types.Object],
     out_png: pathlib.Path,
     target_xyz: dict | None = None,
+    camera_pose: dict | None = None,
 ) -> bool:
     """Render a fast, pure-CPU Cycles QA PNG (zero EGL/GPU dependency on headless VPS)."""
     try:
@@ -186,8 +187,22 @@ def render_qa_snapshot(
         scene.camera = cam_obj
 
         cam_pos = center + mathutils.Vector((span * 0.65, -span * 0.65, span * 0.72))
+        look_target = center
+        if camera_pose and isinstance(camera_pose.get("position"), dict) and target_xyz:
+            # Render close-up from the exact Unity F9 camera pose (converted Unity Y-up -> Blender Z-up)
+            cp = camera_pose["position"]
+            bl_cam = mathutils.Vector((-float(cp["x"]), float(cp["z"]), float(cp["y"])))
+            bl_hit = mathutils.Vector((float(target_xyz["x"]), float(target_xyz["y"]), float(target_xyz["z"])))
+            if (bl_cam - center).length < span * 3.0 and (bl_hit - bl_cam).length > 0.2:
+                cam_pos = bl_cam
+                look_target = bl_hit
+                if camera_pose.get("fov_deg"):
+                    import math
+                    cam_data.lens_unit = "FOV"
+                    cam_data.angle = math.radians(max(30.0, min(95.0, float(camera_pose["fov_deg"]))))
+
         cam_obj.location = cam_pos
-        direction = (center - cam_pos).normalized()
+        direction = (look_target - cam_pos).normalized()
         cam_obj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
 
         bpy.ops.render.render(write_still=True)
@@ -263,7 +278,13 @@ def main() -> None:
             any_invalid = True
 
     after = count_mesh_stats(mesh_objs)
-    after_rendered = render_qa_snapshot(mesh_objs, after_png, blender_target)
+    cam_pose_obj = None
+    if args.camera_json:
+        try:
+            cam_pose_obj = json.loads(args.camera_json)
+        except Exception:
+            cam_pose_obj = None
+    after_rendered = render_qa_snapshot(mesh_objs, after_png, blender_target, cam_pose_obj)
 
     repaired_blend = out_dir / f"{args.floor_code}_repaired.blend"
     bpy.ops.wm.save_as_mainfile(filepath=str(repaired_blend))

@@ -121,8 +121,9 @@ def _run_pipeline_sync(job: dict[str, Any]) -> None:
                 "z": round(float(wp["y"]), 3),
             }
 
-        # Cross-floor / connecting-floor detection (standing floor vs crosshair/annotation hit floor)
-        standing_floor = str(job.get("floor_code") or "")
+        # Cross-floor / connecting-floor detection (prefer feet raycast over FloorDetector, and crosshair hit for primary target)
+        feet_obj = str(job.get("floor_under_feet_object") or "")
+        standing_floor = _infer_floor_code_from_object(feet_obj, fallback=str(job.get("floor_code") or ""))
         hit_floor = _infer_floor_code_from_object(str(job.get("hit_object_name") or ""), fallback=standing_floor)
         affected: list[str] = []
         for fc in (hit_floor, standing_floor):
@@ -134,8 +135,10 @@ def _run_pipeline_sync(job: dict[str, Any]) -> None:
         job["affected_floors"] = affected
         job["cross_floor"] = len(affected) > 1
         # Target the actual floor mesh hit by the crosshair/annotation
-        if hit_floor and hit_floor != standing_floor:
+        if hit_floor:
             job["floor_code"] = hit_floor
+            if job.get("hit_object_name") and str(job["hit_object_name"]).lower() not in ("none", "unknown"):
+                job["object_name"] = str(job["hit_object_name"])
 
         job["status"] = "stage_2_triaged"
         _save_job(job)
@@ -214,13 +217,15 @@ def _run_pipeline_sync(job: dict[str, Any]) -> None:
             return
 
         job["repair_metrics"] = repair_result
-        if repair_result.get("before_png"):
-            job["before_image_url"] = f"{PUBLIC_BASE}/api/v3/qa-image/{job['job_id']}/before.png"
-        if repair_result.get("after_png"):
-            job["after_image_url"] = f"{PUBLIC_BASE}/api/v3/qa-image/{job['job_id']}/after.png"
         if job.get("saved_png"):
             fname = pathlib.Path(job["saved_png"]).name
             job["intake_image_url"] = f"{PUBLIC_BASE}/api/v3/intake-image/{fname}"
+            # Show the REAL in-game F9 annotated screenshot in the BEFORE review slot!
+            job["before_image_url"] = job["intake_image_url"]
+        elif repair_result.get("before_png"):
+            job["before_image_url"] = f"{PUBLIC_BASE}/api/v3/qa-image/{job['job_id']}/before.png"
+        if repair_result.get("after_png"):
+            job["after_image_url"] = f"{PUBLIC_BASE}/api/v3/qa-image/{job['job_id']}/after.png"
 
         # Stage 5: uc-visual-qa-verifier (Zero-Hole Safety Law Gate)
         job["stage"] = 5
