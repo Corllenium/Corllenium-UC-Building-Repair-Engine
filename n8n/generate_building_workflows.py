@@ -166,18 +166,30 @@ def build_building_workflow(b: dict) -> dict:
     resolve_js = (
         f"const FLOOR_MAP = {floor_map_json};\n"
         f"const body = $input.first().json.body || $input.first().json;\n"
-        f"const floorCode = String(body.floorCode || body.floorId || '{default_floor}').toUpperCase();\n"
-        f"const blenderObject = FLOOR_MAP[floorCode] || body.blenderObject || '{default_obj}';\n"
+        f"const rawCode = String(body.floorCode || body.floorId || '{default_floor}').toUpperCase().trim();\n"
+        f"const altF = rawCode.replace(/_F0?(\\d+)$/, '_$1F');\n"
+        f"const altZero = rawCode.replace(/_(\\d)F$/, '_F0$1').replace(/_(\\d\\d)F$/, '_F$1');\n"
+        f"const floorCode = FLOOR_MAP[rawCode] ? rawCode : (FLOOR_MAP[altF] ? altF : (FLOOR_MAP[altZero] ? altZero : rawCode));\n"
+        f"const blenderObject = FLOOR_MAP[floorCode] || body.floorUnderFeetObject || body.hitObjectName || body.blenderObject || '{default_obj}';\n"
         f"return [{{ json: {{\n"
         f"  buildingCode: '{b['code']}',\n"
         f"  wholeModel: {str(b['whole_model']).lower()},\n"
         f"  axisAngleDeg: {b['axis_angle']},\n"
         f"  floorCode,\n"
+        f"  rawFloorCode: rawCode,\n"
         f"  blenderObject,\n"
         f"  comment: body.comment || '',\n"
         f"  targetArea: body.targetArea || '',\n"
         f"  worldPosition: body.worldPosition || null,\n"
+        f"  playerPosition: body.playerPosition || null,\n"
+        f"  cameraPose: body.cameraPosition ? {{ position: body.cameraPosition, forward: body.cameraForward, right: body.cameraRight, up: body.cameraUp, fov_deg: body.cameraFov }} : null,\n"
+        f"  annotationBounds: body.annotationBounds || null,\n"
+        f"  hitObjectName: body.hitObjectName || blenderObject,\n"
+        f"  hitMaterialName: body.hitMaterialName || '',\n"
         f"  screenshotFilename: body.screenshotFilename || body.screenshotName || 'capture.png',\n"
+        f"  screenshotBase64: body.screenshotBase64 || '',\n"
+        f"  relayedBy: body.relayedBy || '',\n"
+        f"  relayedAtUtc: body.relayedAtUtc || '',\n"
         f"  defectClass: body.defectClass || 'V3-02',\n"
         f"  icmWorkspace: '/data/workspace/icm'\n"
         f"}} }}];"
@@ -227,7 +239,7 @@ def build_building_workflow(b: dict) -> dict:
                 "url": "http://corllenium-engine-v3-pc:8055/api/v3/pilot/run",
                 "sendBody": True,
                 "specifyBody": "json",
-                "jsonBody": "={{ JSON.stringify({ object_name: $('Resolve " + b['code'] + " Floor & Target XYZ').first().json.blenderObject, floor_code: $('Resolve " + b['code'] + " Floor & Target XYZ').first().json.floorCode, axis_angle: " + str(b['axis_angle']) + ", world_position: $('Resolve " + b['code'] + " Floor & Target XYZ').first().json.worldPosition, defect_class: $json.defect_class || 'V3-02' }) }}",
+                "jsonBody": "={{ (function(){ const r = $('Resolve " + b['code'] + " Floor & Target XYZ').first().json; return JSON.stringify({ object_name: r.blenderObject, floor_code: r.floorCode, axis_angle: " + str(b['axis_angle']) + ", comment: r.comment, screenshot_filename: r.screenshotFilename, screenshot_base64: r.screenshotBase64, world_position: r.worldPosition, player_position: r.playerPosition, camera_pose: r.cameraPose, annotation_bounds: r.annotationBounds, hit_object_name: r.hitObjectName, hit_material_name: r.hitMaterialName, relayed_by: r.relayedBy, relayed_at_utc: r.relayedAtUtc, defect_class: $json.defect_class || 'V3-02' }); })() }}",
                 "options": {"timeout": 120000},
             },
             "id": f"{b['code'].lower()}-icm-run",
