@@ -140,16 +140,16 @@ def render_qa_snapshot(
         scene.render.image_settings.file_format = "PNG"
         scene.render.filepath = str(out_png)
 
-        # Ensure bright neutral world background
+        # Ensure bright neutral studio world background
         if not scene.world:
             scene.world = bpy.data.worlds.new("V3_QA_World")
         scene.world.use_nodes = True
         bg = scene.world.node_tree.nodes.get("Background")
         if bg:
-            bg.inputs[0].default_value = (0.12, 0.14, 0.18, 1.0)
-            bg.inputs[1].default_value = 0.8
+            bg.inputs[0].default_value = (0.06, 0.08, 0.12, 1.0)
+            bg.inputs[1].default_value = 1.2
 
-        # Compute bounding box center & radius across all floor meshes
+        # Compute exact world-space bounding box across all floor meshes
         min_v = mathutils.Vector((1e9, 1e9, 1e9))
         max_v = mathutils.Vector((-1e9, -1e9, -1e9))
         for obj in mesh_objs:
@@ -163,21 +163,29 @@ def render_qa_snapshot(
                 max_v.z = max(max_v.z, wc.z)
 
         center = (min_v + max_v) * 0.5
-        span = max((max_v - min_v).length, 8.0)
+        span = max((max_v - min_v).length, 6.0)
 
         sun_data = bpy.data.lights.new("V3_QA_Sun", type="SUN")
-        sun_data.energy = 3.0
+        sun_data.energy = 4.0
         sun_obj = bpy.data.objects.new("V3_QA_Sun", sun_data)
         bpy.context.collection.objects.link(sun_obj)
-        sun_obj.rotation_euler = (0.7, 0.2, 0.8)
+        sun_obj.rotation_euler = (0.75, 0.25, 0.9)
+
+        fill_data = bpy.data.lights.new("V3_QA_Fill", type="SUN")
+        fill_data.energy = 1.8
+        fill_obj = bpy.data.objects.new("V3_QA_Fill", fill_data)
+        bpy.context.collection.objects.link(fill_obj)
+        fill_obj.rotation_euler = (0.9, -0.3, -2.2)
 
         cam_data = bpy.data.cameras.new("V3_QA_Cam")
         cam_data.lens = 35.0
+        cam_data.clip_start = 0.05
+        cam_data.clip_end = 5000.0
         cam_obj = bpy.data.objects.new("V3_QA_Cam", cam_data)
         bpy.context.collection.objects.link(cam_obj)
         scene.camera = cam_obj
 
-        cam_pos = center + mathutils.Vector((span * 0.62, -span * 0.62, span * 0.48))
+        cam_pos = center + mathutils.Vector((span * 0.65, -span * 0.65, span * 0.72))
         cam_obj.location = cam_pos
         direction = (center - cam_pos).normalized()
         cam_obj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
@@ -188,6 +196,8 @@ def render_qa_snapshot(
         bpy.data.cameras.remove(cam_data, do_unlink=True)
         bpy.data.objects.remove(sun_obj, do_unlink=True)
         bpy.data.lights.remove(sun_data, do_unlink=True)
+        bpy.data.objects.remove(fill_obj, do_unlink=True)
+        bpy.data.lights.remove(fill_data, do_unlink=True)
         return out_png.exists()
     except Exception as exc:
         print(f"QA_RENDER_WARN: {exc}")
