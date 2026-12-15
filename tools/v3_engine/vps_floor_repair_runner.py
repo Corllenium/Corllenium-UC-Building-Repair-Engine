@@ -113,20 +113,58 @@ def repair_mesh_object(
     if target_verts:
         bmesh.ops.remove_doubles(bm, verts=target_verts, dist=0.0015)
 
-    # 2. Remove exact duplicate coplanar faces ONLY inside the target region (eliminates Z-fighting)
+    # 2. Remove exact AND coplanar overlapping duplicate faces ONLY inside the target region (eliminates Z-fighting)
     bm.verts.ensure_lookup_table()
     bm.faces.ensure_lookup_table()
     active_faces = [f for f in target_faces if f.is_valid]
     seen_face_keys: set[tuple[int, ...]] = set()
+    seen_coplanar: set[tuple] = set()
     dup_faces: list[bmesh.types.BMFace] = []
+    mat_w_clean = obj.matrix_world
+    mat_w3 = mat_w_clean.to_3x3()
     for f in active_faces:
         key = tuple(sorted(v.index for v in f.verts))
         if len(set(key)) < 3 or key in seen_face_keys:
             dup_faces.append(f)
+            continue
+        c_w = mat_w_clean @ f.calc_center_median()
+        n_w = (mat_w3 @ f.normal).normalized()
+        if (n_w.x, n_w.y, n_w.z) < (-n_w.x, -n_w.y, -n_w.z):
+            n_w = -n_w
+        cop_sig = (round(c_w.x, 2), round(c_w.y, 2), round(c_w.z, 2), round(n_w.x, 1), round(n_w.y, 1), round(n_w.z, 1), round(f.calc_area(), 2))
+        if cop_sig in seen_coplanar:
+            dup_faces.append(f)
         else:
             seen_face_keys.add(key)
+            seen_coplanar.add(cop_sig)
     if dup_faces:
         bmesh.ops.delete(bm, geom=dup_faces, context="FACES_ONLY")
+
+    # 2b. Cap localized open boundary holes (<= 8 edges) ONLY inside target radius
+    holes_filled = 0
+    if localized and target_xyz is not None:
+        bm.edges.ensure_lookup_table()
+        b_edges = [
+            e for e in bm.edges
+            if e.is_valid and e.is_boundary
+            and (mat_w_clean @ ((e.verts[0].co + e.verts[1].co) * 0.5) - center_world).length <= radius
+        ]
+        if b_edges:
+            before_h = len(bm.faces)
+            res_h = bmesh.ops.holes_fill(bm, edges=b_edges, sides=8)
+            holes_filled = max(0, len(bm.faces) - before_h)
+            for nf in res_h.get("faces", []):
+                if not nf.is_valid:
+                    continue
+                nf.smooth = False
+                for e in nf.edges:
+                    for lf in e.link_faces:
+                        if lf != nf and lf.is_valid:
+                            nf.material_index = lf.material_index
+                            break
+                    else:
+                        continue
+                    break
 
     # 3. Recalculate consistent outward normals ONLY on valid target faces
     valid_target_faces = [f for f in active_faces if f.is_valid]
@@ -148,6 +186,7 @@ def repair_mesh_object(
         "faces_untouched": untouched_faces,
         "verts_welded": max(0, verts_before - len(me.vertices)),
         "duplicate_faces_removed": len(dup_faces),
+        "holes_filled": holes_filled,
         "faces_before": faces_before,
         "faces_after": len(me.polygons),
         "materials_preserved": mats_before == mats_after,
@@ -226,9 +265,9 @@ def render_qa_snapshot(
         cam_pos = center + mathutils.Vector((span * 0.65, -span * 0.65, span * 0.72))
         look_target = center
         if camera_pose and isinstance(camera_pose.get("position"), dict) and target_xyz:
-            # Render close-up from the exact Unity F9 camera pose (converted Unity Y-up -> Blender Z-up)
+            # Render close-up from the exact Unity F9 camera pose (verified v5.8.14 mapping: Unity (x,y,z) -> Blender (+x, z, y))
             cp = camera_pose["position"]
-            bl_cam = mathutils.Vector((-float(cp["x"]), float(cp["z"]), float(cp["y"])))
+            bl_cam = mathutils.Vector((float(cp["x"]), float(cp["z"]), float(cp["y"])))
             bl_hit = mathutils.Vector((float(target_xyz["x"]), float(target_xyz["y"]), float(target_xyz["z"])))
             if (bl_cam - center).length < span * 3.0 and (bl_hit - bl_cam).length > 0.2:
                 cam_pos = bl_cam
@@ -242,8 +281,18 @@ def render_qa_snapshot(
         direction = (look_target - cam_pos).normalized()
         cam_obj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
 
+        # Interior camera-mounted point light so indoor rooms render bright & crisp (never black)
+        pt_data = bpy.data.lights.new("V3_QA_InteriorPt", type="POINT")
+        pt_data.energy = 650.0
+        pt_data.shadow_soft_size = 0.6
+        pt_obj = bpy.data.objects.new("V3_QA_InteriorPt", pt_data)
+        bpy.context.collection.objects.link(pt_obj)
+        pt_obj.location = cam_pos + direction * 0.6 + mathutils.Vector((0.0, 0.0, 0.3))
+
         bpy.ops.render.render(write_still=True)
 
+        bpy.data.objects.remove(pt_obj, do_unlink=True)
+        bpy.data.lights.remove(pt_data, do_unlink=True)
         bpy.data.objects.remove(cam_obj, do_unlink=True)
         bpy.data.cameras.remove(cam_data, do_unlink=True)
         bpy.data.objects.remove(sun_obj, do_unlink=True)

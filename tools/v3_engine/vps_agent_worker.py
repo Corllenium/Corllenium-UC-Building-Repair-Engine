@@ -125,8 +125,9 @@ def _run_pipeline_sync(job: dict[str, Any]) -> None:
 
         wp = job.get("world_position")
         if isinstance(wp, dict) and all(k in wp for k in ("x", "y", "z")):
+            # Verified v5.8.14 axis mapping: Unity (ux, uy, uz) -> Blender (+ux, +uz, +uy)
             job["blender_target_xyz"] = {
-                "x": round(-float(wp["x"]), 3),
+                "x": round(float(wp["x"]), 3),
                 "y": round(float(wp["z"]), 3),
                 "z": round(float(wp["y"]), 3),
             }
