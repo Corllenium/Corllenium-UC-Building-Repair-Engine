@@ -116,7 +116,7 @@ def repair_mesh_object(
     # 2. Remove exact duplicate coplanar faces ONLY inside the target region (eliminates Z-fighting)
     bm.verts.ensure_lookup_table()
     bm.faces.ensure_lookup_table()
-    active_faces = target_faces if not localized else [f for f in target_faces if f.is_valid]
+    active_faces = [f for f in target_faces if f.is_valid]
     seen_face_keys: set[tuple[int, ...]] = set()
     dup_faces: list[bmesh.types.BMFace] = []
     for f in active_faces:
