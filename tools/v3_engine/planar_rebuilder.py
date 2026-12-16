@@ -603,6 +603,12 @@ def clean_floor_payload(
         n, area = _newell_normal_and_area(pts)
         if area < 1e-8:
             continue
+        k_v = len(pts)
+        elens = [float(np.linalg.norm(pts[(i + 1) % k_v] - pts[i])) for i in range(k_v)]
+        perim = sum(elens)
+        longest = max(elens) if elens else 0.0
+        quality = (4.0 * math.pi * area) / max(perim * perim, 1e-12)
+        min_height = (2.0 * area) / max(longest, 1e-12)
         candidate_faces.append(
             {
                 "v": remapped_v,
@@ -611,47 +617,42 @@ def clean_floor_payload(
                 "n": n,
                 "area": area,
                 "pts": pts,
+                "is_needle": (quality < 0.02) or (min_height < 0.01),
             }
         )
 
     candidate_faces.sort(key=lambda rec: -rec["area"])
 
-    # Stage 2: Cluster coplanar same-material faces with neighbor-bucket lookup
+    # Stage 2: Cluster coplanar same-material faces using origin-independent normal buckets.
+    # Never hash by raw world-origin `d = center @ n`: at 130 m from origin, 0.05 deg normal
+    # jitter on an oblique needle triangle shifts `d` by 110 mm and misses narrow distance buckets!
     plane_clusters: list[dict[str, Any]] = []
-    plane_buckets: dict[tuple[int, int, int, int, int], list[int]] = defaultdict(list)
+    plane_buckets: dict[tuple[int, int, int, int], list[int]] = defaultdict(list)
 
     for rec in candidate_faces:
         m_idx = rec["m"]
         n = rec["n"]
         pts = rec["pts"]
         center = pts.mean(axis=0)
-        d = float(np.dot(center, n))
-        # Quantized normal (0.05) and plane distance (5mm bucket; exact check <= plane_tol!)
-        bn = (int(round(n[0] * 20.0)), int(round(n[1] * 20.0)), int(round(n[2] * 20.0)))
-        bd = int(round(d * 200.0))
+        is_needle = rec["is_needle"]
+        # Quantized normal (0.1 step, +/-1 neighbor covers ~11 deg for jittered needle normals)
+        bn = (int(round(n[0] * 10.0)), int(round(n[1] * 10.0)), int(round(n[2] * 10.0)))
+        dot_req = 0.85 if is_needle else cos_tol
 
         matched_cid = -1
+        best_dev = plane_tol + 1.0
         for dn0 in (-1, 0, 1):
             for dn1 in (-1, 0, 1):
                 for dn2 in (-1, 0, 1):
-                    for dd in (-1, 0, 1):
-                        bkey = (m_idx, bn[0] + dn0, bn[1] + dn1, bn[2] + dn2, bd + dd)
-                        for cid in plane_buckets.get(bkey, ()):
-                            cl = plane_clusters[cid]
-                            if float(np.dot(n, cl["normal"])) < cos_tol:
-                                continue
-                            max_dev = float(np.max(np.abs((pts - cl["origin"]) @ cl["normal"])))
-                            if max_dev <= plane_tol:
-                                matched_cid = cid
-                                break
-                        if matched_cid >= 0:
-                            break
-                    if matched_cid >= 0:
-                        break
-                if matched_cid >= 0:
-                    break
-            if matched_cid >= 0:
-                break
+                    bkey = (m_idx, bn[0] + dn0, bn[1] + dn1, bn[2] + dn2)
+                    for cid in plane_buckets.get(bkey, ()):
+                        cl = plane_clusters[cid]
+                        if float(np.dot(n, cl["normal"])) < dot_req:
+                            continue
+                        max_dev = float(np.max(np.abs((pts - cl["origin"]) @ cl["normal"])))
+                        if max_dev <= plane_tol and max_dev < best_dev:
+                            best_dev = max_dev
+                            matched_cid = cid
 
         face_rec = {"v": rec["v"], "m": m_idx, "uv": rec["uv"], "n": n, "area": rec["area"]}
         if matched_cid >= 0:
@@ -666,7 +667,7 @@ def clean_floor_payload(
                     "faces": [face_rec],
                 }
             )
-            plane_buckets[(m_idx, bn[0], bn[1], bn[2], bd)].append(cid)
+            plane_buckets[(m_idx, bn[0], bn[1], bn[2])].append(cid)
 
     # Output vertex pool quantized to 0.1 mm (strictly <= AGENTS.md §4 weld ceiling)
     out_verts: list[list[float]] = []
@@ -716,11 +717,15 @@ def clean_floor_payload(
             total_area_out += _emit_original(gfaces)
             continue
 
-        # Area-weighted normal + local centroid origin
+        # Area-weighted normal + area-weighted centroid origin (so dense sliver vertices never shift plane!)
         n_avg = sum(gf["n"] * gf["area"] for gf in gfaces)
         n_avg /= np.linalg.norm(n_avg) + 1e-12
         all_pts = np.vstack([verts_w[gf["v"]] for gf in gfaces])
-        origin = all_pts.mean(axis=0)
+        w_sum = sum(gf["area"] for gf in gfaces)
+        if w_sum > 1e-12:
+            origin = sum(verts_w[gf["v"]].mean(axis=0) * gf["area"] for gf in gfaces) / w_sum
+        else:
+            origin = all_pts.mean(axis=0)
 
         # Verify strict global coplanarity across cluster (<= 3 mm max deviation)
         if float(np.max(np.abs((all_pts - origin) @ n_avg))) > max(plane_tol * 2.0, 0.003):

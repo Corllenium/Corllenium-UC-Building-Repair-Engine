@@ -423,3 +423,41 @@ def test_unify_plane_uvs_merges_solidifier_fractured_wall_onto_dominant_uv():
         assert abs(uv[0] - 0.5 * x) < 1e-4
         assert abs(uv[1] - 0.5 * z) < 1e-4
 
+
+def test_oblique_wall_far_from_origin_merges_jittered_needles():
+    """An oblique angled wall 130 m from world origin with 0.5 mm-wide jittered needle triangles
+    (0.05-0.2 deg normal noise) must merge cleanly into a single 4-vertex quad."""
+    from tools.v3_engine.planar_rebuilder import clean_floor_payload
+
+    # Oblique wall normal [-0.7863, 0.6178, 0.0], tangent u = [0.6178, 0.7863, 0.0], v = [0, 0, 1]
+    u = (0.617828, 0.786313, 0.0)
+    n = (-0.786313, 0.617828, 0.0)
+    origin = (-98.0, 76.0, 37.45)  # ~130 m from world origin, matching ARCHI_Floor_2F
+
+    def pt(s: float, z: float, dn: float = 0.0) -> list[float]:
+        return [
+            origin[0] + u[0] * s + n[0] * dn,
+            origin[1] + u[1] * s + n[1] * dn,
+            origin[2] + z,
+        ]
+
+    # Main 8m x 1m wall split into 2 tris + a 7m-long 0.002m-wide needle strip along the bottom edge
+    # with 0.00008 m normal jitter (which at 130m from origin shifts raw d = c@n by > 50 mm!)
+    verts = [
+        pt(0.0, 0.002), pt(8.0, 0.002), pt(8.0, 1.0), pt(0.0, 1.0),
+        pt(0.0, 0.0), pt(8.0, 0.0), pt(8.0, 0.002, dn=0.00005), pt(0.0, 0.002, dn=-0.00004),
+    ]
+    faces = [
+        {"v": [0, 1, 2], "m": 0, "uv": [[0.0, 0.002], [8.0, 0.002], [8.0, 1.0]]},
+        {"v": [0, 2, 3], "m": 0, "uv": [[0.0, 0.002], [8.0, 1.0], [0.0, 1.0]]},
+        {"v": [4, 5, 6], "m": 0, "uv": [[0.0, 0.0], [8.0, 0.0], [8.0, 0.002]]},
+        {"v": [4, 6, 7], "m": 0, "uv": [[0.0, 0.0], [8.0, 0.002], [0.0, 0.002]]},
+    ]
+    payload = {"object_name": "ObliqueWall130m", "materials": ["minecraft_concrete_white_-147"], "verts": verts, "faces": faces}
+    cleaned, stats = clean_floor_payload(payload, plane_tol=0.0008, unify_plane_uvs=True)
+    assert len(cleaned["faces"]) == 1
+    assert len(cleaned["faces"][0]["v"]) == 4
+    assert stats["planes_fallback"] == 0
+    assert abs(_poly_area_3d(cleaned["verts"], cleaned["faces"][0]["v"]) - 8.0) < 1e-3
+
+
