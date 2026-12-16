@@ -119,6 +119,7 @@ def _blender_worker_source() -> str:
     return r'''
 import bpy
 import bmesh
+import hashlib
 import json
 import math
 import pathlib
@@ -131,6 +132,7 @@ cfg = json.loads(pathlib.Path(argv[0]).read_text(encoding="utf-8"))
 out_blend = pathlib.Path(cfg["out_blend"])
 out_metrics = pathlib.Path(cfg["out_metrics"])
 texture_map = cfg.get("texture_map") or {}
+texture_search_dirs = [pathlib.Path(d) for d in (cfg.get("texture_search_dirs") or []) if d]
 tile_scale = float(cfg.get("tile_scale", 0.5))
 local_origin_xy = cfg.get("local_origin_xy")
 create_stash_flag = bool(cfg.get("create_stash", True))
@@ -169,10 +171,26 @@ else:
     ox, oy = _compute_world_origin(mesh_objs)
 
 
-def _attach_texture_to_material(mat, img_path_str):
+def _resolve_texture_path(img_path_str):
     p = pathlib.Path(img_path_str)
-    if not p.exists():
-        return False
+    if p.is_absolute() and p.exists():
+        return p
+    if p.exists():
+        return p.resolve()
+    for root in texture_search_dirs:
+        cand = root / p
+        if cand.exists():
+            return cand.resolve()
+        cand_name = root / p.name
+        if cand_name.exists():
+            return cand_name.resolve()
+    return None
+
+
+def _attach_texture_to_material(mat, img_path_str):
+    p = _resolve_texture_path(img_path_str)
+    if p is None:
+        return None
     mat.use_nodes = True
     nt = mat.node_tree
     bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
@@ -194,7 +212,7 @@ def _attach_texture_to_material(mat, img_path_str):
             nt.links.remove(link)
         nt.links.new(tex_node.outputs["Color"], base_input)
     mat["texture_path"] = str(p)
-    return True
+    return p
 
 
 def _is_face_concave(face):
@@ -252,9 +270,11 @@ for obj in mesh_objs:
         if mat is None or mat.name in seen_mats:
             continue
         seen_mats.add(mat.name)
-        tex_path = texture_map.get(mat.name) or mat.get("texture_path", "")
-        if tex_path and _attach_texture_to_material(mat, tex_path):
-            expected_packed_paths.add(str(pathlib.Path(tex_path).resolve()))
+        tex_path = texture_map.get(mat.name) or mat.get("v3_texture_path") or mat.get("texture_path", "")
+        if tex_path:
+            resolved_p = _attach_texture_to_material(mat, tex_path)
+            if resolved_p is not None:
+                expected_packed_paths.add(str(resolved_p))
 
 if bpy.data.images:
     try:
@@ -382,7 +402,7 @@ for obj in mesh_objs:
         max_e = max((e.calc_length() for e in f.edges), default=0.0)
         if max_e > 0.5 and area > 0.0:
             perim = sum(e.calc_length() for e in f.edges)
-            q = (4.0 * math.sqrt(3.0) * area) / (perim * perim) if perim > 1e-9 else 0.0
+            q = (4.0 * math.pi * area) / (perim * perim) if perim > 1e-9 else 0.0
             if q < 0.05:
                 total_needle_slivers += 1
         if uv2:
@@ -457,7 +477,12 @@ if qa_render_dir and qa_views > 0:
     bpy.data.cameras.remove(cam_data)
 
 area_ratio = (total_area_after / total_area_before) if total_area_before > 1e-9 else 1.0
-packed_images = sum(1 for img in bpy.data.images if img.packed_file is not None)
+packed_image_sha256 = {
+    img.name: hashlib.sha256(img.packed_file.data).hexdigest()
+    for img in bpy.data.images
+    if img.packed_file is not None and img.packed_file.size > 0
+}
+packed_images = len(packed_image_sha256)
 metrics = {
     "objects_processed": len(mesh_objs),
     "meshmachine_enabled": mm_loaded,
@@ -475,6 +500,7 @@ metrics = {
     "area_ratio": round(area_ratio, 6),
     "materials": len(seen_mats),
     "packed_images": packed_images,
+    "packed_image_sha256": packed_image_sha256,
     "expected_packed_images": len(expected_packed_paths),
     "has_custom_normals": any_custom_normals,
     "smooth_faces": total_smooth_faces,
@@ -494,6 +520,7 @@ def run_blender_quad_uv_transfer(
     *,
     blueprint_json: str | pathlib.Path | None = None,
     texture_map: dict[str, str] | None = None,
+    texture_search_dirs: list[str | pathlib.Path] | None = None,
     tile_scale: float = 0.5,
     local_origin_xy: tuple[float, float] | None = None,
     create_stash: bool = True,
@@ -529,6 +556,7 @@ def run_blender_quad_uv_transfer(
             "out_blend": str(out_p.resolve()),
             "out_metrics": str(metrics_json),
             "texture_map": merged_tex_map,
+            "texture_search_dirs": [str(pathlib.Path(d).resolve()) for d in (texture_search_dirs or [])],
             "tile_scale": float(tile_scale),
             "local_origin_xy": list(chosen_origin) if chosen_origin else None,
             "create_stash": bool(create_stash),
@@ -577,6 +605,7 @@ def main() -> int:
     parser.add_argument("--src", required=True, help="Input Stage 2 .blend path")
     parser.add_argument("--out", required=True, help="Output Stage 3 .blend path (must differ from --src)")
     parser.add_argument("--blueprint", default="", help="Optional Stage 1 blueprint JSON path")
+    parser.add_argument("--texture-root", action="append", default=[], help="Read-only search dir(s) for relative texture paths")
     parser.add_argument("--tile-scale", type=float, default=0.5)
     parser.add_argument("--qa-dir", default="", help="Optional directory for Backface-Culled + True-Edge QA PNGs")
     parser.add_argument("--qa-views", type=int, default=8)
@@ -586,6 +615,7 @@ def main() -> int:
         args.src,
         args.out,
         blueprint_json=args.blueprint or None,
+        texture_search_dirs=args.texture_root or None,
         tile_scale=args.tile_scale,
         qa_render_dir=args.qa_dir or None,
         qa_views=args.qa_views,

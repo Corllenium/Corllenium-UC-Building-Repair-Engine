@@ -163,6 +163,8 @@ print("FIXTURE_CREATED_OK")
     assert res["inverted_uv_faces"] == 0
     assert res["area_ratio"] >= 0.999
     assert res["packed_images"] >= 2
+    assert len(res["packed_image_sha256"]) >= 2
+    assert all(len(d) == 64 for d in res["packed_image_sha256"].values())
     assert res["mesh_invalid"] is False
     assert res["has_custom_normals"] is False
     assert res["smooth_faces"] == 0
