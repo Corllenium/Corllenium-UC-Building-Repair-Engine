@@ -130,3 +130,10 @@ def test_walkable_partition_is_exterior_hidden_but_not_buried():
     assert report["counts"]["hidden"] == 0
     assert report["exterior_hidden_raw"] == [12, 13]
     assert report["spots"]["hidden"] == []
+
+
+@pytest.mark.parametrize("ext,int_,expected", [(0, 0, True), (0, 1, False), (1, 0, False),
+                                              (1, 1, False), (1e-12, 0, False)])
+def test_cavity_score(ext, int_, expected):
+    from engine.vis.interior import buried_cavity_mask
+    assert buried_cavity_mask(ext, int_) is expected
