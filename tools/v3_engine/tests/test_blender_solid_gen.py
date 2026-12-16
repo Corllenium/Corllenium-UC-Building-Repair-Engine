@@ -22,6 +22,9 @@ import pytest
 from tools.v3_engine.solid_rebuilder import blender_solid_gen as bsg
 from tools.v3_engine.solid_rebuilder.blueprint_extractor import extract_blueprint
 
+PILOT_CHTM_4F = pathlib.Path(
+    r"D:\PROJECTS\04-Corllenium-Building-Model-Repair\02_STAGING_DEVELOPMENT\PerFloor-EngineV2\CHTM\Floor_4F\CHTM_Floor_4F.v2.obj"
+)
 PILOT_CHTM_4B = pathlib.Path(
     r"D:\PROJECTS\04-Corllenium-Building-Model-Repair\02_STAGING_DEVELOPMENT\PerFloor-EngineV2\CHTM\Floor_4B\CHTM_Floor_4B.v2.obj"
 )
@@ -148,7 +151,24 @@ def _make_synthetic_blueprint() -> dict[str, Any]:
                 "top_material_slot": "mat_floor_quartz",
                 "bottom_material_slot": "mat_wall_dado",
                 "group": "floor/slabs",
-            }
+            },
+            {
+                "id": "slab_002",
+                "role": "ceiling_cap",
+                "z0": 39.95,
+                "z1": 40.2,
+                "outer_ring": [
+                    [ox, oy],
+                    [ox + 12.0, oy],
+                    [ox + 12.0, oy + 0.30],
+                    [ox, oy + 0.30],
+                ],
+                "holes": [],
+                "material_slot": "mat_floor_quartz",
+                "top_material_slot": "mat_floor_quartz",
+                "bottom_material_slot": "mat_floor_quartz",
+                "group": "floor/ceiling_caps",
+            },
         ],
         "walls": [
             {
@@ -159,7 +179,7 @@ def _make_synthetic_blueprint() -> dict[str, Any]:
                 "centerline": [[ox, oy + 0.15], [ox + 12.0, oy + 0.15]],
                 "length_m": 12.0,
                 "thickness_m": 0.30,
-                "z0": 36.2,
+                "z0": 35.2,
                 "z1": 40.2,
                 "footprint": [
                     [ox, oy],
@@ -173,6 +193,26 @@ def _make_synthetic_blueprint() -> dict[str, Any]:
                     {"side": "neg", "z0": 37.2, "z1": 40.2, "material_slot": "mat_wall_upper", "area_m2": 36.0},
                     {"side": "pos", "z0": 36.2, "z1": 40.2, "material_slot": "mat_wall_upper", "area_m2": 48.0},
                 ],
+                "group": "floor/walls/exterior",
+            },
+            {
+                "id": "wall_001b",
+                "kind": "exterior",
+                "angle_deg": 0.0,
+                "is_oblique": False,
+                "centerline": [[ox + 0.15, oy], [ox + 0.15, oy + 10.0]],
+                "length_m": 10.0,
+                "thickness_m": 0.30,
+                "z0": 35.2,
+                "z1": 40.2,
+                "footprint": [
+                    [ox, oy],
+                    [ox + 0.30, oy],
+                    [ox + 0.30, oy + 10.0],
+                    [ox, oy + 10.0],
+                ],
+                "material_slot": "mat_wall_upper",
+                "material_zones": [],
                 "group": "floor/walls/exterior",
             },
             {
@@ -338,6 +378,31 @@ def test_decompose_wall_quad_grid_openings_and_material_bands():
     assert all(m == "mat_wall_upper" for m in grid["pos_mats"])
 
 
+def test_bbox_clamping_prevents_unpaired_wall_overshoot():
+    # Mirrors CHTM_Floor_4F wall_119: unpaired exterior sheet extrapolated +0.3436m past world_bbox.max.x
+    wb = {"min": [-65.8947, -615.8027, 55.2], "max": [-24.8948, -576.8035, 60.2]}
+    wall = {
+        "id": "wall_119",
+        "angle_deg": 0.0,
+        "z0": 55.2,
+        "z1": 59.95,
+        "footprint": [
+            [-25.0198, -607.8043],
+            [-24.5512, -607.8043],
+            [-24.5512, -604.8044],
+            [-25.0198, -604.8044],
+        ],
+        "material_slot": "mat_ext",
+        "material_zones": [],
+    }
+    grid = bsg.decompose_wall_quad_grid(wall, [], world_bbox=wb)
+    assert grid is not None
+    xs = [p[0] for p in grid["clipped_footprint"]]
+    assert max(xs) == pytest.approx(-24.8948, abs=1e-4)
+    assert min(xs) == pytest.approx(-25.0198, abs=1e-4)
+    assert (grid["v_max"] - grid["v_min"]) == pytest.approx(0.125, abs=1e-3)
+
+
 def test_assert_stage2_gates_pass_and_fail_cases():
     clean = {
         "totals": {
@@ -348,6 +413,8 @@ def test_assert_stage2_gates_pass_and_fail_cases():
             "max_fv": 4,
             "concave_faces": 0,
             "needle_slivers": 0,
+            "coplanar_overlap_pairs": 0,
+            "coplanar_overlap_area_m2": 0.0,
             "mesh_validate_errors": 0,
         },
         "max_bbox_delta_m": 0.0005,
@@ -361,10 +428,12 @@ def test_assert_stage2_gates_pass_and_fail_cases():
     bad["totals"]["open_edges"] = 2
     bad["totals"]["concave_faces"] = 1
     bad["totals"]["max_fv"] = 6
+    bad["totals"]["coplanar_overlap_pairs"] = 5
+    bad["totals"]["coplanar_overlap_area_m2"] = 1.25
     bad["max_bbox_delta_m"] = 0.05
     ok2, fails2 = bsg.assert_stage2_gates(bad, strict=False)
     assert ok2 is False
-    assert len(fails2) == 4
+    assert len(fails2) == 5
     with pytest.raises(AssertionError, match="Stage 2 hard gate failure"):
         bsg.assert_stage2_gates(bad, strict=True)
 
@@ -398,6 +467,32 @@ def test_synthetic_blueprint_end_to_end_pure_blender(tmp_path: pathlib.Path):
 
 
 @pytest.mark.skipif(
+    not (_has_blender() and PILOT_CHTM_4F.exists()),
+    reason="Blender 5.1 or CHTM_Floor_4F read-only reference not available",
+)
+def test_pilot_chtm_floor_4f_stage2_zero_error_and_zero_coplanar_overlaps(tmp_path: pathlib.Path):
+    bp_path = tmp_path / "CHTM_Floor_4F.blueprint.json"
+    extract_blueprint(PILOT_CHTM_4F, floor_id="CHTM_Floor_4F", out_json=bp_path, use_sculta=False)
+
+    out_blend = tmp_path / "CHTM_Floor_4F.stage2.blend"
+    gen_report = bsg.generate_blend_from_blueprint(bp_path, out_blend)
+    bsg.assert_stage2_gates(gen_report, strict=True)
+
+    insp = bsg.inspect_blend_file(out_blend, blueprint_path=bp_path)
+    bsg.assert_stage2_gates(insp, strict=True)
+    assert insp["totals"]["open_edges"] == 0
+    assert insp["totals"]["non_manifold"] == 0
+    assert insp["totals"]["reversed_normals"] == 0
+    assert insp["totals"]["concave_faces"] == 0
+    assert insp["totals"]["max_fv"] <= 4
+    assert insp["totals"]["needle_slivers"] == 0
+    assert insp["totals"]["coplanar_overlap_pairs"] == 0
+    assert insp["totals"]["mesh_validate_errors"] == 0
+    assert insp["max_bbox_delta_m"] <= 0.02
+    assert len(insp["material_slots"]) >= 12
+
+
+@pytest.mark.skipif(
     not (_has_blender() and PILOT_CHTM_4B.exists()),
     reason="Blender 5.1 or CHTM_Floor_4B read-only reference not available",
 )
@@ -417,6 +512,7 @@ def test_pilot_chtm_floor_4b_stage2_zero_error_blend(tmp_path: pathlib.Path):
     assert insp["totals"]["concave_faces"] == 0
     assert insp["totals"]["max_fv"] <= 4
     assert insp["totals"]["needle_slivers"] == 0
+    assert insp["totals"]["coplanar_overlap_pairs"] == 0
     assert insp["totals"]["mesh_validate_errors"] == 0
     assert insp["max_bbox_delta_m"] <= 0.02
     assert len(insp["material_slots"]) == 14
@@ -442,6 +538,7 @@ def test_pilot_archi_floor_2f_stage2_zero_error_blend(tmp_path: pathlib.Path):
     assert insp["totals"]["concave_faces"] == 0
     assert insp["totals"]["max_fv"] <= 4
     assert insp["totals"]["needle_slivers"] == 0
+    assert insp["totals"]["coplanar_overlap_pairs"] == 0
     assert insp["totals"]["mesh_validate_errors"] == 0
     assert insp["max_bbox_delta_m"] <= 0.02
     assert len(insp["material_slots"]) == 14

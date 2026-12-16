@@ -23,6 +23,7 @@ _STAGE2_EXPORTS = {
     "GENERATOR_VERSION",
     "assert_stage2_gates",
     "check_protected_output_path",
+    "clip_ring_to_bbox_2d",
     "decompose_wall_quad_grid",
     "find_blender_bin",
     "generate_blend_from_blueprint",

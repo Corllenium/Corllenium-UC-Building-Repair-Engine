@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Engine V3 Stage 2 (`MRE-3`): Pure Blender 5.1 Watertight Solid Generator.
 
-Builds strictly watertight, convex-quad architectural solids directly in headless
-Blender 5.1 (`--factory-startup --background`) from Stage 1 (`MRE-2`) blueprint JSON.
+Builds strictly watertight, non-overlapping, convex-quad architectural solids
+directly in headless Blender 5.1 (`--factory-startup --background`) from Stage 1
+(`MRE-2`) blueprint JSON.
 
 Hard architectural guarantees (zero Sculta dependency, zero `.glb` roundtrip,
 NEVER calls `bmesh.ops.dissolve_limit`):
@@ -11,10 +12,13 @@ NEVER calls `bmesh.ops.dissolve_limit`):
   - `reversed_normals == 0` (consistent winding + positive signed volume per shell)
   - `max_fv <= 4` and `concave_faces == 0` (strictly convex quads & triangles)
   - `needle_slivers == 0` (`q = 4*pi*area/perim^2 < 0.05` and `L > 0.5m`)
+  - `coplanar_overlap_pairs == 0` (exact 2D priority spatial partitioning eliminates
+    top-cap, bottom-cap, and wall-to-wall / wall-to-slab z-fighting)
   - `mesh.validate() == False` (clean Blender mesh validation)
-  - `max_bbox_delta_m <= 0.02` against Stage 1 `world_bbox`
+  - `max_bbox_delta_m <= 0.02` against Stage 1 `world_bbox` (enforced via exact
+    XY/Z clamping against Stage 1 reference bbox)
   - Named Blender material slots with `.mtl` `source_material` & `texture_path`
-    custom properties preserved for Stage 3 (`MRE-4`).
+    custom properties preserved (`use_fake_user = True`) for Stage 3 (`MRE-4`).
 
 Dual-mode execution:
   1. Direct headless Blender 5.1 CLI:
@@ -23,7 +27,8 @@ Dual-mode execution:
          [--out-report floor.stage2.report.json] [--render-dir previews/]
   2. Host Python API (importable without `bpy` for `pytest` & pipeline orchestration):
      `generate_blend_from_blueprint(...)`, `inspect_blend_file(...)`,
-     `assert_stage2_gates(...)`, `decompose_wall_quad_grid(...)`.
+     `assert_stage2_gates(...)`, `decompose_wall_quad_grid(...)`,
+     `clip_ring_to_bbox_2d(...)`.
 """
 
 from __future__ import annotations
@@ -41,7 +46,7 @@ from typing import Any
 
 STAGE2_SENTINEL = "V3_BLENDER_SOLID_GEN_OK"
 INSPECT_SENTINEL = "V3_BLENDER_SOLID_INSPECT_OK"
-GENERATOR_VERSION = "3.0.0-pure-blender-5.1"
+GENERATOR_VERSION = "3.1.0-pure-blender-5.1-disjoint"
 
 DEFAULT_BLENDER_PATHS = (
     pathlib.Path(r"C:\Program Files\Blender Foundation\Blender 5.1\blender.exe"),
@@ -156,6 +161,121 @@ def _signed_area_2d(ring: list[tuple[float, float]]) -> float:
     return 0.5 * s
 
 
+def _ring_aabb_2d(ring: list[tuple[float, float]]) -> tuple[float, float, float, float]:
+    xs = [p[0] for p in ring]
+    ys = [p[1] for p in ring]
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def _aabb_overlap_2d(
+    a: tuple[float, float, float, float],
+    b: tuple[float, float, float, float],
+    eps: float = 1e-4,
+) -> bool:
+    return (a[2] > b[0] + eps) and (b[2] > a[0] + eps) and (a[3] > b[1] + eps) and (b[3] > a[1] + eps)
+
+
+def clip_ring_to_bbox_2d(
+    ring: list[tuple[float, float]] | list[list[float]],
+    xmin: float,
+    ymin: float,
+    xmax: float,
+    ymax: float,
+) -> list[tuple[float, float]]:
+    """Sutherland-Hodgman clip of a 2D polygon ring to an axis-aligned XY bounding box."""
+    poly = [(float(p[0]), float(p[1])) for p in ring]
+    if len(poly) < 3:
+        return []
+
+    def _clip_edge(
+        pts: list[tuple[float, float]],
+        inside_fn,
+        intersect_fn,
+    ) -> list[tuple[float, float]]:
+        if not pts:
+            return []
+        out: list[tuple[float, float]] = []
+        s = pts[-1]
+        s_in = inside_fn(s)
+        for e in pts:
+            e_in = inside_fn(e)
+            if e_in:
+                if not s_in:
+                    out.append(intersect_fn(s, e))
+                out.append(e)
+            elif s_in:
+                out.append(intersect_fn(s, e))
+            s = e
+            s_in = e_in
+        return out
+
+    def _ix_x(x_val: float):
+        def _fn(a: tuple[float, float], b: tuple[float, float]) -> tuple[float, float]:
+            dx = b[0] - a[0]
+            t = (x_val - a[0]) / dx if abs(dx) > 1e-12 else 0.0
+            return (x_val, a[1] + t * (b[1] - a[1]))
+
+        return _fn
+
+    def _ix_y(y_val: float):
+        def _fn(a: tuple[float, float], b: tuple[float, float]) -> tuple[float, float]:
+            dy = b[1] - a[1]
+            t = (y_val - a[1]) / dy if abs(dy) > 1e-12 else 0.0
+            return (a[0] + t * (b[0] - a[0]), y_val)
+
+        return _fn
+
+    poly = _clip_edge(poly, lambda p: p[0] >= xmin - 1e-9, _ix_x(xmin))
+    poly = _clip_edge(poly, lambda p: p[0] <= xmax + 1e-9, _ix_x(xmax))
+    poly = _clip_edge(poly, lambda p: p[1] >= ymin - 1e-9, _ix_y(ymin))
+    poly = _clip_edge(poly, lambda p: p[1] <= ymax + 1e-9, _ix_y(ymax))
+    # Clamp numerical noise strictly inside [xmin, xmax] x [ymin, ymax]
+    return [
+        (min(xmax, max(xmin, p[0])), min(ymax, max(ymin, p[1])))
+        for p in poly
+    ]
+
+
+def _clip_convex_polygons_2d(
+    subject: list[tuple[float, float]],
+    clip: list[tuple[float, float]],
+) -> list[tuple[float, float]]:
+    """Sutherland-Hodgman intersection of two CCW convex 2D polygons."""
+    out = list(subject)
+    if len(out) < 3 or len(clip) < 3:
+        return []
+    n_clip = len(clip)
+    for i in range(n_clip):
+        a = clip[i]
+        b = clip[(i + 1) % n_clip]
+        ex, ey = b[0] - a[0], b[1] - a[1]
+        inp = out
+        out = []
+        if not inp:
+            break
+        s = inp[-1]
+        s_in = (ex * (s[1] - a[1]) - ey * (s[0] - a[0])) >= -1e-9
+        for e in inp:
+            e_in = (ex * (e[1] - a[1]) - ey * (e[0] - a[0])) >= -1e-9
+            if e_in:
+                if not s_in:
+                    dx, dy = e[0] - s[0], e[1] - s[1]
+                    den = ex * dy - ey * dx
+                    if abs(den) > 1e-12:
+                        t = ((a[0] - s[0]) * ey - (a[1] - s[1]) * ex) / (-den)
+                        out.append((s[0] + t * dx, s[1] + t * dy))
+                out.append(e)
+            elif s_in:
+                dx, dy = e[0] - s[0], e[1] - s[1]
+                den = ex * dy - ey * dx
+                if abs(den) > 1e-12:
+                    t = ((a[0] - s[0]) * ey - (a[1] - s[1]) * ex) / (-den)
+                    out.append((s[0] + t * dx, s[1] + t * dy))
+            s = e
+            s_in = e_in
+    return out
+
+
 def _clean_ring_2d(
     ring: list[tuple[float, float]] | list[list[float]],
     *,
@@ -163,7 +283,7 @@ def _clean_ring_2d(
     dup_tol: float = 1e-4,
     collinear_tol: float = 0.004,
 ) -> list[tuple[float, float]]:
-    """Deduplicate consecutive vertices, remove strictly collinear points, and set orientation."""
+    """Deduplicate consecutive vertices, remove collinear points, and set orientation."""
     pts: list[tuple[float, float]] = []
     for p in ring:
         x, y = float(p[0]), float(p[1])
@@ -174,7 +294,6 @@ def _clean_ring_2d(
     if len(pts) < 3:
         return []
 
-    # Remove strictly collinear vertices without moving real corners
     changed = True
     while changed and len(pts) >= 3:
         changed = False
@@ -278,7 +397,6 @@ def _is_strictly_convex_quad_2d(
         if l1 <= 1e-6 or l2 <= 1e-6:
             return False
         cross = e1x * e2y - e1y * e2x
-        # For CCW quad, cross must be strictly positive (interior angle < 180 - arcsin(min_sin_angle))
         if cross <= min_sin_angle * l1 * l2:
             return False
     return True
@@ -320,28 +438,50 @@ def _subdivide_breaks_for_aspect(breaks: list[float], max_step: float) -> list[f
 def decompose_wall_quad_grid(
     wall: dict[str, Any],
     openings: list[dict[str, Any]],
+    *,
+    world_bbox: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Decompose a single wall prism with 3D openings & material bands into a 2D solid quad-grid.
 
-    Pure-Python (testable without `bpy`). Every solid cell (i, j) maps to an exact
-    axis-aligned box in the wall's local (u, v, z) frame so the resulting 3D mesh is
-    100% strictly convex rectangular quads with zero T-junctions and zero needle slivers.
+    Pure-Python (testable without `bpy`). When `world_bbox` is supplied, clamps the wall's
+    footprint and Z range cleanly inside the Stage 1 reference bbox (prevents unpaired
+    perimeter sheet extrapolation from overshooting `world_bbox`).
     """
     z0 = float(wall["z0"])
     z1 = float(wall["z1"])
+    if world_bbox is not None:
+        bmin = world_bbox["min"]
+        bmax = world_bbox["max"]
+        z0 = max(z0, float(bmin[2]))
+        z1 = min(z1, float(bmax[2]))
     height = z1 - z0
     if height <= 1e-4:
         return None
 
-    fp = wall.get("footprint") or []
-    if len(fp) < 3:
+    fp_raw = wall.get("footprint") or []
+    if len(fp_raw) < 3:
         return None
+    if world_bbox is not None:
+        bmin = world_bbox["min"]
+        bmax = world_bbox["max"]
+        fp = clip_ring_to_bbox_2d(
+            fp_raw,
+            float(bmin[0]),
+            float(bmin[1]),
+            float(bmax[0]),
+            float(bmax[1]),
+        )
+        fp = _clean_ring_2d(fp, want_ccw=True, collinear_tol=1e-4)
+        if len(fp) < 3:
+            return None
+    else:
+        fp = [(float(p[0]), float(p[1])) for p in fp_raw]
 
     theta = math.radians(float(wall["angle_deg"]))
     n_vec = (math.cos(theta), math.sin(theta))
     t_vec = (-math.sin(theta), math.cos(theta))
 
-    # Project footprint onto (t_vec, n_vec) anchored at footprint[0] in float64 for far-from-origin precision
+    # Project footprint onto (t_vec, n_vec) anchored at fp[0] in float64 for far-from-origin precision
     ref_x, ref_y = float(fp[0][0]), float(fp[0][1])
     us = [(float(px) - ref_x) * t_vec[0] + (float(py) - ref_y) * t_vec[1] for px, py in fp]
     vs = [(float(px) - ref_x) * n_vec[0] + (float(py) - ref_y) * n_vec[1] for px, py in fp]
@@ -424,7 +564,6 @@ def decompose_wall_quad_grid(
     if not any(solid[i][j] for i in range(nu) for j in range(nz)):
         return None
 
-    # Resolve per-(side, z_row) material slots from `material_zones` (fallback to wall dominant material)
     dom_mat = wall.get("material_slot") or "mat_default"
     neg_mats: list[str] = []
     pos_mats: list[str] = []
@@ -444,6 +583,7 @@ def decompose_wall_quad_grid(
         neg_mats.append(best_neg[1])
         pos_mats.append(best_pos[1])
 
+    # Exact world footprint clipped to world_bbox (may be clipped polygon for oblique boundary walls)
     return {
         "wall_id": wall["id"],
         "ref_xy": (ref_x, ref_y),
@@ -458,6 +598,7 @@ def decompose_wall_quad_grid(
         "neg_mats": neg_mats,
         "pos_mats": pos_mats,
         "opening_count": len(op_rects),
+        "clipped_footprint": fp,
     }
 
 
@@ -485,6 +626,11 @@ def assert_stage2_gates(
         failures.append(f"concave_faces == {totals.get('concave_faces')} (expected 0)")
     if totals.get("needle_slivers", -1) != 0:
         failures.append(f"needle_slivers == {totals.get('needle_slivers')} (expected 0)")
+    if totals.get("coplanar_overlap_pairs", 0) != 0:
+        failures.append(
+            f"coplanar_overlap_pairs == {totals.get('coplanar_overlap_pairs')} "
+            f"(area={totals.get('coplanar_overlap_area_m2', 0.0):.4f} m2, expected 0)"
+        )
     if totals.get("mesh_validate_errors", -1) != 0:
         failures.append(f"mesh_validate_errors == {totals.get('mesh_validate_errors')} (expected 0)")
 
@@ -637,18 +783,18 @@ def inspect_blend_file(
 def _run_in_blender(args: argparse.Namespace) -> int:
     import bmesh
     import bpy
-    import mathutils
     from mathutils import Vector
     from mathutils.geometry import delaunay_2d_cdt
 
-    # ---- 1. Pure-Blender 2D CDT + Sliver Refinement + Convex Quad Pairing ----
+    # ---- 1. Pure-Blender 2D CDT Boolean Subtraction + Sliver Refinement + Convex Quad Pairing ----
 
     def _cdt_triangulate_polygon(
         outer: list[tuple[float, float]],
         holes: list[list[tuple[float, float]]],
         steiner_pts: list[tuple[float, float]],
+        cutters: list[tuple[list[tuple[float, float]], list[list[tuple[float, float]]], tuple[float, float, float, float]]] | None = None,
     ) -> tuple[list[tuple[float, float]], list[tuple[int, int, int]], set[tuple[int, int]]]:
-        """Run Blender 5.1 `delaunay_2d_cdt` and return kept interior triangles & boundary edges."""
+        """Run Blender 5.1 `delaunay_2d_cdt` for `(outer \\ holes) \\ Union(cutters)`."""
         v_coords: list[Vector] = []
         edges: list[tuple[int, int]] = []
 
@@ -663,6 +809,11 @@ def _run_in_blender(args: argparse.Namespace) -> int:
         _add_ring(outer)
         for h in holes:
             _add_ring(h)
+        if cutters:
+            for c_outer, c_holes, _c_aabb in cutters:
+                _add_ring(c_outer)
+                for ch in c_holes:
+                    _add_ring(ch)
         for sx, sy in steiner_pts:
             v_coords.append(Vector((sx, sy)))
 
@@ -670,7 +821,7 @@ def _run_in_blender(args: argparse.Namespace) -> int:
             v_coords,
             edges,
             [],
-            0,  # full CDT triangulation preserving all constraint edges
+            0,  # full CDT triangulation preserving all constraint edges & computing intersections
             1e-4,
             False,
         )
@@ -696,10 +847,19 @@ def _run_in_blender(args: argparse.Namespace) -> int:
                 i1, i2 = i2, i1
             cx = (p0[0] + p1[0] + p2[0]) / 3.0
             cy = (p0[1] + p1[1] + p2[1]) / 3.0
-            if _point_in_polygon_with_holes(cx, cy, outer, holes):
-                kept_tris.append((i0, i1, i2))
+            if not _point_in_polygon_with_holes(cx, cy, outer, holes):
+                continue
+            if cutters:
+                blocked = False
+                for c_outer, c_holes, c_aabb in cutters:
+                    if c_aabb[0] <= cx <= c_aabb[2] and c_aabb[1] <= cy <= c_aabb[3]:
+                        if _point_in_polygon_with_holes(cx, cy, c_outer, c_holes):
+                            blocked = True
+                            break
+                if blocked:
+                    continue
+            kept_tris.append((i0, i1, i2))
 
-        # Exact boundary edges are undirected edges used by exactly 1 kept triangle
         edge_counts: dict[tuple[int, int], int] = collections.Counter()
         for i0, i1, i2 in kept_tris:
             for a, b in ((i0, i1), (i1, i2), (i2, i0)):
@@ -714,7 +874,8 @@ def _run_in_blender(args: argparse.Namespace) -> int:
         pb: tuple[float, float],
         tol: float = 1e-3,
     ) -> bool:
-        """If (pa, pb) lies on any boundary ring edge, insert its midpoint and return True."""
+        """If (pa, pb) lies on or along any boundary ring edge, insert its midpoint and return True."""
+        # Pass 1: exact segment endpoint match
         for ring in rings:
             n = len(ring)
             for i in range(n):
@@ -726,6 +887,24 @@ def _run_in_blender(args: argparse.Namespace) -> int:
                     mid = (0.5 * (r0[0] + r1[0]), 0.5 * (r0[1] + r1[1]))
                     ring.insert(i + 1, mid)
                     return True
+        # Pass 2: (pa, pb) is a sub-segment of a longer constraint edge split by a cutter intersection
+        mid = (0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1]))
+        for ring in rings:
+            n = len(ring)
+            for i in range(n):
+                r0 = ring[i]
+                r1 = ring[(i + 1) % n]
+                dx, dy = r1[0] - r0[0], r1[1] - r0[1]
+                rlen = math.hypot(dx, dy)
+                if rlen <= 1e-4:
+                    continue
+                t = ((mid[0] - r0[0]) * dx + (mid[1] - r0[1]) * dy) / (rlen * rlen)
+                if 0.01 < t < 0.99:
+                    px = r0[0] + t * dx
+                    py = r0[1] + t * dy
+                    if math.hypot(mid[0] - px, mid[1] - py) <= tol:
+                        ring.insert(i + 1, (px, py))
+                        return True
         return False
 
     def _pair_triangles_into_convex_quads(
@@ -746,9 +925,6 @@ def _run_in_blender(args: argparse.Namespace) -> int:
             t0_idx, t1_idx = tlist
             t0 = tris[t0_idx]
             t1 = tris[t1_idx]
-            # Find directed order of (u, v) in t0 so quad stays CCW:
-            # If t0 has directed edge (u -> v) with opposite vertex a, and t1 has (v -> u) with opposite b,
-            # then CCW quad is (a, u, b, v).
             a = next(x for x in t0 if x != u and x != v)
             b = next(x for x in t1 if x != u and x != v)
             t0_edges = ((t0[0], t0[1]), (t0[1], t0[2]), (t0[2], t0[0]))
@@ -764,7 +940,6 @@ def _run_in_blender(args: argparse.Namespace) -> int:
             if q_val < SAFE_CAP_Q_TARGET and q_max_e > 0.48:
                 continue
 
-            # Prefer orthogonal rectangles & longer shared diagonals
             diag_len = math.hypot(pts2d[u][0] - pts2d[v][0], pts2d[u][1] - pts2d[v][1])
             score = q_val * 2.0 + min(diag_len / max(q_max_e, 1e-6), 1.5)
             candidates.append((score, t0_idx, t1_idx, quad))
@@ -833,7 +1008,6 @@ def _run_in_blender(args: argparse.Namespace) -> int:
         for v, flist in list(vert_to_f.items()):
             if len(flist) <= 1:
                 continue
-            # Build adjacency among faces in flist sharing an edge incident to v
             adj: dict[int, list[int]] = {fi: [] for fi in flist}
             edge_map: dict[int, list[int]] = collections.defaultdict(list)
             for fi in flist:
@@ -878,7 +1052,6 @@ def _run_in_blender(args: argparse.Namespace) -> int:
         if not shell_faces:
             return
         bmesh.ops.recalc_face_normals(bm, faces=shell_faces)
-        # Compute centroid-shifted signed volume (far-from-origin safe!)
         verts_seen: set[bmesh.types.BMVert] = set()
         for f in shell_faces:
             for v in f.verts:
@@ -902,8 +1075,8 @@ def _run_in_blender(args: argparse.Namespace) -> int:
 
     def _extrude_polygon_solid(
         bm: bmesh.types.BMesh,
-        outer_world: list[list[float]],
-        holes_world: list[list[list[float]]],
+        outer_local: list[tuple[float, float]],
+        holes_local: list[list[tuple[float, float]]],
         z0: float,
         z1: float,
         *,
@@ -911,37 +1084,61 @@ def _run_in_blender(args: argparse.Namespace) -> int:
         top_mat_idx: int,
         bottom_mat_idx: int,
         side_mat_idx: int,
+        cutters: list[tuple[list[tuple[float, float]], list[list[tuple[float, float]]], tuple[float, float, float, float]]] | None = None,
+        side_bands: list[tuple[float, float, int, int]] | None = None,
+        wall_n_vec: tuple[float, float] | None = None,
     ) -> int:
-        """Extrude an arbitrary 2D polygon (with optional holes) into watertight convex-quad/tri solid(s)."""
+        """Extrude `((outer \\ holes) \\ Union(cutters))` into watertight convex-quad/tri solid(s).
+
+        Supports optional per-Z-band `side_bands` `(za, zb, neg_mat_idx, pos_mat_idx)` and
+        wall normal `wall_n_vec` so trimmed walls preserve exact `material_zones` without
+        introducing internal horizontal caps.
+        """
         h = z1 - z0
-        if h <= 1e-4:
+        if h <= 1e-4 or len(outer_local) < 3:
             return 0
         ox, oy = origin_xy
-        outer_local = _clean_ring_2d([(p[0] - ox, p[1] - oy) for p in outer_world], want_ccw=True)
-        if len(outer_local) < 3:
-            return 0
-        holes_local: list[list[tuple[float, float]]] = []
-        for hw in holes_world:
-            hl = _clean_ring_2d([(p[0] - ox, p[1] - oy) for p in hw], want_ccw=False)
-            if len(hl) >= 3:
-                holes_local.append(hl)
 
         # Pre-subdivide long boundary edges so side quads never become needle slivers
-        max_side_edge = min(12.0, SAFE_SIDE_MAX_ASPECT * h)
+        if side_bands:
+            band_min_h = min((zb - za) for za, zb, _, _ in side_bands if (zb - za) > 1e-4)
+            eff_h = min(h, max(band_min_h, 0.15))
+        else:
+            eff_h = h
+        max_side_edge = min(12.0, SAFE_SIDE_MAX_ASPECT * eff_h)
         if max_side_edge < 0.45:
             max_side_edge = 0.45
+
         outer_work = _subdivide_long_ring_edges(outer_local, max_side_edge)
         holes_work = [_subdivide_long_ring_edges(hr, max_side_edge) for hr in holes_local]
-        all_rings = [outer_work] + holes_work
+        cutters_work: list[tuple[list[tuple[float, float]], list[list[tuple[float, float]]], tuple[float, float, float, float]]] = []
+        all_split_rings: list[list[tuple[float, float]]] = [outer_work] + holes_work
+        if cutters:
+            for c_outer, c_holes, c_aabb in cutters:
+                co_sub = _subdivide_long_ring_edges(c_outer, max_side_edge)
+                ch_sub = [_subdivide_long_ring_edges(ch, max_side_edge) for ch in c_holes]
+                cutters_work.append((co_sub, ch_sub, c_aabb))
+                all_split_rings.append(co_sub)
+                all_split_rings.extend(ch_sub)
 
-        # Iterative CDT sliver elimination (splits long bad boundary edges or inserts interior Steiner points)
         steiner_pts: list[tuple[float, float]] = []
         pts2d: list[tuple[float, float]] = []
         kept_tris: list[tuple[int, int, int]] = []
         boundary_set: set[tuple[int, int]] = set()
 
-        for _pass in range(18):
-            pts2d, kept_tris, boundary_set = _cdt_triangulate_polygon(outer_work, holes_work, steiner_pts)
+        def _pt_in_active(px: float, py: float) -> bool:
+            if not _point_in_polygon_with_holes(px, py, outer_work, holes_work):
+                return False
+            for c_outer, c_holes, c_aabb in cutters_work:
+                if c_aabb[0] <= px <= c_aabb[2] and c_aabb[1] <= py <= c_aabb[3]:
+                    if _point_in_polygon_with_holes(px, py, c_outer, c_holes):
+                        return False
+            return True
+
+        for _pass in range(20):
+            pts2d, kept_tris, boundary_set = _cdt_triangulate_polygon(
+                outer_work, holes_work, steiner_pts, cutters_work or None
+            )
             if not kept_tris:
                 return 0
             bad_tris: list[tuple[float, tuple[int, int, int]]] = []
@@ -950,12 +1147,33 @@ def _run_in_blender(args: argparse.Namespace) -> int:
                 _ta, t_max_e, t_q = _face_quality_2d(tpts)
                 if t_q < SAFE_CAP_Q_TARGET and t_max_e > 0.48:
                     bad_tris.append((t_q, tri))
-            if not bad_tris:
+
+            # Also ensure no exposed boundary edge exceeds `max_side_edge` (prevents thin Z-band side slivers)
+            long_b_edges: list[tuple[float, int, int]] = []
+            for ea, eb in boundary_set:
+                elen = math.hypot(pts2d[eb][0] - pts2d[ea][0], pts2d[eb][1] - pts2d[ea][1])
+                if elen > max_side_edge and elen > 0.48:
+                    long_b_edges.append((elen, ea, eb))
+
+            if not bad_tris and not long_b_edges:
                 break
 
             bad_tris.sort(key=lambda item: item[0])
             added_any = False
             split_edges_seen: set[tuple[int, int]] = set()
+            for _elen, ea, eb in sorted(long_b_edges, reverse=True):
+                ekey = (ea, eb) if ea < eb else (eb, ea)
+                if ekey in split_edges_seen:
+                    continue
+                split_edges_seen.add(ekey)
+                pa, pb = pts2d[ea], pts2d[eb]
+                if _split_boundary_ring_edge(all_split_rings, pa, pb):
+                    added_any = True
+                else:
+                    mx, my = 0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1])
+                    if all(math.hypot(mx - sx, my - sy) > 0.002 for sx, sy in steiner_pts):
+                        steiner_pts.append((mx, my))
+                        added_any = True
             for _q, (i0, i1, i2) in bad_tris:
                 edges_tri = [
                     (math.hypot(pts2d[b][0] - pts2d[a][0], pts2d[b][1] - pts2d[a][1]), a, b)
@@ -969,31 +1187,34 @@ def _run_in_blender(args: argparse.Namespace) -> int:
                 split_edges_seen.add(ekey)
                 pa, pb = pts2d[ea], pts2d[eb]
                 if ekey in boundary_set:
-                    if _split_boundary_ring_edge(all_rings, pa, pb):
+                    if _split_boundary_ring_edge(all_split_rings, pa, pb):
                         added_any = True
+                    else:
+                        # Fallback if boundary edge arose from Steiner/intersection: add midpoint directly
+                        mx, my = 0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1])
+                        if all(math.hypot(mx - sx, my - sy) > 0.002 for sx, sy in steiner_pts):
+                            steiner_pts.append((mx, my))
+                            added_any = True
                 else:
-                    # Interior edge: add midpoint (or two points if very long); fallback to centroid or longest boundary edge
                     placed = False
                     cand_ts = (0.3333, 0.6667) if elen > 3.0 else (0.5,)
                     for t in cand_ts:
                         mx = pa[0] + (pb[0] - pa[0]) * t
                         my = pa[1] + (pb[1] - pa[1]) * t
-                        if _point_in_polygon_with_holes(mx, my, outer_work, holes_work):
+                        if _pt_in_active(mx, my):
                             if all(math.hypot(mx - sx, my - sy) > 0.002 for sx, sy in steiner_pts):
                                 steiner_pts.append((mx, my))
                                 added_any = True
                                 placed = True
                     if not placed:
-                        # Try splitting any boundary edge > 0.25m of this bad triangle first
                         for el2, a2, b2 in edges_tri[1:]:
                             ek2 = (a2, b2) if a2 < b2 else (b2, a2)
                             if el2 > 0.25 and ek2 in boundary_set:
-                                if _split_boundary_ring_edge(all_rings, pts2d[a2], pts2d[b2]):
+                                if _split_boundary_ring_edge(all_split_rings, pts2d[a2], pts2d[b2]):
                                     added_any = True
                                     placed = True
                                     break
                     if not placed:
-                        # Final fallback: triangle centroid (guaranteed strictly inside polygon)
                         cx = (pts2d[i0][0] + pts2d[i1][0] + pts2d[i2][0]) / 3.0
                         cy = (pts2d[i0][1] + pts2d[i1][1] + pts2d[i2][1]) / 3.0
                         if all(math.hypot(cx - sx, cy - sy) > 0.001 for sx, sy in steiner_pts):
@@ -1005,8 +1226,7 @@ def _run_in_blender(args: argparse.Namespace) -> int:
         if not kept_tris:
             return 0
 
-        # Peel any residual sub-3mm hairline boundary blister triangles (e.g. 0.6mm LittleTiles oblique sawtooth)
-        # Only peels triangles touching the current outer/hole boundary so interior regions can never get pinholes.
+        # Peel residual sub-5mm hairline boundary blister triangles (only touching boundary -> zero pinholes)
         while len(kept_tris) > 1:
             ecnt: dict[tuple[int, int], int] = collections.Counter()
             for i0, i1, i2 in kept_tris:
@@ -1025,7 +1245,9 @@ def _run_in_blender(args: argparse.Namespace) -> int:
                     tpts = [pts2d[i0], pts2d[i1], pts2d[i2]]
                     ta, t_max_e, t_q = _face_quality_2d(tpts)
                     alt = (2.0 * ta / t_max_e) if t_max_e > 1e-12 else 0.0
-                    if t_q < SLIVER_Q_THRESHOLD and t_max_e > SLIVER_L_THRESHOLD and alt < 0.005:
+                    is_sliver_blister = t_q < SLIVER_Q_THRESHOLD and t_max_e > SLIVER_L_THRESHOLD and alt < 0.008
+                    is_cutter_skin = bool(cutters_work) and alt < 0.003
+                    if is_sliver_blister or is_cutter_skin:
                         peeled += 1
                         continue
                 next_tris.append(tri)
@@ -1033,14 +1255,31 @@ def _run_in_blender(args: argparse.Namespace) -> int:
             if peeled == 0:
                 break
 
+        if not kept_tris:
+            return 0
+
         cap_faces_2d = _pair_triangles_into_convex_quads(pts2d, kept_tris)
         components = _split_2d_edge_connected_components(cap_faces_2d)
 
         shells_built = 0
         for comp in components:
+            # Drop sub-1cm numerical sliver dust left over ONLY from boolean cutter subtraction
+            if cutters_work:
+                comp_area = 0.0
+                c_xs: list[float] = []
+                c_ys: list[float] = []
+                for f in comp:
+                    fpts = [pts2d[vid] for vid in f]
+                    fa, _, _ = _face_quality_2d(fpts)
+                    comp_area += fa
+                    for px, py in fpts:
+                        c_xs.append(px)
+                        c_ys.append(py)
+                if comp_area < 0.004 or min(max(c_xs) - min(c_xs), max(c_ys) - min(c_ys)) < 0.01:
+                    continue
+
             comp_pts, comp_faces = _detach_pinch_vertices_2d(pts2d, comp)
 
-            # Extract exact directed CCW boundary edges for this component
             dir_edges: set[tuple[int, int]] = set()
             for f in comp_faces:
                 nf = len(f)
@@ -1050,23 +1289,51 @@ def _run_in_blender(args: argparse.Namespace) -> int:
             if not boundary_dir:
                 continue
 
-            # Determine vertical subdivisions nz so short micro-notch boundary edges never form side slivers
+            # Build vertical Z layers combining `side_bands` + aspect subdivisions for micro-notches
             min_be = min(
                 math.hypot(comp_pts[v][0] - comp_pts[u][0], comp_pts[v][1] - comp_pts[u][1])
                 for u, v in boundary_dir
             )
-            q_min_side = (
-                4.0 * math.pi * (min_be * h) / ((2.0 * (min_be + h)) ** 2)
-                if (min_be + h) > 1e-12
-                else 1.0
-            )
-            if q_min_side < SAFE_CAP_Q_TARGET and h > 0.48:
-                nz = max(2, int(math.ceil(h / 0.45)))
+            max_dz_safe = max(0.45, SAFE_SIDE_MAX_ASPECT * min_be)
+            if side_bands:
+                raw_z = [z0, z1]
+                for za, zb, _, _ in side_bands:
+                    if z0 + 0.01 < za < z1 - 0.01:
+                        raw_z.append(za)
+                    if z0 + 0.01 < zb < z1 - 0.01:
+                        raw_z.append(zb)
+                z_base = _merge_sorted_breaks(raw_z, z0, z1, tol=0.01)
             else:
-                nz = 1
-            z_levels = [z0 + h * (k / nz) for k in range(nz + 1)]
+                z_base = [z0, z1]
 
-            # Create 3D vertices for this component (separate per component -> guaranteed 2-manifold!)
+            z_levels = [z_base[0]]
+            for zi in range(len(z_base) - 1):
+                za, zb = z_base[zi], z_base[zi + 1]
+                dz = zb - za
+                q_min_side = (
+                    4.0 * math.pi * (min_be * dz) / ((2.0 * (min_be + dz)) ** 2)
+                    if (min_be + dz) > 1e-12
+                    else 1.0
+                )
+                if q_min_side < SAFE_CAP_Q_TARGET and dz > 0.48:
+                    segs = max(2, int(math.ceil(dz / min(0.45, max_dz_safe))))
+                else:
+                    segs = 1
+                for k in range(1, segs + 1):
+                    z_levels.append(za + dz * (k / segs))
+
+            # Resolve (neg_mat, pos_mat) per vertical band layer
+            layer_mats: list[tuple[int, int]] = []
+            for k in range(len(z_levels) - 1):
+                z_mid = 0.5 * (z_levels[k] + z_levels[k + 1])
+                nm_i, pm_i = side_mat_idx, side_mat_idx
+                if side_bands:
+                    for za, zb, neg_i, pos_i in side_bands:
+                        if za - 1e-3 <= z_mid <= zb + 1e-3:
+                            nm_i, pm_i = neg_i, pos_i
+                            break
+                layer_mats.append((nm_i, pm_i))
+
             used_vids = sorted({vid for f in comp_faces for vid in f})
             b_vids = sorted({vid for e in boundary_dir for vid in e})
             v_bot: dict[int, bmesh.types.BMVert] = {}
@@ -1077,9 +1344,8 @@ def _run_in_blender(args: argparse.Namespace) -> int:
                 v_bot[vid] = bm.verts.new((wx, wy, z0))
                 v_top[vid] = bm.verts.new((wx, wy, z1))
 
-            # Intermediate Z-ring vertices on boundary only (when nz > 1)
             v_ring: list[dict[int, bmesh.types.BMVert]] = [v_bot]
-            for k in range(1, nz):
+            for k in range(1, len(z_levels) - 1):
                 zk = z_levels[k]
                 layer: dict[int, bmesh.types.BMVert] = {}
                 for vid in b_vids:
@@ -1090,7 +1356,6 @@ def _run_in_blender(args: argparse.Namespace) -> int:
             v_ring.append(v_top)
 
             shell_faces: list[bmesh.types.BMFace] = []
-            # Top cap (+Z, CCW) & bottom cap (-Z, reversed CW)
             for f in comp_faces:
                 f_top = bm.faces.new([v_top[vid] for vid in f])
                 f_top.material_index = top_mat_idx
@@ -1102,13 +1367,26 @@ def _run_in_blender(args: argparse.Namespace) -> int:
                 f_bot.smooth = False
                 shell_faces.append(f_bot)
 
-            # Side wall quads along every directed boundary edge (u -> v)
             for u, v in boundary_dir:
-                for k in range(nz):
+                # Outward 2D normal of CCW boundary edge (u -> v) is (+dy, -dx) / L
+                edx = comp_pts[v][0] - comp_pts[u][0]
+                edy = comp_pts[v][1] - comp_pts[u][1]
+                elen = math.hypot(edx, edy)
+                dot_n = 0.0
+                if wall_n_vec is not None and elen > 1e-8:
+                    dot_n = (edy / elen) * wall_n_vec[0] + (-edx / elen) * wall_n_vec[1]
+                for k in range(len(z_levels) - 1):
+                    nm_i, pm_i = layer_mats[k]
+                    if wall_n_vec is not None and dot_n > 0.7:
+                        s_mi = pm_i
+                    elif wall_n_vec is not None and dot_n < -0.7:
+                        s_mi = nm_i
+                    else:
+                        s_mi = side_mat_idx
                     f_side = bm.faces.new(
                         [v_ring[k][u], v_ring[k][v], v_ring[k + 1][v], v_ring[k + 1][u]]
                     )
-                    f_side.material_index = side_mat_idx
+                    f_side.material_index = s_mi
                     f_side.smooth = False
                     shell_faces.append(f_side)
 
@@ -1116,205 +1394,82 @@ def _run_in_blender(args: argparse.Namespace) -> int:
             shells_built += 1
         return shells_built
 
-    # ---- 2. Structured Quad-Grid Wall Solid Builder (100% Convex Quads) ----
+    # ---- 2. Independent Headless Blender Mesh Quality & Coplanar Overlap Auditor ----
 
-    def _emit_wall_quad_grid(
-        bm: bmesh.types.BMesh,
-        grid: dict[str, Any],
-        slot_to_idx: dict[str, int],
-    ) -> int:
-        """Emit strictly 2-manifold convex-quad solid(s) from `decompose_wall_quad_grid`."""
-        ref_x, ref_y = grid["ref_xy"]
-        tx, ty = grid["t_vec"]
-        nx, ny = grid["n_vec"]
-        u_breaks: list[float] = grid["u_breaks"]
-        z_breaks: list[float] = grid["z_breaks"]
-        v_vals = (grid["v_min"], grid["v_max"])
-        solid: list[list[bool]] = grid["solid"]
-        nu = len(u_breaks) - 1
-        nz = len(z_breaks) - 1
+    def _measure_coplanar_overlaps(mesh_objs: list[bpy.types.Object]) -> tuple[int, float]:
+        """Exact same-normal coplanar polygon overlap audit (origin-shifted & far-from-origin safe)."""
+        # Compute scene centroid once so plane distance `d` is never skewed by far-from-origin coords
+        all_pts_sum = Vector((0.0, 0.0, 0.0))
+        all_pts_n = 0
+        for obj in mesh_objs:
+            mw = obj.matrix_world
+            for v in obj.data.vertices:
+                all_pts_sum += mw @ v.co
+                all_pts_n += 1
+        scene_origin = (all_pts_sum / all_pts_n) if all_pts_n > 0 else Vector((0.0, 0.0, 0.0))
 
-        dom_idx = slot_to_idx.get(grid["dom_mat"], 0)
-        neg_idxs = [slot_to_idx.get(m, dom_idx) for m in grid["neg_mats"]]
-        pos_idxs = [slot_to_idx.get(m, dom_idx) for m in grid["pos_mats"]]
-
-        # Split solid cells into 4-connected components so checkerboard openings stay 2-manifold
-        visited = [[False] * nz for _ in range(nu)]
-        comps: list[set[tuple[int, int]]] = []
-        for i0 in range(nu):
-            for j0 in range(nz):
-                if not solid[i0][j0] or visited[i0][j0]:
+        raw_faces: list[tuple[tuple[float, float, float, int], Vector, Vector, float, list[Vector]]] = []
+        for obj in mesh_objs:
+            bm = bmesh.new()
+            bm.from_mesh(obj.data)
+            bm.normal_update()
+            mw = obj.matrix_world
+            for f in bm.faces:
+                n = f.normal
+                if n.length <= 1e-8:
                     continue
-                comp: set[tuple[int, int]] = set()
-                q = collections.deque([(i0, j0)])
-                visited[i0][j0] = True
-                while q:
-                    ci, cj = q.popleft()
-                    comp.add((ci, cj))
-                    for di, dj in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-                        ni, nj = ci + di, cj + dj
-                        if 0 <= ni < nu and 0 <= nj < nz and solid[ni][nj] and not visited[ni][nj]:
-                            visited[ni][nj] = True
-                            q.append((ni, nj))
-                comps.append(comp)
+                n = n.normalized()
+                pts = [(mw @ v.co) - scene_origin for v in f.verts]
+                c = sum(pts, Vector()) / len(pts)
+                d = float(c.dot(n))
+                key = (round(float(n.x), 2), round(float(n.y), 2), round(float(n.z), 2), int(round(d / 0.004)))
+                raw_faces.append((key, n, c, d, pts))
+            bm.free()
 
-        def _world_co(i: int, s: int, j: int) -> tuple[float, float, float]:
-            u = u_breaks[i]
-            v = v_vals[s]
-            z = z_breaks[j]
-            return (
-                ref_x + u * tx + v * nx,
-                ref_y + u * ty + v * ny,
-                z,
-            )
+        by_plane: dict[tuple[float, float, float, int], list[int]] = collections.defaultdict(list)
+        for idx, rec in enumerate(raw_faces):
+            by_plane[rec[0]].append(idx)
 
-        shells_built = 0
-        for comp in comps:
-            # Detect pinch-corner vertices inside a single 4-connected component (diagonal touch around a hole)
-            pinch_corners: set[tuple[int, int]] = set()
-            for gi in range(1, nu):
-                for gj in range(1, nz):
-                    c00 = (gi - 1, gj - 1) in comp
-                    c10 = (gi, gj - 1) in comp
-                    c01 = (gi - 1, gj) in comp
-                    c11 = (gi, gj) in comp
-                    if (c00 and c11 and not c10 and not c01) or (c10 and c01 and not c00 and not c11):
-                        pinch_corners.add((gi, gj))
+        overlap_pairs = 0
+        overlap_area = 0.0
+        for _key, idxs in by_plane.items():
+            m = len(idxs)
+            if m < 2:
+                continue
+            n_shared = raw_faces[idxs[0]][1]
+            anchor = raw_faces[idxs[0]][4][0]
+            ref = Vector((0.0, 0.0, 1.0)) if abs(n_shared.z) < 0.9 else Vector((1.0, 0.0, 0.0))
+            u_ax = n_shared.cross(ref).normalized()
+            v_ax = n_shared.cross(u_ax).normalized()
 
-            vcache: dict[tuple[int, int, int, int], bmesh.types.BMVert] = {}
+            projected: list[tuple[Vector, Vector, tuple[float, float, float, float], list[tuple[float, float]]]] = []
+            for fi in idxs:
+                _k, n_val, c_val, _d_val, pts = raw_faces[fi]
+                p2 = [(float((p - anchor).dot(u_ax)), float((p - anchor).dot(v_ax))) for p in pts]
+                if _signed_area_2d(p2) < 0.0:
+                    p2.reverse()
+                xs = [p[0] for p in p2]
+                ys = [p[1] for p in p2]
+                projected.append((n_val, c_val, (min(xs), min(ys), max(xs), max(ys)), p2))
 
-            def _get_v(gi: int, s: int, gj: int, cell_i: int, cell_j: int) -> bmesh.types.BMVert:
-                split_id = 0
-                if (gi, gj) in pinch_corners:
-                    # Distinguish upper-right / upper-left branch from lower-left / lower-right branch
-                    split_id = 1 if cell_i >= gi else 0
-                key = (gi, s, gj, split_id)
-                bv = vcache.get(key)
-                if bv is None:
-                    bv = bm.verts.new(_world_co(gi, s, gj))
-                    vcache[key] = bv
-                return bv
-
-            shell_faces: list[bmesh.types.BMFace] = []
-            for ci, cj in sorted(comp):
-                # 8 corners of cell (ci, cj)
-                v000 = _get_v(ci, 0, cj, ci, cj)
-                v100 = _get_v(ci + 1, 0, cj, ci, cj)
-                v010 = _get_v(ci, 1, cj, ci, cj)
-                v110 = _get_v(ci + 1, 1, cj, ci, cj)
-                v001 = _get_v(ci, 0, cj + 1, ci, cj)
-                v101 = _get_v(ci + 1, 0, cj + 1, ci, cj)
-                v011 = _get_v(ci, 1, cj + 1, ci, cj)
-                v111 = _get_v(ci + 1, 1, cj + 1, ci, cj)
-
-                # Front (neg, -n) & Back (pos, +n) faces
-                f_neg = bm.faces.new([v100, v000, v001, v101])
-                f_neg.material_index = neg_idxs[cj]
-                f_neg.smooth = False
-                shell_faces.append(f_neg)
-
-                f_pos = bm.faces.new([v010, v110, v111, v011])
-                f_pos.material_index = pos_idxs[cj]
-                f_pos.smooth = False
-                shell_faces.append(f_pos)
-
-                # Exposed end/jamb/sill/lintel faces only on boundary of component
-                if (ci - 1, cj) not in comp:
-                    f_umin = bm.faces.new([v010, v011, v001, v000])
-                    f_umin.material_index = dom_idx
-                    f_umin.smooth = False
-                    shell_faces.append(f_umin)
-                if (ci + 1, cj) not in comp:
-                    f_umax = bm.faces.new([v100, v101, v111, v110])
-                    f_umax.material_index = dom_idx
-                    f_umax.smooth = False
-                    shell_faces.append(f_umax)
-                if (ci, cj - 1) not in comp:
-                    f_bot = bm.faces.new([v000, v100, v110, v010])
-                    f_bot.material_index = dom_idx
-                    f_bot.smooth = False
-                    shell_faces.append(f_bot)
-                if (ci, cj + 1) not in comp:
-                    f_top = bm.faces.new([v001, v011, v111, v101])
-                    f_top.material_index = dom_idx
-                    f_top.smooth = False
-                    shell_faces.append(f_top)
-
-            _orient_shell_outward(bm, shell_faces)
-            shells_built += 1
-        return shells_built
-
-    # ---- 3. Column Prism Builder (Exact Convex Quad Prisms) ----
-
-    def _emit_column_prism(
-        bm: bmesh.types.BMesh,
-        col: dict[str, Any],
-        origin_xy: tuple[float, float],
-        mat_idx: int,
-    ) -> int:
-        fp = col.get("footprint") or []
-        z0, z1 = float(col["z0"]), float(col["z1"])
-        h = z1 - z0
-        if len(fp) != 4 or h <= 1e-4:
-            return _extrude_polygon_solid(
-                bm,
-                fp,
-                [],
-                z0,
-                z1,
-                origin_xy=origin_xy,
-                top_mat_idx=mat_idx,
-                bottom_mat_idx=mat_idx,
-                side_mat_idx=mat_idx,
-            )
-
-        ox, oy = origin_xy
-        ring = _clean_ring_2d([(p[0] - ox, p[1] - oy) for p in fp], want_ccw=True)
-        if len(ring) != 4 or not _is_strictly_convex_quad_2d(ring[0], ring[1], ring[2], ring[3], min_sin_angle=0.05):
-            return _extrude_polygon_solid(
-                bm,
-                fp,
-                [],
-                z0,
-                z1,
-                origin_xy=origin_xy,
-                top_mat_idx=mat_idx,
-                bottom_mat_idx=mat_idx,
-                side_mat_idx=mat_idx,
-            )
-
-        min_e = min(math.hypot(ring[(i + 1) % 4][0] - ring[i][0], ring[(i + 1) % 4][1] - ring[i][1]) for i in range(4))
-        max_z_step = max(0.45, SAFE_WALL_MAX_ASPECT * min_e)
-        nz = max(1, int(math.ceil(h / max_z_step)))
-        z_levels = [z0 + h * (k / nz) for k in range(nz + 1)]
-
-        rings_v: list[list[bmesh.types.BMVert]] = []
-        for zk in z_levels:
-            rings_v.append([bm.verts.new((rx + ox, ry + oy, zk)) for rx, ry in ring])
-
-        shell_faces: list[bmesh.types.BMFace] = []
-        f_top = bm.faces.new(rings_v[-1])
-        f_top.material_index = mat_idx
-        f_top.smooth = False
-        shell_faces.append(f_top)
-
-        f_bot = bm.faces.new(list(reversed(rings_v[0])))
-        f_bot.material_index = mat_idx
-        f_bot.smooth = False
-        shell_faces.append(f_bot)
-
-        for k in range(nz):
-            for i in range(4):
-                ni = (i + 1) % 4
-                f_side = bm.faces.new([rings_v[k][i], rings_v[k][ni], rings_v[k + 1][ni], rings_v[k + 1][i]])
-                f_side.material_index = mat_idx
-                f_side.smooth = False
-                shell_faces.append(f_side)
-
-        _orient_shell_outward(bm, shell_faces)
-        return 1
-
-    # ---- 4. Independent Headless Blender Mesh Quality & Gate Auditor ----
+            for ai in range(m):
+                na, ca, ba, pa = projected[ai]
+                for bi in range(ai + 1, m):
+                    nb, cb, bb, pb = projected[bi]
+                    if na.dot(nb) < 0.999:
+                        continue
+                    # True 3D perpendicular distance between centroids along shared plane normal
+                    if abs(float((cb - ca).dot(na))) > 0.003:
+                        continue
+                    # Require > 1 mm overlap on both in-plane axes (excludes 0.2 mm end-to-end touch rounding)
+                    if not _aabb_overlap_2d(ba, bb, eps=0.001):
+                        continue
+                    inter = _clip_convex_polygons_2d(pa, pb)
+                    ia = abs(_signed_area_2d(inter))
+                    if ia > 1e-3:
+                        overlap_pairs += 1
+                        overlap_area += ia
+        return overlap_pairs, round(overlap_area, 4)
 
     def _inspect_current_scene(expected_bbox: dict[str, Any] | None = None) -> dict[str, Any]:
         scene = bpy.context.scene
@@ -1344,6 +1499,8 @@ def _run_in_blender(args: argparse.Namespace) -> int:
             "concave_faces": 0,
             "needle_slivers": 0,
             "reversed_normals": 0,
+            "coplanar_overlap_pairs": 0,
+            "coplanar_overlap_area_m2": 0.0,
             "mesh_validate_errors": 0,
             "shell_count": 0,
         }
@@ -1351,7 +1508,6 @@ def _run_in_blender(args: argparse.Namespace) -> int:
         mesh_objs = sorted([o for o in bpy.data.objects if o.type == "MESH"], key=lambda o: o.name)
         for obj in mesh_objs:
             mesh = obj.data
-            # Run validate() on a temporary copy so we never silently mask errors before counting
             mesh_copy = mesh.copy()
             validate_had_errors = bool(mesh_copy.validate(verbose=False))
             bpy.data.meshes.remove(mesh_copy)
@@ -1400,7 +1556,6 @@ def _run_in_blender(args: argparse.Namespace) -> int:
                 elif fv > 4:
                     ngon_c += 1
 
-                # Strict 3D convexity check on quads and polygons
                 if fv >= 4:
                     fn = f.normal
                     pts = [v.co for v in f.verts]
@@ -1419,7 +1574,6 @@ def _run_in_blender(args: argparse.Namespace) -> int:
                     if is_concave:
                         concave_c += 1
 
-                # Forensic needle_sliver metric: q = 4*pi*area / perim^2 < 0.05 AND L > 0.5m
                 area = f.calc_area()
                 elens = [e.calc_length() for e in f.edges]
                 perim = sum(elens)
@@ -1428,7 +1582,6 @@ def _run_in_blender(args: argparse.Namespace) -> int:
                 if q < SLIVER_Q_THRESHOLD and max_e > SLIVER_L_THRESHOLD:
                     sliver_c += 1
 
-            # Per-shell reversed normal audit: edge winding consistency + outward signed volume
             f_visited = [False] * len(bm.faces)
             reversed_c = 0
             shell_c = 0
@@ -1448,7 +1601,6 @@ def _run_in_blender(args: argparse.Namespace) -> int:
                                 f_visited[nf.index] = True
                                 dq.append(nf)
 
-                # Check edge winding consistency inside shell
                 inconsistent_edges = 0
                 for cf in shell:
                     for lp in cf.loops:
@@ -1459,7 +1611,6 @@ def _run_in_blender(args: argparse.Namespace) -> int:
                                 inconsistent_edges += 1
                 inconsistent_edges //= 2
 
-                # Check centroid-shifted signed volume of shell
                 sverts = list({v for cf in shell for v in cf.verts})
                 cx = sum(v.co.x for v in sverts) / len(sverts)
                 cy = sum(v.co.y for v in sverts) / len(sverts)
@@ -1525,6 +1676,10 @@ def _run_in_blender(args: argparse.Namespace) -> int:
             tot["shell_count"] += shell_c
             bm.free()
 
+        ov_pairs, ov_area = _measure_coplanar_overlaps(mesh_objs)
+        tot["coplanar_overlap_pairs"] = ov_pairs
+        tot["coplanar_overlap_area_m2"] = ov_area
+
         actual_bbox = {
             "min": [round(v, 4) for v in g_min] if g_min[0] < float("inf") else [0.0, 0.0, 0.0],
             "max": [round(v, 4) for v in g_max] if g_max[0] > float("-inf") else [0.0, 0.0, 0.0],
@@ -1565,7 +1720,7 @@ def _run_in_blender(args: argparse.Namespace) -> int:
             "objects": objects_report,
         }
 
-    # ---- 5. Preview Renderer (Backface-Culled ISO + True-Edge Quad Wireframe) ----
+    # ---- 3. Preview Renderer (Backface-Culled ISO + True-Edge Quad Wireframe) ----
 
     def _render_previews(out_dir: pathlib.Path, floor_id: str, bbox: dict[str, Any]) -> list[str]:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -1612,28 +1767,27 @@ def _run_in_blender(args: argparse.Namespace) -> int:
             cam_obj.location = loc
             cam_obj.rotation_euler = (target - loc).to_track_quat("-Z", "Y").to_euler()
 
-        # Enable strict backface culling on every material for honest normal verification
         orig_cull = {m.name: m.use_backface_culling for m in bpy.data.materials}
         for m in bpy.data.materials:
             m.use_backface_culling = True
 
         rendered: list[str] = []
 
-        # View 1: Backface-Culled Shaded Isometric Overview
-        _aim(center + Vector((span * 0.58, -span * 0.58, span * 0.45)), center)
-        p_iso = out_dir / f"{floor_id}_stage2_01_backface_iso.png"
-        scene.render.filepath = str(p_iso)
+        # View 1: Backface-Culled Shaded Isometric Overview (NE)
+        _aim(center + Vector((span * 0.58, span * 0.58, span * 0.45)), center)
+        p_iso_ne = out_dir / f"{floor_id}_stage2_01_backface_iso_ne.png"
+        scene.render.filepath = str(p_iso_ne)
         bpy.ops.render.render(write_still=True)
-        rendered.append(str(p_iso))
+        rendered.append(str(p_iso_ne))
 
-        # View 2: Opposite-corner Backface-Culled Isometric (verifies opposite wall faces & oblique wing)
-        _aim(center + Vector((-span * 0.55, span * 0.55, span * 0.36)), center)
-        p_iso2 = out_dir / f"{floor_id}_stage2_02_backface_opposite.png"
-        scene.render.filepath = str(p_iso2)
+        # View 2: Opposite-corner Backface-Culled Isometric (SW)
+        _aim(center + Vector((-span * 0.58, -span * 0.58, span * 0.45)), center)
+        p_iso_sw = out_dir / f"{floor_id}_stage2_02_backface_iso_sw.png"
+        scene.render.filepath = str(p_iso_sw)
         bpy.ops.render.render(write_still=True)
-        rendered.append(str(p_iso2))
+        rendered.append(str(p_iso_sw))
 
-        # View 3: True-Edge Quad Topology Top-Down Overlay (NO triangulation — displays actual quads!)
+        # View 3: True-Edge Quad Topology Top-Down Overlay (NO triangulation)
         wf_mat = bpy.data.materials.new("QA_TrueEdge_Wire")
         wf_mat.use_nodes = True
         bsdf = next((n for n in wf_mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
@@ -1665,7 +1819,6 @@ def _run_in_blender(args: argparse.Namespace) -> int:
         bpy.ops.render.render(write_still=True)
         rendered.append(str(p_top))
 
-        # Clean up temporary QA render objects/lights/materials before returning
         for dup in wf_copies:
             mesh_d = dup.data
             bpy.data.objects.remove(dup, do_unlink=True)
@@ -1714,7 +1867,6 @@ def _run_in_blender(args: argparse.Namespace) -> int:
         render_dir_path = check_protected_output_path(args.render_dir, read_only_src)
         render_dir_path.mkdir(parents=True, exist_ok=True)
 
-    # Reset scene cleanly (factory-startup removes default cube/light/camera)
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
     scene.unit_settings.system = "METRIC"
@@ -1723,14 +1875,24 @@ def _run_in_blender(args: argparse.Namespace) -> int:
     floor_id = str(bp.get("floor_id") or bp_path.stem)
     origin_xy_raw = bp.get("local_origin_xy") or [0.0, 0.0]
     origin_xy = (float(origin_xy_raw[0]), float(origin_xy_raw[1]))
+    ox, oy = origin_xy
 
-    # Store Stage 1 traceability metadata on Scene for Stage 3 (MRE-4) & Stage 4 (MRE-5)
+    wb = bp.get("world_bbox")
+    if wb is not None:
+        wb_min = (float(wb["min"][0]), float(wb["min"][1]), float(wb["min"][2]))
+        wb_max = (float(wb["max"][0]), float(wb["max"][1]), float(wb["max"][2]))
+        loc_xmin, loc_ymin = wb_min[0] - ox, wb_min[1] - oy
+        loc_xmax, loc_ymax = wb_max[0] - ox, wb_max[1] - oy
+    else:
+        wb_min = wb_max = None
+        loc_xmin = loc_ymin = loc_xmax = loc_ymax = 0.0
+
     scene["v3_stage"] = "stage2_blender_solid_gen"
     scene["v3_generator_version"] = GENERATOR_VERSION
     scene["v3_floor_id"] = floor_id
     scene["v3_blueprint_sha256"] = str(bp.get("blueprint_sha256", ""))
     scene["v3_read_only_source"] = str(read_only_src or "")
-    scene["v3_world_bbox_json"] = json.dumps(bp.get("world_bbox", {}))
+    scene["v3_world_bbox_json"] = json.dumps(wb or {})
     scene["v3_material_slots_json"] = json.dumps(bp.get("material_slots", []))
 
     # Create named Blender materials directly from Stage 1 `.mtl` metadata
@@ -1780,7 +1942,6 @@ def _run_in_blender(args: argparse.Namespace) -> int:
         mat.use_backface_culling = not bool(slot.get("double_sided", False))
         # Preserve all Stage 1 `.mtl` material slots on `.blend` save even if only used by Stage 3 BVH zones
         mat.use_fake_user = True
-        # Preserve exact Stage 1 `.mtl` metadata for Stage 3 (`MRE-4`)
         mat["v3_slot_name"] = slot_name
         mat["v3_source_material"] = src_name
         mat["v3_texture_path"] = str(slot.get("texture_path") or "")
@@ -1792,7 +1953,6 @@ def _run_in_blender(args: argparse.Namespace) -> int:
     default_slot_name = ordered_slots[0]["slot_name"]
     all_slot_names = [s["slot_name"] for s in ordered_slots]
 
-    # Create hierarchical collections: <floor_id> -> {slabs, walls, columns, stairs}
     root_col = bpy.data.collections.new(floor_id)
     scene.collection.children.link(root_col)
     zone_cols: dict[str, bpy.types.Collection] = {}
@@ -1801,38 +1961,408 @@ def _run_in_blender(args: argparse.Namespace) -> int:
         root_col.children.link(zc)
         zone_cols[zname] = zc
 
-    # Group elements by (zone, group_path)
-    def _build_zone_object(
-        zone: str,
-        group_path: str,
-        obj_suffix: str,
-        used_slots: list[str],
-        builder_fn,
-    ) -> int:
-        # Stable material slot list preserving Stage 1 ordering
-        unique_slots = [s for s in all_slot_names if s in used_slots]
-        for s in used_slots:
+    # ---- Step A: Build Clamped Local 2D Prisms for ALL Elements (Strict World-BBox Compliance) ----
+
+    def _to_local_clamped_ring(ring_world: list[list[float]], *, want_ccw: bool) -> list[tuple[float, float]]:
+        pts = [(float(p[0]) - ox, float(p[1]) - oy) for p in ring_world]
+        if wb_min is not None:
+            pts = clip_ring_to_bbox_2d(pts, loc_xmin, loc_ymin, loc_xmax, loc_ymax)
+        return _clean_ring_2d(pts, want_ccw=want_ccw)
+
+    def _clamp_z(z0_in: float, z1_in: float) -> tuple[float, float] | None:
+        z0_c, z1_c = float(z0_in), float(z1_in)
+        if wb_min is not None and wb_max is not None:
+            z0_c = max(z0_c, wb_min[2])
+            z1_c = min(z1_c, wb_max[2])
+        if z1_c - z0_c <= 1e-4:
+            return None
+        return z0_c, z1_c
+
+    # Index slab top/bottom caps so higher-priority walls/columns sharing an exact slab Z cap
+    # inherit the slab's top/bottom material cleanly instead of z-fighting with it.
+    slab_cap_refs: list[dict[str, Any]] = []
+    slab_prisms: list[dict[str, Any]] = []
+    for s in bp.get("slabs") or []:
+        zr = _clamp_z(s["z0"], s["z1"])
+        if zr is None:
+            continue
+        outer = _to_local_clamped_ring(s["outer_ring"], want_ccw=True)
+        if len(outer) < 3:
+            continue
+        holes = []
+        for hw in s.get("holes") or []:
+            hl = _to_local_clamped_ring(hw, want_ccw=False)
+            if len(hl) >= 3:
+                holes.append(hl)
+        gpath = str(s.get("group") or "floor/slabs")
+        role = str(s.get("role") or "floor_slab")
+        rank = 30 if role == "ceiling_cap" else (31 if role == "raised_deck" else 32)
+        area = abs(_signed_area_2d(outer)) - sum(abs(_signed_area_2d(h)) for h in holes)
+        aabb = _ring_aabb_2d(outer)
+        top_m = str(s.get("top_material_slot") or s.get("material_slot") or default_slot_name)
+        bot_m = str(s.get("bottom_material_slot") or s.get("material_slot") or default_slot_name)
+        side_m = str(s.get("material_slot") or default_slot_name)
+        rec = {
+            "id": s["id"],
+            "zone": "slabs",
+            "group": gpath,
+            "priority": (rank, -zr[1], -area, s["id"]),
+            "outer": outer,
+            "holes": holes,
+            "aabb": aabb,
+            "z0": zr[0],
+            "z1": zr[1],
+            "top_mat": top_m,
+            "bot_mat": bot_m,
+            "side_mat": side_m,
+            "side_bands": None,
+            "wall_n_vec": None,
+        }
+        slab_prisms.append(rec)
+        slab_cap_refs.append(rec)
+
+    def _inherit_cap_material(
+        outer: list[tuple[float, float]],
+        aabb: tuple[float, float, float, float],
+        z_val: float,
+        is_top: bool,
+        fallback_mat: str,
+    ) -> str:
+        """If a wall/column cap lies flush on a blueprint slab cap at `z_val`, inherit its cap material."""
+        cx = sum(p[0] for p in outer) / len(outer)
+        cy = sum(p[1] for p in outer) / len(outer)
+        best: tuple[float, str] | None = None
+        for sr in slab_cap_refs:
+            sz = sr["z1"] if is_top else sr["z0"]
+            if abs(sz - z_val) > 0.015:
+                continue
+            if not _aabb_overlap_2d(aabb, sr["aabb"], eps=1e-4):
+                continue
+            if _point_in_polygon_with_holes(cx, cy, sr["outer"], sr["holes"]):
+                cand_mat = sr["top_mat"] if is_top else sr["bot_mat"]
+                area_s = abs(_signed_area_2d(sr["outer"]))
+                if best is None or area_s > best[0]:
+                    best = (area_s, cand_mat)
+        return best[1] if best is not None else fallback_mat
+
+    # Wall prisms (decomposed around openings via `decompose_wall_quad_grid` with world_bbox clamping!)
+    openings_by_wall: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    for op in bp.get("openings") or []:
+        openings_by_wall[str(op["wall_id"])].append(op)
+
+    wall_group_rank = {
+        "floor/walls/exterior": 0,
+        "floor/walls/oblique": 1,
+        "floor/walls/interior": 2,
+        "floor/walls/parapet": 3,
+    }
+    wall_prisms: list[dict[str, Any]] = []
+    for w in bp.get("walls") or []:
+        grid = decompose_wall_quad_grid(w, openings_by_wall.get(w["id"], []), world_bbox=wb)
+        if grid is None:
+            continue
+        gpath = str(w.get("group") or "floor/walls/interior")
+        wrank = wall_group_rank.get(gpath, 2)
+        ref_x, ref_y = grid["ref_xy"]
+        tx, ty = grid["t_vec"]
+        nx, ny = grid["n_vec"]
+        u_breaks: list[float] = grid["u_breaks"]
+        z_breaks: list[float] = grid["z_breaks"]
+        v0, v1 = grid["v_min"], grid["v_max"]
+        solid = grid["solid"]
+        nu = len(u_breaks) - 1
+        nz = len(z_breaks) - 1
+        dom_mat = grid["dom_mat"]
+        neg_mats = grid["neg_mats"]
+        pos_mats = grid["pos_mats"]
+
+        # Group each Z-row into maximal contiguous solid U-runs, then merge vertically identical rows
+        # so solid walls remain single continuous shells with horizontal `side_bands` (zero internal caps).
+        row_runs: list[tuple[tuple[float, float], ...]] = []
+        for j in range(nz):
+            runs: list[tuple[float, float]] = []
+            i = 0
+            while i < nu:
+                if solid[i][j]:
+                    u_start = u_breaks[i]
+                    while i < nu and solid[i][j]:
+                        i += 1
+                    runs.append((round(u_start, 5), round(u_breaks[i], 5)))
+                else:
+                    i += 1
+            row_runs.append(tuple(runs))
+
+        merged_z_groups: list[tuple[float, float, tuple[tuple[float, float], ...], list[tuple[float, float, str, str]]]] = []
+        j = 0
+        while j < nz:
+            runs = row_runs[j]
+            if not runs:
+                j += 1
+                continue
+            j_end = j + 1
+            while j_end < nz and row_runs[j_end] == runs:
+                j_end += 1
+            bands = [
+                (z_breaks[k], z_breaks[k + 1], neg_mats[k], pos_mats[k])
+                for k in range(j, j_end)
+            ]
+            merged_z_groups.append((z_breaks[j], z_breaks[j_end], runs, bands))
+            j = j_end
+
+        seg_idx = 0
+        for za, zb, runs, bands in merged_z_groups:
+            for ua, ub in runs:
+                seg_idx += 1
+                rect_world = [
+                    [ref_x + ua * tx + v0 * nx, ref_y + ua * ty + v0 * ny],
+                    [ref_x + ua * tx + v1 * nx, ref_y + ua * ty + v1 * ny],
+                    [ref_x + ub * tx + v1 * nx, ref_y + ub * ty + v1 * ny],
+                    [ref_x + ub * tx + v0 * nx, ref_y + ub * ty + v0 * ny],
+                ]
+                outer = _to_local_clamped_ring(rect_world, want_ccw=True)
+                if len(outer) < 3:
+                    continue
+                area = abs(_signed_area_2d(outer))
+                aabb = _ring_aabb_2d(outer)
+                top_m = _inherit_cap_material(outer, aabb, zb, True, dom_mat)
+                bot_m = _inherit_cap_material(outer, aabb, za, False, dom_mat)
+                wall_prisms.append(
+                    {
+                        "id": f"{w['id']}_s{seg_idx}",
+                        "zone": "walls",
+                        "group": gpath,
+                        "priority": (wrank, -(zb - za), -area, f"{w['id']}_s{seg_idx}"),
+                        "outer": outer,
+                        "holes": [],
+                        "aabb": aabb,
+                        "z0": za,
+                        "z1": zb,
+                        "top_mat": top_m,
+                        "bot_mat": bot_m,
+                        "side_mat": dom_mat,
+                        "side_bands": bands,
+                        "wall_n_vec": (nx, ny),
+                    }
+                )
+
+    # Column prisms
+    col_prisms: list[dict[str, Any]] = []
+    for c in bp.get("columns") or []:
+        zr = _clamp_z(c["z0"], c["z1"])
+        if zr is None:
+            continue
+        outer = _to_local_clamped_ring(c.get("footprint") or [], want_ccw=True)
+        if len(outer) < 3:
+            continue
+        area = abs(_signed_area_2d(outer))
+        aabb = _ring_aabb_2d(outer)
+        cm = str(c.get("material_slot") or default_slot_name)
+        top_m = _inherit_cap_material(outer, aabb, zr[1], True, cm)
+        bot_m = _inherit_cap_material(outer, aabb, zr[0], False, cm)
+        col_prisms.append(
+            {
+                "id": c["id"],
+                "zone": "columns",
+                "group": str(c.get("group") or "floor/columns"),
+                "priority": (10, -(zr[1] - zr[0]), -area, c["id"]),
+                "outer": outer,
+                "holes": [],
+                "aabb": aabb,
+                "z0": zr[0],
+                "z1": zr[1],
+                "top_mat": top_m,
+                "bot_mat": bot_m,
+                "side_mat": cm,
+                "side_bands": None,
+                "wall_n_vec": None,
+            }
+        )
+
+    # Stair tread prisms
+    stair_prisms: list[dict[str, Any]] = []
+    for st in bp.get("stairs") or []:
+        sm = str(st.get("material_slot") or default_slot_name)
+        gpath = str(st.get("group") or "floor/stairs")
+        treads = st.get("treads") or []
+        if treads:
+            for ti, tr in enumerate(treads):
+                zr = _clamp_z(tr["z0"], tr["z1"])
+                if zr is None:
+                    continue
+                outer = _to_local_clamped_ring(tr.get("footprint_2d") or [], want_ccw=True)
+                if len(outer) < 3:
+                    continue
+                area = abs(_signed_area_2d(outer))
+                stair_prisms.append(
+                    {
+                        "id": f"{st['id']}_t{ti}",
+                        "zone": "stairs",
+                        "group": gpath,
+                        "priority": (20, -zr[1], -area, f"{st['id']}_t{ti}"),
+                        "outer": outer,
+                        "holes": [],
+                        "aabb": _ring_aabb_2d(outer),
+                        "z0": zr[0],
+                        "z1": zr[1],
+                        "top_mat": sm,
+                        "bot_mat": sm,
+                        "side_mat": sm,
+                        "side_bands": None,
+                        "wall_n_vec": None,
+                    }
+                )
+        elif st.get("footprint_2d"):
+            zr = _clamp_z(st["z0"], st["z1"])
+            if zr is not None:
+                outer = _to_local_clamped_ring(st["footprint_2d"], want_ccw=True)
+                if len(outer) >= 3:
+                    area = abs(_signed_area_2d(outer))
+                    stair_prisms.append(
+                        {
+                            "id": st["id"],
+                            "zone": "stairs",
+                            "group": gpath,
+                            "priority": (20, -zr[1], -area, st["id"]),
+                            "outer": outer,
+                            "holes": [],
+                            "aabb": _ring_aabb_2d(outer),
+                            "z0": zr[0],
+                            "z1": zr[1],
+                            "top_mat": sm,
+                            "bot_mat": sm,
+                            "side_mat": sm,
+                            "side_bands": None,
+                            "wall_n_vec": None,
+                        }
+                    )
+
+    # ---- Step B: Exact Priority Spatial Partition (Zero Coplanar Cap/Wall/Slab Overlaps!) ----
+    all_prisms = wall_prisms + col_prisms + stair_prisms + slab_prisms
+    all_prisms.sort(key=lambda p: p["priority"])
+
+    # Prepare one BMesh and deterministic material table per (zone, group)
+    group_used_slots: dict[tuple[str, str], list[str]] = collections.defaultdict(list)
+    for p in all_prisms:
+        gkey = (p["zone"], p["group"])
+        for m in (p["top_mat"], p["bot_mat"], p["side_mat"]):
+            if m in slot_to_mat:
+                group_used_slots[gkey].append(m)
+        if p["side_bands"]:
+            for _, _, nm, pm in p["side_bands"]:
+                if nm in slot_to_mat:
+                    group_used_slots[gkey].append(nm)
+                if pm in slot_to_mat:
+                    group_used_slots[gkey].append(pm)
+
+    group_bms: dict[tuple[str, str], bmesh.types.BMesh] = {}
+    group_slot_lists: dict[tuple[str, str], list[str]] = {}
+    group_slot_idx: dict[tuple[str, str], dict[str, int]] = {}
+    group_counts: dict[tuple[str, str], int] = collections.defaultdict(int)
+
+    for gkey, used in group_used_slots.items():
+        unique_slots = [s for s in all_slot_names if s in used]
+        for s in used:
             if s not in unique_slots and s in slot_to_mat:
                 unique_slots.append(s)
         if not unique_slots:
             unique_slots = [default_slot_name]
-        slot_to_idx = {s: idx for idx, s in enumerate(unique_slots)}
+        group_slot_lists[gkey] = unique_slots
+        group_slot_idx[gkey] = {s: idx for idx, s in enumerate(unique_slots)}
+        group_bms[gkey] = bmesh.new()
 
-        bm = bmesh.new()
-        elem_count = builder_fn(bm, slot_to_idx)
+    placed_prisms: list[dict[str, Any]] = []
+
+    for p in all_prisms:
+        p_z0, p_z1 = p["z0"], p["z1"]
+        p_aabb = p["aabb"]
+        overlapping = [
+            h
+            for h in placed_prisms
+            if (min(p_z1, h["z1"]) - max(p_z0, h["z0"]) > 0.005)
+            and _aabb_overlap_2d(p_aabb, h["aabb"], eps=1e-4)
+        ]
+
+        # Build Z-sub-segments only where the active cutter set actually changes
+        if not overlapping:
+            z_segments: list[tuple[float, float, list[tuple[list[tuple[float, float]], list[list[tuple[float, float]]], tuple[float, float, float, float]]]]] = [
+                (p_z0, p_z1, [])
+            ]
+        else:
+            raw_z = []
+            for h in overlapping:
+                if p_z0 + 0.005 < h["z0"] < p_z1 - 0.005:
+                    raw_z.append(h["z0"])
+                if p_z0 + 0.005 < h["z1"] < p_z1 - 0.005:
+                    raw_z.append(h["z1"])
+            z_cuts = _merge_sorted_breaks(raw_z, p_z0, p_z1, tol=0.005)
+            raw_segs: list[tuple[float, float, tuple[int, ...]]] = []
+            for zi in range(len(z_cuts) - 1):
+                za, zb = z_cuts[zi], z_cuts[zi + 1]
+                if zb - za <= 0.005:
+                    continue
+                act_ids = tuple(
+                    hi for hi, h in enumerate(overlapping) if min(zb, h["z1"]) - max(za, h["z0"]) > 0.005
+                )
+                if raw_segs and raw_segs[-1][2] == act_ids:
+                    raw_segs[-1] = (raw_segs[-1][0], zb, act_ids)
+                else:
+                    raw_segs.append((za, zb, act_ids))
+            z_segments = [
+                (
+                    za,
+                    zb,
+                    [(overlapping[hi]["outer"], overlapping[hi]["holes"], overlapping[hi]["aabb"]) for hi in act_ids],
+                )
+                for za, zb, act_ids in raw_segs
+            ]
+
+        gkey = (p["zone"], p["group"])
+        bm = group_bms[gkey]
+        s2i = group_slot_idx[gkey]
+        top_i = s2i.get(p["top_mat"], 0)
+        bot_i = s2i.get(p["bot_mat"], 0)
+        side_i = s2i.get(p["side_mat"], 0)
+
+        for za, zb, cutters in z_segments:
+            clipped_bands: list[tuple[float, float, int, int]] | None = None
+            if p["side_bands"]:
+                clipped_bands = []
+                for b_za, b_zb, b_nm, b_pm in p["side_bands"]:
+                    c0, c1 = max(za, b_za), min(zb, b_zb)
+                    if c1 - c0 > 1e-4:
+                        clipped_bands.append((c0, c1, s2i.get(b_nm, side_i), s2i.get(b_pm, side_i)))
+            group_counts[gkey] += _extrude_polygon_solid(
+                bm,
+                p["outer"],
+                p["holes"],
+                za,
+                zb,
+                origin_xy=origin_xy,
+                top_mat_idx=top_i,
+                bottom_mat_idx=bot_i,
+                side_mat_idx=side_i,
+                cutters=cutters or None,
+                side_bands=clipped_bands or None,
+                wall_n_vec=p["wall_n_vec"],
+            )
+
+        placed_prisms.append(p)
+
+    # ---- Step C: Materialize Zone Objects in Collections (ZERO `mesh.materials.clear()`!) ----
+    for gkey in sorted(group_bms):
+        zone, gpath = gkey
+        bm = group_bms[gkey]
         if len(bm.faces) == 0:
             bm.free()
-            return 0
-
-        obj_name = f"{floor_id}__{obj_suffix}"
+            continue
+        suffix = gpath.replace("floor/", "").replace("/", "_")
+        obj_name = f"{floor_id}__{suffix}"
         mesh = bpy.data.meshes.new(obj_name)
-        # Attach named materials BEFORE/WITHOUT clearing after bm.to_mesh()
-        for s in unique_slots:
+        for s in group_slot_lists[gkey]:
             mesh.materials.append(slot_to_mat[s])
         bm.to_mesh(mesh)
         bm.free()
 
-        # Ensure flat shading & clean geometry
         mesh.polygons.foreach_set("use_smooth", [False] * len(mesh.polygons))
         mesh.update()
 
@@ -1840,148 +2370,18 @@ def _run_in_blender(args: argparse.Namespace) -> int:
         obj.location = (0.0, 0.0, 0.0)
         obj["v3_floor_id"] = floor_id
         obj["v3_zone"] = zone
-        obj["v3_group"] = group_path
-        obj["v3_element_count"] = int(elem_count)
+        obj["v3_group"] = gpath
+        obj["v3_element_count"] = int(group_counts[gkey])
         zone_cols[zone].objects.link(obj)
-        return elem_count
-
-    # ---- Build Slabs (grouped by blueprint `group`, e.g. floor/slabs, floor/ceiling_caps, floor/slabs/raised_decks) ----
-    slabs_by_group: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
-    for s in bp.get("slabs") or []:
-        slabs_by_group[str(s.get("group") or "floor/slabs")].append(s)
-    for gpath in sorted(slabs_by_group):
-        items = slabs_by_group[gpath]
-        used = []
-        for s in items:
-            for mk in ("material_slot", "top_material_slot", "bottom_material_slot"):
-                mv = s.get(mk)
-                if mv in slot_to_mat:
-                    used.append(mv)
-        suffix = gpath.replace("floor/", "").replace("/", "_")
-
-        def _build_slabs(bm, slot_to_idx, _items=items):
-            cnt = 0
-            for s in _items:
-                top_i = slot_to_idx.get(s.get("top_material_slot") or s.get("material_slot"), 0)
-                bot_i = slot_to_idx.get(s.get("bottom_material_slot") or s.get("material_slot"), 0)
-                side_i = slot_to_idx.get(s.get("material_slot"), 0)
-                cnt += _extrude_polygon_solid(
-                    bm,
-                    s["outer_ring"],
-                    s.get("holes") or [],
-                    float(s["z0"]),
-                    float(s["z1"]),
-                    origin_xy=origin_xy,
-                    top_mat_idx=top_i,
-                    bottom_mat_idx=bot_i,
-                    side_mat_idx=side_i,
-                )
-            return cnt
-
-        _build_zone_object("slabs", gpath, suffix, used, _build_slabs)
-
-    # ---- Build Walls + 3D Openings (Structured Quad-Grid Decomposition) ----
-    openings_by_wall: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
-    for op in bp.get("openings") or []:
-        openings_by_wall[str(op["wall_id"])].append(op)
-
-    walls_by_group: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
-    for w in bp.get("walls") or []:
-        walls_by_group[str(w.get("group") or "floor/walls/interior")].append(w)
-    for gpath in sorted(walls_by_group):
-        items = walls_by_group[gpath]
-        used = []
-        for w in items:
-            if w.get("material_slot") in slot_to_mat:
-                used.append(w["material_slot"])
-            for mz in w.get("material_zones") or []:
-                if mz.get("material_slot") in slot_to_mat:
-                    used.append(mz["material_slot"])
-        suffix = gpath.replace("floor/", "").replace("/", "_")
-
-        def _build_walls(bm, slot_to_idx, _items=items):
-            cnt = 0
-            for w in _items:
-                grid = decompose_wall_quad_grid(w, openings_by_wall.get(w["id"], []))
-                if grid is not None:
-                    cnt += _emit_wall_quad_grid(bm, grid, slot_to_idx)
-            return cnt
-
-        _build_zone_object("walls", gpath, suffix, used, _build_walls)
-
-    # ---- Build Columns ----
-    cols_by_group: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
-    for c in bp.get("columns") or []:
-        cols_by_group[str(c.get("group") or "floor/columns")].append(c)
-    for gpath in sorted(cols_by_group):
-        items = cols_by_group[gpath]
-        used = [c["material_slot"] for c in items if c.get("material_slot") in slot_to_mat]
-        suffix = gpath.replace("floor/", "").replace("/", "_")
-
-        def _build_cols(bm, slot_to_idx, _items=items):
-            cnt = 0
-            for c in _items:
-                mi = slot_to_idx.get(c.get("material_slot"), 0)
-                cnt += _emit_column_prism(bm, c, origin_xy, mi)
-            return cnt
-
-        _build_zone_object("columns", gpath, suffix, used, _build_cols)
-
-    # ---- Build Stairs (Monolithic Watertight Treads) ----
-    stairs_by_group: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
-    for st in bp.get("stairs") or []:
-        stairs_by_group[str(st.get("group") or "floor/stairs")].append(st)
-    for gpath in sorted(stairs_by_group):
-        items = stairs_by_group[gpath]
-        used = [st["material_slot"] for st in items if st.get("material_slot") in slot_to_mat]
-        suffix = gpath.replace("floor/", "").replace("/", "_")
-
-        def _build_stairs(bm, slot_to_idx, _items=items):
-            cnt = 0
-            for st in _items:
-                mi = slot_to_idx.get(st.get("material_slot"), 0)
-                treads = st.get("treads") or []
-                if treads:
-                    for tr in treads:
-                        fp2d = tr.get("footprint_2d") or []
-                        tz0, tz1 = float(tr["z0"]), float(tr["z1"])
-                        if len(fp2d) >= 3 and (tz1 - tz0) > 1e-4:
-                            cnt += _extrude_polygon_solid(
-                                bm,
-                                fp2d,
-                                [],
-                                tz0,
-                                tz1,
-                                origin_xy=origin_xy,
-                                top_mat_idx=mi,
-                                bottom_mat_idx=mi,
-                                side_mat_idx=mi,
-                            )
-                elif st.get("footprint_2d"):
-                    cnt += _extrude_polygon_solid(
-                        bm,
-                        st["footprint_2d"],
-                        [],
-                        float(st["z0"]),
-                        float(st["z1"]),
-                        origin_xy=origin_xy,
-                        top_mat_idx=mi,
-                        bottom_mat_idx=mi,
-                        side_mat_idx=mi,
-                    )
-            return cnt
-
-        _build_zone_object("stairs", gpath, suffix, used, _build_stairs)
 
     # Save native `.blend` output (ZERO `.glb` roundtrip!)
     bpy.ops.wm.save_as_mainfile(filepath=str(out_blend), check_existing=False)
 
     # Measure all hard Stage 2 gates directly on the built scene
-    report = _inspect_current_scene(expected_bbox=bp.get("world_bbox"))
+    report = _inspect_current_scene(expected_bbox=wb)
     report["out_blend"] = str(out_blend)
     report["blueprint_path"] = str(bp_path)
 
-    # Render optional Blender 5.1 preview PNGs (Backface-Culled + True-Edge Quad Overlay)
     if render_dir_path is not None:
         report["preview_pngs"] = _render_previews(render_dir_path, floor_id, report["actual_bbox"])
     else:
@@ -2017,7 +2417,6 @@ def main(argv: list[str] | None = None) -> int:
     raw_argv = sys.argv[1:] if argv is None else list(argv)
     args = _parse_cli_args(raw_argv)
 
-    # Detect whether we are executing inside Blender's Python runtime or host Python
     try:
         import bpy  # noqa: F401
 
@@ -2028,7 +2427,6 @@ def main(argv: list[str] | None = None) -> int:
     if in_blender:
         return _run_in_blender(args)
 
-    # Host Python CLI wrapper -> launches headless Blender 5.1 cleanly
     if args.inspect_only:
         raise SystemExit("--inspect-only must be run via Blender or inspect_blend_file()")
     if not args.blueprint or not args.out_blend:
@@ -2041,7 +2439,18 @@ def main(argv: list[str] | None = None) -> int:
         blender_bin=args.blender_bin,
     )
     passed, failures = assert_stage2_gates(report, strict=False)
-    print(json.dumps({"floor_id": report["floor_id"], "passed": passed, "totals": report["totals"], "max_bbox_delta_m": report["max_bbox_delta_m"], "failures": failures}, indent=2))
+    print(
+        json.dumps(
+            {
+                "floor_id": report["floor_id"],
+                "passed": passed,
+                "totals": report["totals"],
+                "max_bbox_delta_m": report["max_bbox_delta_m"],
+                "failures": failures,
+            },
+            indent=2,
+        )
+    )
     return 0 if passed else 1
 
 
