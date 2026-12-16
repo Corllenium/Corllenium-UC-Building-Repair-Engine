@@ -492,9 +492,22 @@ def count_coplanar_flicker_pairs(
     normal_cos: float = 0.999,
     area_tol: float = 1e-4,
 ) -> dict[str, Any]:
-    """Detect coplanar overlapping face pairs (same or opposite normals) that cause Z-fighting."""
+    """Detect coplanar overlapping face pairs.
+
+    - `flicker_pairs` / `overlap_area_m2`: same-normal coplanar overlaps (`n1 . n2 > normal_cos`)
+      that cause true Z-fighting flicker.
+    - `opposite_normal_kiss_pairs` / `opposite_normal_kiss_area_m2`: opposite-normal flush touches
+      (`n1 . n2 < -normal_cos`) between disjoint solid blocks (reported in diagnostics; never
+      cause backface-culled Z-fighting, while buried interior faces are separately caught by
+      Embree `buried_cavity_trash`).
+    """
     if not verts or not faces:
-        return {"flicker_pairs": 0, "overlap_area_m2": 0.0}
+        return {
+            "flicker_pairs": 0,
+            "overlap_area_m2": 0.0,
+            "opposite_normal_kiss_pairs": 0,
+            "opposite_normal_kiss_area_m2": 0.0,
+        }
 
     try:
         from shapely.geometry import Polygon as ShapelyPolygon  # type: ignore
@@ -519,7 +532,6 @@ def count_coplanar_flicker_pairs(
         n, area = _newell_normal_and_area(pts)
         if area <= area_tol:
             continue
-        # Canonicalize plane normal so same-normal and opposite-normal coplanar faces land together
         cn = n
         if (abs(cn[0]) > 1e-5 and cn[0] < 0) or (
             abs(cn[0]) <= 1e-5 and abs(cn[1]) > 1e-5 and cn[1] < 0
@@ -532,23 +544,23 @@ def count_coplanar_flicker_pairs(
             int(round(cn[2] * n_quant)),
             int(round(d / d_quant)),
         )
-        buckets[key].append({"fi": fi, "pts": pts, "cn": cn, "d": d, "area": area})
+        buckets[key].append({"fi": fi, "pts": pts, "n": n, "cn": cn, "d": d, "area": area})
 
     pairs = 0
     total_overlap = 0.0
+    opp_pairs = 0
+    opp_overlap = 0.0
     seen_pairs: set[tuple[int, int]] = set()
     keys_list = list(buckets.keys())
 
     for key in keys_list:
         qx, qy, qz, qd = key
         group_a = buckets[key]
-        # Compare within bucket and against +1 d-neighbor bucket (covers boundary crossings)
         neighbor_groups = [group_a]
         nb = buckets.get((qx, qy, qz, qd + 1))
         if nb:
             neighbor_groups.append(nb)
 
-        # Build shared 2D projection basis from representative normal
         ref_n = group_a[0]["cn"]
         e1, e2 = _plane_basis_py(ref_n)
 
@@ -577,7 +589,7 @@ def count_coplanar_flicker_pairs(
         for i in range(n_a):
             a = all_items[i]
             p2a, (ax0, ay0, ax1, ay1) = a["p2"], a["bb2"]
-            cna = a["cn"]
+            na = a["n"]
             da = a["d"]
             fia = a["fi"]
             for j in range(i + 1, n_all):
@@ -586,23 +598,31 @@ def count_coplanar_flicker_pairs(
                 pk = (fia, fib) if fia < fib else (fib, fia)
                 if pk in seen_pairs:
                     continue
-                # Fast 2D AABB reject
                 bx0, by0, bx1, by1 = b["bb2"]
                 if ax1 <= bx0 + 1e-5 or bx1 <= ax0 + 1e-5 or ay1 <= by0 + 1e-5 or by1 <= ay0 + 1e-5:
                     continue
-                # Exact plane & normal check
-                cnb = b["cn"]
-                if abs(cna[0] * cnb[0] + cna[1] * cnb[1] + cna[2] * cnb[2]) < normal_cos:
+                nb_vec = b["n"]
+                dot = na[0] * nb_vec[0] + na[1] * nb_vec[1] + na[2] * nb_vec[2]
+                if abs(dot) < normal_cos:
                     continue
                 if abs(da - b["d"]) > plane_tol:
                     continue
                 ov = _overlap_area_2d(p2a, b["p2"], ShapelyPolygon)
                 if ov > area_tol:
                     seen_pairs.add(pk)
-                    pairs += 1
-                    total_overlap += ov
+                    if dot > 0.0:
+                        pairs += 1
+                        total_overlap += ov
+                    else:
+                        opp_pairs += 1
+                        opp_overlap += ov
 
-    return {"flicker_pairs": pairs, "overlap_area_m2": round(total_overlap, 6)}
+    return {
+        "flicker_pairs": pairs,
+        "overlap_area_m2": round(total_overlap, 6),
+        "opposite_normal_kiss_pairs": opp_pairs,
+        "opposite_normal_kiss_area_m2": round(opp_overlap, 6),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1255,6 +1275,8 @@ def verify_floor_blend(
             "non_manifold_edges": b_meas.get("non_manifold_edges"),
             "non_manifold_verts": b_meas.get("non_manifold_verts"),
             "coplanar_overlap_area_m2": flicker_info["overlap_area_m2"],
+            "opposite_normal_kiss_pairs": flicker_info["opposite_normal_kiss_pairs"],
+            "opposite_normal_kiss_area_m2": flicker_info["opposite_normal_kiss_area_m2"],
             "total_area_blend_m2": round(float(b_meas["total_area_m2"]), 4),
             "reference_area_m2": round(float(ref_area), 4) if ref_area is not None else None,
             "actual_bbox": b_meas.get("actual_bbox"),

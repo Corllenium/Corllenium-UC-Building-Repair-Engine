@@ -320,7 +320,9 @@ def test_coplanar_flicker_detector_clean_vs_overlapping_caps_at_uc_offset():
     res_clean = gate.count_coplanar_flicker_pairs(verts, faces)
     assert res_clean["flicker_pairs"] == 0
     assert res_clean["overlap_area_m2"] == 0.0
+    assert res_clean["opposite_normal_kiss_pairs"] == 0
 
+    # Same-normal overlapping cap (+Z on +Z top face) -> TRUE Z-fighting flicker!
     verts_bad = list(verts) + [
         [-129.0, -599.0, 38.0],
         [-127.0, -599.0, 38.0],
@@ -331,6 +333,14 @@ def test_coplanar_flicker_detector_clean_vs_overlapping_caps_at_uc_offset():
     res_bad = gate.count_coplanar_flicker_pairs(verts_bad, faces_bad)
     assert res_bad["flicker_pairs"] == 1
     assert math.isclose(res_bad["overlap_area_m2"], 4.0, abs_tol=1e-3)
+    assert res_bad["opposite_normal_kiss_pairs"] == 0
+
+    # Opposite-normal flush kiss (-Z touching +Z top face of disjoint box) -> 0 flicker, 1 kiss!
+    faces_kiss = list(faces) + [{"v": [8, 11, 10, 9], "m": 0}]
+    res_kiss = gate.count_coplanar_flicker_pairs(verts_bad, faces_kiss)
+    assert res_kiss["flicker_pairs"] == 0
+    assert res_kiss["opposite_normal_kiss_pairs"] == 1
+    assert math.isclose(res_kiss["opposite_normal_kiss_area_m2"], 4.0, abs_tol=1e-3)
 
 
 @pytest.mark.skipif(not HAS_BLENDER_51, reason="Headless Blender 5.1 not installed")
