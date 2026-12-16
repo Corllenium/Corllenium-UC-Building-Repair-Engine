@@ -1,0 +1,629 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Corllenium Local Zero-Defect 3D Repair Lab (:8765)</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #080d14;
+      --panel: #0f1722;
+      --border: #203044;
+      --text: #e6edf6;
+      --muted: #8ea3bd;
+      --cyan: #38bdf8;
+      --emerald: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --magenta: #d946ef;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 14px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: 0.02em;
+      color: #fff;
+      margin-right: 8px;
+    }
+    .pill {
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: rgba(56, 189, 248, 0.12);
+      color: var(--cyan);
+    }
+    .pill.pass {
+      background: rgba(34, 197, 94, 0.15);
+      border-color: rgba(34, 197, 94, 0.5);
+      color: #86efac;
+      font-weight: 700;
+    }
+    .pill.fail {
+      background: rgba(239, 68, 68, 0.15);
+      border-color: rgba(239, 68, 68, 0.5);
+      color: #fca5a5;
+      font-weight: 700;
+    }
+    .controls-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 14px;
+      background: #0c131d;
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+    }
+    select, input[type="text"], input[type="number"] {
+      background: #060a10;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-size: 12px;
+    }
+    select { max-width: 340px; }
+    button {
+      background: #172334;
+      color: #fff;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--cyan); }
+    button.primary {
+      background: #0284c7;
+      border-color: #38bdf8;
+    }
+    button.primary:hover { background: #0369a1; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .main-grid {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 360px 1fr 1fr;
+      gap: 8px;
+      padding: 8px;
+    }
+    .sidebar {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .section-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    th, td {
+      padding: 5px 4px;
+      border-bottom: 1px solid rgba(255,255,255,0.06);
+      text-align: left;
+    }
+    th.num, td.num {
+      text-align: right;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .dot {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 2px;
+      margin-right: 6px;
+    }
+    .ok-zero { color: #4ade80; font-weight: 700; }
+    .warn-nonzero { color: #f87171; font-weight: 700; }
+    .viewport-card {
+      background: #060a10;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .viewport-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 7px 11px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+    }
+    .canvas-host {
+      flex: 1;
+      min-height: 0;
+      position: relative;
+    }
+    .canvas-host canvas { display: block; width: 100%; height: 100%; }
+    .opt-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      font-size: 11px;
+    }
+    label.chk {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+    .stage-log {
+      font-family: ui-monospace, monospace;
+      font-size: 11px;
+      background: #060a10;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px;
+      color: #cbd5e1;
+      max-height: 150px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header>
+    <span class="brand">Corllenium Local 3D Zero-Defect Repair Lab (:8765)</span>
+    <span class="pill" id="mcStatusPill">Checking RAW Minecraft saves...</span>
+    <span class="pill" id="scoreBadge">Waiting to run</span>
+    <span style="margin-left:auto; font-size:11px; color:var(--muted);" id="durationLabel"></span>
+  </header>
+
+  <div class="controls-bar">
+    <label>Source (RAW Minecraft / CKPT-17 / Stress):
+      <select id="sourceSelect"></select>
+    </label>
+    <label>Or local path:
+      <input id="customPathInput" type="text" placeholder="D:\...\model.obj or .glb" style="width:240px" />
+    </label>
+    <input id="fileUploadInput" type="file" multiple accept=".obj,.mtl,.glb,.gltf,.png,.jpg,.jpeg" style="display:none" />
+    <button id="uploadBtn" type="button">Upload Chosen Model...</button>
+    <button id="runBtn" class="primary" type="button">Run Zero-Defect Repair</button>
+    <button id="dlGlbBtn" type="button" disabled>Download .GLB</button>
+    <button id="dlObjBtn" type="button" disabled>Download .OBJ</button>
+  </div>
+
+  <div class="main-grid">
+    <aside class="sidebar">
+      <div>
+        <div class="section-title">Zero-Defect Scorecard (Target = 0 Errors)</div>
+        <table>
+          <thead>
+            <tr>
+              <th>On</th>
+              <th>Metric</th>
+              <th class="num">BEFORE</th>
+              <th class="num">AFTER</th>
+            </tr>
+          </thead>
+          <tbody id="scoreTableBody"></tbody>
+        </table>
+      </div>
+
+      <div>
+        <div class="section-title">Repair &amp; Outer-Facade Protection</div>
+        <div class="opt-grid">
+          <label class="chk"><input type="checkbox" id="optSplitTj" checked /> Split T-Junctions</label>
+          <label class="chk"><input type="checkbox" id="optSealOpen" checked /> Smooth Open-Edge Cover</label>
+          <label class="chk"><input type="checkbox" id="optManifold" checked /> Manifold3D Solidify</label>
+          <label class="chk"><input type="checkbox" id="optWorldUv" /> Reproject World UVs</label>
+          <label>Weld Tol (mm): <input type="number" id="optWeldMm" value="0.5" step="0.1" min="0.05" max="10" style="width:65px" /></label>
+          <label class="chk"><input type="checkbox" id="optSyncCam" checked /> Sync Cameras [S]</label>
+        </div>
+      </div>
+
+      <div>
+        <div class="section-title">Viewport Inspection Toggles</div>
+        <div class="opt-grid">
+          <label class="chk"><input type="checkbox" id="visOpen" checked /> <span class="dot" style="background:#22c55e"></span>Open Edges</label>
+          <label class="chk"><input type="checkbox" id="visTj" checked /> <span class="dot" style="background:#eab308"></span>T-Cracks</label>
+          <label class="chk"><input type="checkbox" id="visNm" checked /> <span class="dot" style="background:#d946ef"></span>Non-Manifold</label>
+          <label class="chk"><input type="checkbox" id="visGrid" /> <span class="dot" style="background:#38bdf8"></span>Flat Gridlines [G]</label>
+          <label class="chk"><input type="checkbox" id="visWire" /> Wireframe</label>
+          <label class="chk"><input type="checkbox" id="visIsolate" /> Isolate Errors</label>
+        </div>
+      </div>
+
+      <div>
+        <div class="section-title">Outer-Facade Guard &amp; Stage Telemetry</div>
+        <div class="stage-log" id="stageLog">Ready. Select a RAW Minecraft, Checkpoint-17, or uploaded model and click "Run Zero-Defect Repair".</div>
+      </div>
+    </aside>
+
+    <section class="viewport-card">
+      <div class="viewport-head">
+        <strong style="color:#fca5a5;">BEFORE · Raw / Checkpoint-17 Input</strong>
+        <span id="beforeMeta" style="color:var(--muted);">—</span>
+      </div>
+      <div class="canvas-host" id="beforeHost"></div>
+    </section>
+
+    <section class="viewport-card">
+      <div class="viewport-head">
+        <strong style="color:#86efac;">AFTER · Zero-Defect Solid Output</strong>
+        <span id="afterMeta" style="color:var(--muted);">—</span>
+      </div>
+      <div class="canvas-host" id="afterHost"></div>
+    </section>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+    const sourceSelect = document.getElementById('sourceSelect');
+    const customPathInput = document.getElementById('customPathInput');
+    const fileUploadInput = document.getElementById('fileUploadInput');
+    const uploadBtn = document.getElementById('uploadBtn');
+    const runBtn = document.getElementById('runBtn');
+    const dlGlbBtn = document.getElementById('dlGlbBtn');
+    const dlObjBtn = document.getElementById('dlObjBtn');
+    const scoreTableBody = document.getElementById('scoreTableBody');
+    const scoreBadge = document.getElementById('scoreBadge');
+    const mcStatusPill = document.getElementById('mcStatusPill');
+    const durationLabel = document.getElementById('durationLabel');
+    const stageLog = document.getElementById('stageLog');
+    const beforeMeta = document.getElementById('beforeMeta');
+    const afterMeta = document.getElementById('afterMeta');
+
+    const loader = new GLTFLoader();
+    let currentReport = null;
+
+    function createViewer(hostEl) {
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x060a10);
+      const camera = new THREE.PerspectiveCamera(45, 1, 0.05, 5000);
+      camera.position.set(5, 4, 6);
+      const renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      hostEl.appendChild(renderer.domElement);
+
+      const controls = new OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.08;
+
+      scene.add(new THREE.AmbientLight(0xffffff, 0.72));
+      const d1 = new THREE.DirectionalLight(0xffffff, 0.9);
+      d1.position.set(20, 40, 25);
+      scene.add(d1);
+      const d2 = new THREE.DirectionalLight(0x93c5fd, 0.35);
+      d2.position.set(-20, -10, -25);
+      scene.add(d2);
+
+      const grid = new THREE.GridHelper(30, 30, 0x1e293b, 0x0f172a);
+      scene.add(grid);
+
+      const modelGroup = new THREE.Group();
+      const overlayGroup = new THREE.Group();
+      scene.add(modelGroup);
+      scene.add(overlayGroup);
+
+      function resize() {
+        const r = hostEl.getBoundingClientRect();
+        const w = Math.max(10, Math.floor(r.width));
+        const h = Math.max(10, Math.floor(r.height));
+        renderer.setSize(w, h, false);
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+      }
+      new ResizeObserver(resize).observe(hostEl);
+      resize();
+
+      function tick() {
+        requestAnimationFrame(tick);
+        controls.update();
+        renderer.render(scene, camera);
+      }
+      tick();
+
+      return { scene, camera, controls, modelGroup, overlayGroup };
+    }
+
+    const vBefore = createViewer(document.getElementById('beforeHost'));
+    const vAfter = createViewer(document.getElementById('afterHost'));
+
+    let syncing = false;
+    function syncFrom(src, dst) {
+      if (syncing || !document.getElementById('optSyncCam').checked) return;
+      syncing = true;
+      dst.camera.position.copy(src.camera.position);
+      dst.controls.target.copy(src.controls.target);
+      dst.controls.update();
+      syncing = false;
+    }
+    vBefore.controls.addEventListener('change', () => syncFrom(vBefore, vAfter));
+    vAfter.controls.addEventListener('change', () => syncFrom(vAfter, vBefore));
+
+    function makeSegments(flatCoords, hexColor) {
+      if (!flatCoords || flatCoords.length < 6) return null;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(flatCoords, 3));
+      const mat = new THREE.LineBasicMaterial({ color: hexColor, depthTest: false, transparent: true, opacity: 0.95 });
+      const lines = new THREE.LineSegments(geo, mat);
+      lines.renderOrder = 20;
+      return lines;
+    }
+
+    function applyMeshAppearance(group) {
+      const wire = document.getElementById('visWire').checked;
+      const isolate = document.getElementById('visIsolate').checked;
+      group.traverse((obj) => {
+        if (obj.isMesh && obj.material) {
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const m of mats) {
+            m.wireframe = wire;
+            m.transparent = isolate;
+            m.opacity = isolate ? 0.14 : 1.0;
+            m.side = THREE.DoubleSide;
+            m.needsUpdate = true;
+          }
+        }
+      });
+    }
+
+    function renderOverlays() {
+      if (!currentReport) return;
+      const visOpen = document.getElementById('visOpen').checked;
+      const visTj = document.getElementById('visTj').checked;
+      const visNm = document.getElementById('visNm').checked;
+      const visGrid = document.getElementById('visGrid').checked;
+
+      for (const [viewer, side] of [[vBefore, currentReport.before], [vAfter, currentReport.after]]) {
+        viewer.overlayGroup.clear();
+        if (visGrid) {
+          const s = makeSegments(side.segments.flat_gridlines, 0x38bdf8);
+          if (s) viewer.overlayGroup.add(s);
+        }
+        if (visOpen) {
+          const s = makeSegments(side.segments.open_edges, 0x22c55e);
+          if (s) viewer.overlayGroup.add(s);
+        }
+        if (visTj) {
+          const s = makeSegments(side.segments.t_junction_cracks, 0xeab308);
+          if (s) viewer.overlayGroup.add(s);
+        }
+        if (visNm) {
+          const s = makeSegments(side.segments.non_manifold_edges, 0xd946ef);
+          if (s) viewer.overlayGroup.add(s);
+        }
+        applyMeshAppearance(viewer.modelGroup);
+      }
+    }
+
+    function fitCamerasToModel() {
+      const box = new THREE.Box3().setFromObject(vBefore.modelGroup);
+      if (box.isEmpty()) return;
+      const center = box.getCenter(new THREE.Vector3());
+      const size = box.getSize(new THREE.Vector3());
+      const dist = Math.max(size.length() * 1.15, 2.5);
+      for (const viewer of [vBefore, vAfter]) {
+        viewer.controls.target.copy(center);
+        viewer.camera.position.copy(center).add(new THREE.Vector3(dist * 0.75, dist * 0.55, dist * 0.75));
+        viewer.controls.update();
+      }
+    }
+
+    async function loadGlbInto(viewer, url) {
+      return new Promise((resolve, reject) => {
+        loader.load(
+          url,
+          (gltf) => {
+            viewer.modelGroup.clear();
+            viewer.modelGroup.add(gltf.scene);
+            resolve();
+          },
+          undefined,
+          reject,
+        );
+      });
+    }
+
+    const METRIC_ROWS = [
+      ['open_edges', 'Open Edges (Wall Tears)', '#22c55e', true],
+      ['t_junction_cracks', 'Cracks (T-Junctions)', '#eab308', true],
+      ['non_manifold_edges', 'Non-Manifold Edges', '#d946ef', true],
+      ['flicker_coplanar', 'Flicker / Z-Fighting', '#ef4444', true],
+      ['reversed_normals', 'Reversed Normals', '#a855f7', true],
+      ['sliver_tris', 'Degenerate Slivers', '#f97316', true],
+      ['flat_gridlines', 'Flat-Surface Gridlines', '#38bdf8', false],
+    ];
+
+    function renderScorecard(report) {
+      scoreTableBody.innerHTML = '';
+      for (const [key, label, color, zeroTarget] of METRIC_ROWS) {
+        const b = report.before.counts[key];
+        const a = report.after.counts[key];
+        const cls = zeroTarget ? (a === 0 ? 'ok-zero' : 'warn-nonzero') : '';
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td><span class="dot" style="background:${color}"></span></td>
+          <td>${label}</td>
+          <td class="num">${Number(b).toLocaleString()}</td>
+          <td class="num ${cls}">${Number(a).toLocaleString()}</td>
+        `;
+        scoreTableBody.appendChild(tr);
+      }
+      const trRet = document.createElement('tr');
+      const ret = report.after.counts.outer_facade_retention_pct;
+      trRet.innerHTML = `
+        <td><span class="dot" style="background:#38bdf8"></span></td>
+        <td>Outer Facade Retained</td>
+        <td class="num">100%</td>
+        <td class="num ${ret >= 99.5 ? 'ok-zero' : 'warn-nonzero'}">${ret}%</td>
+      `;
+      scoreTableBody.appendChild(trRet);
+
+      const perfect = Boolean(report.after.counts.perfect_zero_score);
+      scoreBadge.textContent = perfect
+        ? 'PERFECT ZERO-DEFECT PASS (0 Open · 0 Cracks · 0 Slivers)'
+        : `RESIDUAL ERRORS: ${report.after.counts.open_edges} Open · ${report.after.counts.t_junction_cracks} T-Junc`;
+      scoreBadge.className = `pill ${perfect ? 'pass' : 'fail'}`;
+      durationLabel.textContent = `Run in ${report.duration_ms} ms`;
+      beforeMeta.textContent = `${report.before.counts.triangles.toLocaleString()} tris · ${report.before.counts.open_edges} open`;
+      afterMeta.textContent = `${report.after.counts.triangles.toLocaleString()} tris · ${report.after.counts.open_edges} open · ${ret}% outer`;
+      stageLog.textContent = JSON.stringify(report.stages, null, 2);
+
+      dlGlbBtn.disabled = false;
+      dlObjBtn.disabled = false;
+      dlGlbBtn.onclick = () => window.open(report.urls.afterGlb, '_blank');
+      dlObjBtn.onclick = () => window.open(report.urls.afterObj, '_blank');
+    }
+
+    async function refreshSources(selectPath) {
+      const res = await fetch('/api/sources');
+      const data = await res.json();
+      sourceSelect.innerHTML = '';
+      for (const s of data.sources) {
+        const opt = document.createElement('option');
+        opt.value = s.path;
+        opt.textContent = `[${s.categoryLabel}] ${s.name}`;
+        sourceSelect.appendChild(opt);
+      }
+      if (selectPath) {
+        sourceSelect.value = selectPath;
+      }
+      const mcOk = (data.minecraftSaves || []).filter((x) => x.exists);
+      mcStatusPill.textContent = mcOk.length > 0
+        ? `RAW Minecraft Verified (${mcOk.map((x) => `${x.regionMcaCount} .mca`).join(', ')})`
+        : 'RAW Minecraft Save Offline';
+    }
+
+    async function runRepair() {
+      const targetPath = customPathInput.value.trim() || sourceSelect.value;
+      if (!targetPath) return;
+      runBtn.disabled = true;
+      runBtn.textContent = 'Repairing...';
+      try {
+        const res = await fetch('/api/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            source_path: targetPath,
+            weld_mm: Number(document.getElementById('optWeldMm').value || 0.5),
+            split_tjunctions: document.getElementById('optSplitTj').checked,
+            seal_open_edges: document.getElementById('optSealOpen').checked,
+            manifold_solidify: document.getElementById('optManifold').checked,
+            reproject_world_uvs: document.getElementById('optWorldUv').checked,
+          }),
+        });
+        const report = await res.json();
+        if (!res.ok) throw new Error(report.detail || 'Repair failed');
+        currentReport = report;
+        renderScorecard(report);
+        await Promise.all([
+          loadGlbInto(vBefore, report.urls.beforeGlb),
+          loadGlbInto(vAfter, report.urls.afterGlb),
+        ]);
+        fitCamerasToModel();
+        renderOverlays();
+      } catch (err) {
+        stageLog.textContent = `ERROR: ${err.message || err}`;
+        scoreBadge.textContent = 'Run Failed';
+        scoreBadge.className = 'pill fail';
+      } finally {
+        runBtn.disabled = false;
+        runBtn.textContent = 'Run Zero-Defect Repair';
+      }
+    }
+
+    uploadBtn.addEventListener('click', () => fileUploadInput.click());
+    function bufToBase64(buf) {
+      const bytes = new Uint8Array(buf);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      }
+      return btoa(bin);
+    }
+    fileUploadInput.addEventListener('change', async () => {
+      if (!fileUploadInput.files?.length) return;
+      const items = [];
+      for (const f of fileUploadInput.files) {
+        const ab = await f.arrayBuffer();
+        items.push({ filename: f.name, content_base64: bufToBase64(ab) });
+      }
+      const res = await fetch('/api/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ files: items }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        stageLog.textContent = `Upload failed: ${data.detail}`;
+        return;
+      }
+      await refreshSources(data.primaryPath);
+      customPathInput.value = data.primaryPath;
+      await runRepair();
+    });
+
+    runBtn.addEventListener('click', runRepair);
+    for (const id of ['visOpen', 'visTj', 'visNm', 'visGrid', 'visWire', 'visIsolate']) {
+      document.getElementById(id).addEventListener('change', renderOverlays);
+    }
+    window.addEventListener('keydown', (e) => {
+      if (e.target.tagName === 'INPUT') return;
+      if (e.key === 'g' || e.key === 'G') {
+        const cb = document.getElementById('visGrid');
+        cb.checked = !cb.checked;
+        renderOverlays();
+      }
+      if (e.key === 's' || e.key === 'S') {
+        const cb = document.getElementById('optSyncCam');
+        cb.checked = !cb.checked;
+      }
+    });
+
+    await refreshSources();
+    await runRepair();
+  </script>
+</body>
+</html>
