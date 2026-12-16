@@ -15,6 +15,7 @@ import argparse
 import json
 import pathlib
 import sys
+from typing import Any
 
 import bmesh
 import bpy
@@ -39,7 +40,85 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--annotation-json", default="")
     p.add_argument("--camera-json", default="")
     p.add_argument("--qa-dir", default="")
+    p.add_argument("--triage-only", action="store_true", help="Raycast dossier + BEFORE render only; zero blind mesh mutations")
     return p.parse_args(argv)
+
+
+EXTERIOR_MAT_KEYWORDS = (
+    "ext_",
+    "_ext",
+    "exterior",
+    "facade",
+    "harrison",
+    "roof",
+    "cladding",
+    "gutter",
+    "parapet",
+    "louver",
+    "spandrel",
+)
+
+
+def _is_exterior_mat(mat_name: str) -> bool:
+    low = (mat_name or "").lower()
+    return any(k in low for k in EXTERIOR_MAT_KEYWORDS)
+
+
+def build_raycast_dossier(
+    mesh_objs: list[bpy.types.Object],
+    target_xyz: dict | None,
+    camera_pose: dict | None,
+) -> dict[str, Any]:
+    """Raycast from exact Unity F9 camera pose toward target_xyz to identify exact hit polygons & materials."""
+    import mathutils
+    from mathutils.bvhtree import BVHTree
+
+    dossier: dict[str, Any] = {"hits": [], "camera_blender": None, "target_blender": target_xyz}
+    if not camera_pose or not isinstance(camera_pose.get("position"), dict) or not target_xyz:
+        return dossier
+
+    cp = camera_pose["position"]
+    cam_pos = mathutils.Vector((float(cp["x"]), float(cp["z"]), float(cp["y"])))
+    tgt_pos = mathutils.Vector((float(target_xyz["x"]), float(target_xyz["y"]), float(target_xyz["z"])))
+    dossier["camera_blender"] = [round(cam_pos.x, 3), round(cam_pos.y, 3), round(cam_pos.z, 3)]
+    fwd = tgt_pos - cam_pos
+    if fwd.length < 1e-3:
+        return dossier
+    fwd.normalize()
+    up = mathutils.Vector((0.0, 0.0, 1.0))
+    right = fwd.cross(up)
+    right = right.normalized() if right.length > 1e-4 else mathutils.Vector((1.0, 0.0, 0.0))
+    cam_up = right.cross(fwd).normalized()
+
+    seen_hits: set[tuple[str, int]] = set()
+    for obj in mesh_objs:
+        me = obj.data
+        if not me.polygons:
+            continue
+        mat_w = obj.matrix_world
+        verts_w = [mat_w @ v.co for v in me.vertices]
+        polys_idx = [tuple(p.vertices) for p in me.polygons]
+        bvh = BVHTree.FromPolygons(verts_w, polys_idx, all_triangles=False)
+        for du in (-0.12, -0.06, 0.0, 0.06, 0.12):
+            for dv in (-0.10, -0.05, 0.0, 0.05, 0.10):
+                rdir = (fwd + right * du + cam_up * dv).normalized()
+                loc, norm, idx, dist = bvh.ray_cast(cam_pos, rdir, 60.0)
+                if loc is not None and idx is not None and (obj.name, int(idx)) not in seen_hits:
+                    seen_hits.add((obj.name, int(idx)))
+                    poly = me.polygons[idx]
+                    mname = me.materials[poly.material_index].name if 0 <= poly.material_index < len(me.materials) and me.materials[poly.material_index] else ""
+                    dossier["hits"].append({
+                        "object": obj.name,
+                        "poly_index": int(idx),
+                        "material": mname,
+                        "exterior_locked": _is_exterior_mat(mname),
+                        "hit_xyz": [round(loc.x, 3), round(loc.y, 3), round(loc.z, 3)],
+                        "normal": [round(norm.x, 3), round(norm.y, 3), round(norm.z, 3)],
+                        "dist_m": round(float(dist), 3),
+                    })
+    dossier["hits"].sort(key=lambda h: h["dist_m"])
+    dossier["hits"] = dossier["hits"][:25]
+    return dossier
 
 
 def load_floor_asset(input_path: pathlib.Path) -> None:
@@ -91,29 +170,50 @@ def repair_mesh_object(
     verts_before = len(bm.verts)
     faces_before = len(bm.faces)
 
-    # STRICT LOCALIZED TARGETING: Only touch vertices/faces inside target_xyz radius when provided
-    target_verts = list(bm.verts)
-    target_faces = list(bm.faces)
+    # STRICT LOCALIZED TARGETING: NEVER fall back to whole-floor mutation when target_xyz has no local verts!
+    target_verts = []
+    target_faces = []
     localized = False
     if target_xyz is not None:
         center_world = mathutils.Vector((float(target_xyz["x"]), float(target_xyz["y"]), float(target_xyz["z"])))
-        radius = float(target_xyz.get("radius_m", 5.0))
+        radius = min(float(target_xyz.get("radius_m", 2.5)), 2.5)
         mat_w = obj.matrix_world
         local_verts = [v for v in bm.verts if (mat_w @ v.co - center_world).length <= radius]
         if local_verts:
             localized = True
             local_vset = set(local_verts)
-            target_verts = local_verts
-            target_faces = [f for f in bm.faces if any(v in local_vset for v in f.verts)]
+            # NEVER include faces with exterior-locked materials in any automatic pass
+            ext_mat_indices = {
+                i for i, m in enumerate(me.materials) if m and _is_exterior_mat(m.name)
+            }
+            target_faces = [
+                f for f in bm.faces
+                if any(v in local_vset for v in f.verts) and f.material_index not in ext_mat_indices
+            ]
+            allowed_vset = {v for f in target_faces for v in f.verts}
+            target_verts = list(allowed_vset)
+
+    if not localized or not target_faces:
+        bm.free()
+        return {
+            "localized_area_only": False,
+            "verts_in_target_area": 0,
+            "verts_untouched": verts_before,
+            "faces_untouched": faces_before,
+            "verts_welded": 0,
+            "duplicate_faces_removed": 0,
+            "holes_filled": 0,
+            "faces_before": faces_before,
+            "faces_after": faces_before,
+            "materials_preserved": True,
+            "material_slots_count": len(mats_before),
+            "mesh_invalid": 0,
+        }
 
     untouched_verts = max(0, verts_before - len(target_verts))
     untouched_faces = max(0, faces_before - len(target_faces))
 
-    # 1. Weld micro-gap duplicate vertices (1.5 mm) ONLY inside the target region
-    if target_verts:
-        bmesh.ops.remove_doubles(bm, verts=target_verts, dist=0.0015)
-
-    # 2. Remove exact AND coplanar overlapping duplicate faces ONLY inside the target region (eliminates Z-fighting)
+    # 1. Remove ONLY exact/coplanar duplicate faces inside tight target region (eliminates pure Z-fighting, ZERO holes_fill, ZERO exterior edits)
     bm.verts.ensure_lookup_table()
     bm.faces.ensure_lookup_table()
     active_faces = [f for f in target_faces if f.is_valid]
@@ -140,37 +240,7 @@ def repair_mesh_object(
     if dup_faces:
         bmesh.ops.delete(bm, geom=dup_faces, context="FACES_ONLY")
 
-    # 2b. Cap localized open boundary holes (<= 8 edges) ONLY inside target radius
     holes_filled = 0
-    if localized and target_xyz is not None:
-        bm.edges.ensure_lookup_table()
-        b_edges = [
-            e for e in bm.edges
-            if e.is_valid and e.is_boundary
-            and (mat_w_clean @ ((e.verts[0].co + e.verts[1].co) * 0.5) - center_world).length <= radius
-        ]
-        if b_edges:
-            before_h = len(bm.faces)
-            res_h = bmesh.ops.holes_fill(bm, edges=b_edges, sides=8)
-            holes_filled = max(0, len(bm.faces) - before_h)
-            for nf in res_h.get("faces", []):
-                if not nf.is_valid:
-                    continue
-                nf.smooth = False
-                for e in nf.edges:
-                    for lf in e.link_faces:
-                        if lf != nf and lf.is_valid:
-                            nf.material_index = lf.material_index
-                            break
-                    else:
-                        continue
-                    break
-
-    # 3. Recalculate consistent outward normals ONLY on valid target faces
-    valid_target_faces = [f for f in active_faces if f.is_valid]
-    if valid_target_faces:
-        bmesh.ops.recalc_face_normals(bm, faces=valid_target_faces)
-
     bm.to_mesh(me)
     bm.free()
 
@@ -324,13 +394,8 @@ def main() -> None:
 
     before = count_mesh_stats(mesh_objs)
 
-    qa_dir = pathlib.Path(args.qa_dir) if args.qa_dir else (out_dir / "qa")
-    qa_dir.mkdir(parents=True, exist_ok=True)
-    before_png = qa_dir / "before.png"
-    after_png = qa_dir / "after.png"
-    before_rendered = render_qa_snapshot(mesh_objs, before_png)
-
     # Convert Unity (left-handed Y-up) to Blender (right-handed Z-up) target telemetry
+    # Verified v5.8.14 axis mapping: Unity (ux, uy, uz) -> Blender (+ux, +uz, +uy)
     blender_target = None
     annotation_roi = None
     if args.annotation_json:
@@ -339,12 +404,19 @@ def main() -> None:
         except Exception:
             annotation_roi = None
 
+    cam_pose_obj = None
+    if args.camera_json:
+        try:
+            cam_pose_obj = json.loads(args.camera_json)
+        except Exception:
+            cam_pose_obj = None
+
     if args.target_x is not None and args.target_y is not None and args.target_z is not None:
         blender_target = {
-            "x": round(-args.target_x, 3),
+            "x": round(args.target_x, 3),
             "y": round(args.target_z, 3),
             "z": round(args.target_y, 3),
-            "radius_m": args.radius,
+            "radius_m": min(args.radius, 2.5),
             "source": "annotation_2d_to_3d_roi" if (annotation_roi and annotation_roi.get("hasAnnotations")) else "unity_crosshair_xyz",
         }
         if annotation_roi and annotation_roi.get("hasAnnotations"):
@@ -353,44 +425,53 @@ def main() -> None:
                 round(float(annotation_roi.get("centerV", 0.5)), 4),
             ]
 
+    qa_dir = pathlib.Path(args.qa_dir) if args.qa_dir else (out_dir / "qa")
+    qa_dir.mkdir(parents=True, exist_ok=True)
+    before_png = qa_dir / "before.png"
+    after_png = qa_dir / "after.png"
+    before_rendered = render_qa_snapshot(mesh_objs, before_png, blender_target, cam_pose_obj)
+    raycast_dossier = build_raycast_dossier(mesh_objs, blender_target, cam_pose_obj)
+    (out_dir / "raycast_dossier.json").write_text(json.dumps(raycast_dossier, indent=2), encoding="utf-8")
+
     total_welded = 0
     total_dups = 0
     any_invalid = False
     object_records = []
-    for obj in mesh_objs:
-        r = repair_mesh_object(obj, blender_target)
-        total_welded += int(r["verts_welded"])
-        total_dups += int(r["duplicate_faces_removed"])
-        if r["mesh_invalid"]:
-            any_invalid = True
-        object_records.append({"object": obj.name, **r})
+    if not args.triage_only:
+        for obj in mesh_objs:
+            r = repair_mesh_object(obj, blender_target)
+            total_welded += int(r["verts_welded"])
+            total_dups += int(r["duplicate_faces_removed"])
+            if r["mesh_invalid"]:
+                any_invalid = True
+            object_records.append({"object": obj.name, **r})
 
     after = count_mesh_stats(mesh_objs)
-    cam_pose_obj = None
-    if args.camera_json:
-        try:
-            cam_pose_obj = json.loads(args.camera_json)
-        except Exception:
-            cam_pose_obj = None
-    after_rendered = render_qa_snapshot(mesh_objs, after_png, blender_target, cam_pose_obj)
+    after_rendered = False
+    if not args.triage_only and (total_dups > 0 or total_welded > 0):
+        after_rendered = render_qa_snapshot(mesh_objs, after_png, blender_target, cam_pose_obj)
 
     repaired_blend = out_dir / f"{args.floor_code}_repaired.blend"
-    bpy.ops.wm.save_as_mainfile(filepath=str(repaired_blend))
-
     repaired_glb = out_dir / f"{args.floor_code}_repaired.glb"
     glb_exported = False
-    try:
-        bpy.ops.export_scene.gltf(filepath=str(repaired_glb), export_format="GLB")
-        glb_exported = repaired_glb.exists()
-    except Exception:
-        glb_exported = False
+    if not args.triage_only and (total_dups > 0 or total_welded > 0):
+        bpy.ops.wm.save_as_mainfile(filepath=str(repaired_blend))
+        try:
+            bpy.ops.export_scene.gltf(filepath=str(repaired_glb), export_format="GLB")
+            glb_exported = repaired_glb.exists()
+        except Exception:
+            glb_exported = False
 
     result = {
         "ok": not any_invalid,
+        "triage_only": bool(args.triage_only),
+        "auto_fix_applied": bool((not args.triage_only) and (total_dups > 0 or total_welded > 0)),
         "job_id": args.job_id,
         "floor_code": args.floor_code,
         "mesh_objects": [o.name for o in mesh_objs],
         "blender_target_xyz": blender_target,
+        "raycast_hits_count": len(raycast_dossier.get("hits", [])),
+        "raycast_dossier_path": str(out_dir / "raycast_dossier.json"),
         "polys_before": before["polys"],
         "polys_after": after["polys"],
         "verts_before": before["verts"],
@@ -400,13 +481,14 @@ def main() -> None:
         "verts_welded": total_welded,
         "duplicate_faces_removed": total_dups,
         "mesh_invalid": any_invalid,
-        "repaired_blend": str(repaired_blend),
+        "repaired_blend": str(repaired_blend) if repaired_blend.exists() else "",
         "repaired_glb": str(repaired_glb) if glb_exported else "",
         "before_png": str(before_png) if before_rendered else "",
         "after_png": str(after_png) if after_rendered else "",
         "material_lock": True,
-        "all_materials_preserved": all(rec["materials_preserved"] for rec in object_records),
-        "localized_area_only": any(rec["localized_area_only"] for rec in object_records),
+        "exterior_facade_lock": True,
+        "all_materials_preserved": all(rec["materials_preserved"] for rec in object_records) if object_records else True,
+        "localized_area_only": any(rec["localized_area_only"] for rec in object_records) if object_records else True,
         "change_record": object_records,
     }
     (out_dir / "change_record.json").write_text(json.dumps(result, indent=2), encoding="utf-8")

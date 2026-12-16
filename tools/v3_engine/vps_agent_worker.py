@@ -172,10 +172,25 @@ def _run_pipeline_sync(job: dict[str, Any]) -> None:
 
         job["staged_asset"] = str(asset)
 
-        # Stage 4: uc-geometry-fixer (Headless Blender ICM Repair)
+        # Decide Tier 1 (strict local duplicate Z-fight only) vs Tier 2 Specialist 3D Agent (triage-only on VPS)
+        comment_low = str(job.get("comment") or "").lower()
+        specialist_keywords = (
+            "texture", "textur", "sync", "wall", "ceiling", "celing", "celnig", "soffit",
+            "hole", "hoel", "gap", "crack", "stair", "floor", "model", "shape", "shapping",
+            "cover", "build", "broken", "broekn", "missing", "msising", "rail", "balcony",
+            "facade", "exterior", "uv", "strip", "color", "white", "orange", "yellow", "pink",
+        )
+        zfight_only_keywords = ("z-fight", "zfight", "flicker", "double face", "coplanar")
+        is_pure_zfight = any(k in comment_low for k in zfight_only_keywords) and not any(
+            k in comment_low for k in specialist_keywords
+        )
+        triage_only = not is_pure_zfight
+
+        # Stage 4: Per-Floor Isolated Blender Triage / Tier 1 Z-Fight Clean ONLY
         job["stage"] = 4
-        job["active_agent"] = "uc-geometry-fixer"
-        job["status"] = "stage_4_repairing_in_blender"
+        job["active_agent"] = "uc-defect-triager" if triage_only else "uc-geometry-fixer"
+        job["status"] = "stage_4_triaging_floor_blend" if triage_only else "stage_4_repairing_in_blender"
+        job["triage_only"] = triage_only
         _save_job(job)
 
         out_dir = OUTPUTS_DIR / job["job_id"]
@@ -199,6 +214,8 @@ def _run_pipeline_sync(job: dict[str, Any]) -> None:
             "--object-name",
             job["object_name"],
         ]
+        if triage_only:
+            cmd.append("--triage-only")
         if isinstance(wp, dict) and all(k in wp for k in ("x", "y", "z")):
             cmd += [
                 "--target-x",
@@ -238,14 +255,22 @@ def _run_pipeline_sync(job: dict[str, Any]) -> None:
         if repair_result.get("after_png"):
             job["after_image_url"] = f"{PUBLIC_BASE}/api/v3/qa-image/{job['job_id']}/after.png"
 
-        # Stage 5: uc-visual-qa-verifier (Zero-Hole Safety Law Gate)
+        # Stage 5: Honest Visual QA Gate (NEVER fake PASS on modeling/texture defects!)
         job["stage"] = 5
         job["active_agent"] = "uc-visual-qa-verifier"
         if repair_result.get("mesh_invalid"):
             job["status"] = "stage_5_rejected_invalid_mesh"
+            job["qa_verdict"] = "REJECTED_INVALID_MESH"
+        elif triage_only or not repair_result.get("auto_fix_applied"):
+            job["status"] = "stage_4_needs_specialist_fix"
+            job["qa_verdict"] = "NEEDS_SPECIALIST_3D_FIX"
+            job["note"] = (
+                f"Isolated per-floor raycast dossier ready ({repair_result.get('raycast_hits_count', 0)} hit polys). "
+                "Routed to local Specialist 3D Agent on isolated per-floor .blend (zero exterior mutation)."
+            )
         else:
             job["status"] = "stage_5_needs_review"
-            job["qa_verdict"] = "PASS_READY_FOR_OWNER_APPROVAL"
+            job["qa_verdict"] = "TIER1_ZFIGHT_CLEANED_NEEDS_VISUAL_CHECK"
         _save_job(job)
 
     except Exception as exc:
