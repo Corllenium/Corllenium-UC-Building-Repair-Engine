@@ -15,6 +15,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
+import bmesh
 import bpy
 from mathutils import Vector
 
@@ -34,7 +35,78 @@ def _parse_cli_args() -> argparse.Namespace:
     parser.add_argument("--report", required=True, help="Path to v2_integrity_report.json")
     parser.add_argument("--v1-obj", default=None, help="Optional v1 .fixed.obj path for side-by-side comparison renders")
     parser.add_argument("--proof-dir", default=None, help="Optional output folder for side-by-side proof PNGs")
+    parser.add_argument(
+        "--dissolve-planar",
+        action="store_true",
+        help="Optionally dissolve coplanar edges in .blend while delimiting by MATERIAL, UV, and SEAM",
+    )
     return parser.parse_args(argv)
+
+
+def _enforce_flat_shading_and_clear_custom_normals(obj: Any) -> dict[str, int]:
+    """Remove stale sharp_edge attrs, clear custom split normals, and flat-shade faces."""
+    me = obj.data
+    cleared_sharp = 0
+    attrs = getattr(me, "attributes", None)
+    if attrs is not None and "sharp_edge" in attrs:
+        attrs.remove(attrs["sharp_edge"])
+        cleared_sharp = 1
+
+    cleared_custom = 0
+    try:
+        bpy.context.view_layer.objects.active = obj
+        if getattr(bpy.context, "mode", "OBJECT") != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        bpy.ops.mesh.customdata_custom_splitnormals_clear()
+        cleared_custom = 1
+    except Exception:
+        cleared_custom = 0
+
+    poly_count = len(me.polygons)
+    if poly_count > 0:
+        if hasattr(me.polygons, "foreach_set"):
+            me.polygons.foreach_set("use_smooth", [False] * poly_count)
+        else:
+            for p in me.polygons:
+                p.use_smooth = False
+    if hasattr(me, "update"):
+        me.update()
+
+    return {
+        "cleared_sharp_attr": cleared_sharp,
+        "cleared_custom_normals": cleared_custom,
+        "flat_shaded_faces": int(poly_count),
+    }
+
+
+def _dissolve_planar_faces_preserve_uvs(obj: Any, max_angle_deg: float = 0.5) -> dict[str, int]:
+    """Dissolve coplanar internal triangulation edges strictly within matching material/UV/seam islands."""
+    me = obj.data
+    faces_before = len(me.polygons)
+    edges_before = len(me.edges)
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bm.verts.ensure_lookup_table()
+    bm.edges.ensure_lookup_table()
+    bmesh.ops.dissolve_limit(
+        bm,
+        angle_limit=math.radians(max_angle_deg),
+        use_dissolve_boundaries=False,
+        verts=list(bm.verts),
+        edges=list(bm.edges),
+        delimit={"MATERIAL", "UV", "SEAM"},
+    )
+    bm.normal_update()
+    bm.to_mesh(me)
+    bm.free()
+    if hasattr(me, "update"):
+        me.update()
+    return {
+        "faces_before_dissolve": int(faces_before),
+        "faces_after_dissolve": int(len(me.polygons)),
+        "edges_before_dissolve": int(edges_before),
+        "edges_after_dissolve": int(len(me.edges)),
+    }
 
 
 def _configure_principled_material(mat: bpy.types.Material) -> None:
@@ -241,6 +313,7 @@ def package_floor_blend_and_glb(
     *,
     v1_obj_path: Path | None = None,
     proof_dir: Path | None = None,
+    dissolve_planar: bool = False,
 ) -> dict[str, Any]:
     report = json.loads(report_path.read_text(encoding="utf-8"))
     out_dir = report_path.parent
@@ -261,6 +334,9 @@ def package_floor_blend_and_glb(
     except Exception:
         pass
     unused_slots_removed = max(0, before_slots - len(obj.material_slots))
+
+    planar_stats = _dissolve_planar_faces_preserve_uvs(obj) if dissolve_planar else {}
+    shading_hygiene = _enforce_flat_shading_and_clear_custom_normals(obj)
 
     invalid = bool(obj.data.validate(verbose=False))
     bpy.ops.file.pack_all()
@@ -311,6 +387,8 @@ def package_floor_blend_and_glb(
         "unused_material_slots_removed": int(unused_slots_removed),
         "mesh_baker_ready": True,
         "packed_images": int(sum(1 for img in bpy.data.images if img.packed_file is not None)),
+        "shading_hygiene": shading_hygiene,
+        **({"planar_dissolve": planar_stats} if planar_stats else {}),
         "checked_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     report["blender_topology"] = blender_topo
@@ -418,6 +496,7 @@ def main() -> int:
         Path(args.report),
         v1_obj_path=Path(args.v1_obj) if args.v1_obj else None,
         proof_dir=Path(args.proof_dir) if args.proof_dir else None,
+        dissolve_planar=bool(args.dissolve_planar),
     )
     print(json.dumps(res, indent=2))
     return 0
