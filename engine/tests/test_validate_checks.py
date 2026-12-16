@@ -526,7 +526,7 @@ def test_without_errors_given_validate_runs_find_errors_on_both_meshes():
     assert all(k["before"] == k["after"] == 0 for k in problems["kinds"].values()), "a clean cube has nothing wrong"
     room = closed_room()
     v = validate(room, _without_faces(room, [4, 5]), _looks("plaster", "brick"))
-    assert v.report["checks"]["problems"]["kinds"]["hidden"]["before"] == 12, "find_errors really ran on the room"
+    assert v.report["checks"]["problems"]["kinds"]["hidden"]["before"] == 0, "walkable room faces are visible inside"
 
 
 def test_loading_the_validator_does_not_load_the_code_it_judges():
@@ -761,7 +761,7 @@ def test_validate_exits_0_on_a_pass_and_writes_no_evidence(tmp_path, capsys):
 
 
 def test_validate_reads_the_signed_targets_and_a_missed_one_fails_the_run(tmp_path):
-    room = closed_room()                                   # find_errors marks its 12 inner faces "hidden"
+    room = closed_room(height=20.0)  # sealed cavity below walkable headroom
     before = _snapshot(tmp_path, room, "before")
     out = tmp_path / "out"
     targets = tmp_path / "targets.json"
@@ -1175,7 +1175,7 @@ def test_validate_records_the_default_targets_file_it_used_when_none_is_given(tm
     default = tmp_path / "default_targets.json"
     default.write_text(json.dumps({"signed": True, "kinds": {"hidden": 0}}), encoding="utf-8")
     monkeypatch.setattr(checks, "default_targets_path", lambda: default)
-    room = closed_room()                                           # find_errors marks its 12 inner faces "hidden"
+    room = closed_room(height=20.0)  # sealed cavity below walkable headroom
     before = _snapshot(tmp_path, room, "before")
     out = tmp_path / "out"
     code = cli.main(_validate_args(before, before / "closed_room.obj",

@@ -26,13 +26,15 @@ from engine.guard.views import VIEWS_26
 from engine.model import MeshData
 from engine.pipeline import analyse_topology
 from engine.topo.edges import EDGE_OPEN
+from engine.vis.interior import buried_cavity_mask, interior_visibility
 from engine.vis.exposure import EXP_HIDDEN, EXP_OUTSIDE, classify_exposure, compute_side_exposure
 
 #: The file's schema version, written as its `"version"`. Bumped whenever what the file MEANS
 #: changes, and the API serves no file of another version (review M2): 2 since the facade layer
 #: (Task 14), T-junction edges no longer read as open (Task 15) and `loose` holding the fragment
 #: and sliver candidates (review I4).
-ERRORS_VERSION = 2
+#: Version 3 excludes probe-visible interiors from hidden faces.
+ERRORS_VERSION = 3
 
 #: In drawing priority: a face in several kinds is drawn in the first.
 KINDS = ("flicker_diff", "flicker_same", "reversed", "hidden", "loose", "open_edges", "cracks")
@@ -75,7 +77,11 @@ def find_errors(mesh: MeshData, profile: FixProfile = FixProfile(),
     t_start = time.perf_counter()
     front, back = compute_side_exposure(positions_c, faces, ok, n_dirs=profile.n_dirs)
     exposure_class = classify_exposure(front + back, ok, profile.slit_threshold)
-    hidden = np.nonzero((exposure_class == EXP_HIDDEN) & ok)[0]
+    exterior_hidden = (exposure_class == EXP_HIDDEN) & ok
+    hidden = np.flatnonzero(exterior_hidden)
+    if hidden.size:
+        int_vis, _ = interior_visibility(positions_c, faces, ok)
+        hidden = np.flatnonzero(ok & buried_cavity_mask(front + back, int_vis))
     facade = np.nonzero((exposure_class == EXP_OUTSIDE) & ok)[0]
     reversed_ = np.nonzero((classify_orientation(front, back, ok) == ORIENT_FLIP) & ok)[0]
     if timings is not None:
@@ -145,6 +151,7 @@ def find_errors(mesh: MeshData, profile: FixProfile = FixProfile(),
         timings["assemble"] = time.perf_counter() - t_start
     return {"version": ERRORS_VERSION, "n_faces": int(mesh.n_faces),
             "counts": {k: counts[k] for k in KINDS},
+            "exterior_hidden_raw": np.flatnonzero(exterior_hidden).tolist(),
             "loose_parts": loose_parts,
             "faces": {k: [int(f) for f in face_lists[k]] for k in face_lists},
             "layers": {"facade": [int(f) for f in facade]},

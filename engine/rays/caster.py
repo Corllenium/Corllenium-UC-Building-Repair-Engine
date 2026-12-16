@@ -14,7 +14,8 @@ from trimesh.ray.ray_pyembree import RayMeshIntersector
 
 _CHUNK = 256
 #: Prefilter block size for the coincident-hit recovery, in hit x face pairs.
-_SEARCH_BLOCK = 4_000_000
+#: Bounded to 500k pairs (~0.5 MiB per 2D bool mask) to prevent ArrayMemoryError on large floors.
+_SEARCH_BLOCK = 500_000
 
 #: Relative slack for the "is this hit point also inside THAT triangle" test that recovers hits
 #: embree's multi-hit walk skips (see `EmbreeCaster.all_hits`), as a fraction of the mesh's
@@ -141,10 +142,14 @@ class EmbreeCaster:
         block = max(1, _SEARCH_BLOCK // max(len(self.faces), 1))
         out_hit: list[np.ndarray] = []
         out_tri: list[np.ndarray] = []
+        lo_x, lo_y, lo_z = lo[:, 0], lo[:, 1], lo[:, 2]
+        hi_x, hi_y, hi_z = hi[:, 0], hi[:, 1], hi[:, 2]
         for start in range(0, len(points), block):
             p = points[start:start + block]
-            near = ((p[:, None, :] >= lo[None, :, :] - tol)
-                    & (p[:, None, :] <= hi[None, :, :] + tol)).all(axis=2)
+            px, py, pz = p[:, 0:1], p[:, 1:2], p[:, 2:3]
+            near = (px >= lo_x - tol) & (px <= hi_x + tol)
+            near &= (py >= lo_y - tol) & (py <= hi_y + tol)
+            near &= (pz >= lo_z - tol) & (pz <= hi_z + tol)
             near[np.arange(len(p)), itri[start:start + len(p)]] = False   # not itself
             hit_index, cand_tri = np.nonzero(near)
             if not len(hit_index):
