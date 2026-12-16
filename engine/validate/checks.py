@@ -762,6 +762,21 @@ def _target_of(targets, kind: str):
     return int(value), int(value)
 
 
+def _hidden_split(err: dict) -> dict[str, int]:
+    """Separate buried cavity trash (ext_vis==0 & int_vis==0) from navigable interior rooms (int_vis>0)."""
+    bd = err.get("hidden_breakdown")
+    if isinstance(bd, dict):
+        return {
+            "buried_cavity_trash": int(bd.get("buried_cavity_trash", err["counts"].get("hidden", 0))),
+            "navigable_interior": int(bd.get("navigable_interior", 0)),
+            "exterior_hidden_raw": int(bd.get("exterior_hidden_raw", len(err.get("exterior_hidden_raw") or ()))),
+        }
+    buried = int(err["counts"].get("hidden", 0))
+    nav = int((err.get("layer_counts") or {}).get("navigable_interior", 0))
+    raw = len(err.get("exterior_hidden_raw") or ()) if "exterior_hidden_raw" in err else buried + nav
+    return {"buried_cavity_trash": buried, "navigable_interior": nav, "exterior_hidden_raw": int(raw)}
+
+
 def check_problems(before_errors: dict, after_errors: dict, targets=None) -> dict:
     """Check 2, problems solved: the `find_errors` counts of BEFORE and AFTER, kind by kind, against the
     targets the owner signed. Until they are signed (or for a kind they give no number) a kind reports
@@ -777,7 +792,15 @@ def check_problems(before_errors: dict, after_errors: dict, targets=None) -> dic
                        "status": status, "residual": list((after_errors.get("spots") or {}).get(kind, []))}
     statuses = {k["status"] for k in kinds.values()}
     status = "FAIL" if "FAIL" in statuses else ("PASS" if "PASS" in statuses else "REPORT_ONLY")
-    return {"status": status, "kinds": kinds, "signed": bool(targets and targets.get("signed"))}
+    return {
+        "status": status,
+        "kinds": kinds,
+        "signed": bool(targets and targets.get("signed")),
+        "hidden_calibration": {
+            "before": _hidden_split(before_errors),
+            "after": _hidden_split(after_errors),
+        },
+    }
 
 
 # ---------------------------------------------------------------------------------------------
