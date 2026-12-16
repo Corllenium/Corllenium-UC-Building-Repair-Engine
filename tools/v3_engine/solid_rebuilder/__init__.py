@@ -2,24 +2,43 @@
 
 Stage 1 (`MRE-2`): `blueprint_extractor.py` — Extract deterministic architectural
 blueprints (Z-bands, snapped straight/oblique walls & slabs, column prisms,
-3D doorway/window subtraction boxes, stair flights, BVH material-zone maps, and
-Sculta `mat()` / `group()` / `inst()` scene partitions) from read-only reference
-meshes.
+3D doorway/window subtraction boxes, stair flights, and BVH material-zone maps)
+from read-only reference meshes.
+
+Stage 2 (`MRE-3`): `blender_solid_gen.py` — Pure Blender 5.1 (`bpy`/`bmesh`)
+watertight convex-quad solid generator (zero Sculta dependency, zero `.glb`
+roundtrip, zero `dissolve_limit`).
 """
 
-__all__ = [
+_STAGE1_EXPORTS = {
     "SCHEMA_VERSION",
     "extract_blueprint",
     "extract_blueprint_from_payload",
     "load_reference_mesh",
     "query_material_zone",
     "summarize_blueprint",
-]
+}
+
+_STAGE2_EXPORTS = {
+    "GENERATOR_VERSION",
+    "assert_stage2_gates",
+    "check_protected_output_path",
+    "decompose_wall_quad_grid",
+    "find_blender_bin",
+    "generate_blend_from_blueprint",
+    "inspect_blend_file",
+}
+
+__all__ = sorted(_STAGE1_EXPORTS | _STAGE2_EXPORTS)
 
 
 def __getattr__(name: str):
-    if name in __all__:
+    if name in _STAGE1_EXPORTS:
         from . import blueprint_extractor
 
         return getattr(blueprint_extractor, name)
+    if name in _STAGE2_EXPORTS:
+        from . import blender_solid_gen
+
+        return getattr(blender_solid_gen, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
