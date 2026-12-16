@@ -1,0 +1,110 @@
+{
+  "id": "ucV3Specialist3D01",
+  "name": "UC Engine V3 \u2014 09 Specialist 3D Modeling & Removal Workflow",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "engine-v3-specialist-3d",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "spec3d-wh",
+      "name": "Specialist 3D Modeling Intake Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        180,
+        300
+      ],
+      "webhookId": "engine-v3-specialist-3d"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\nconst comment = String(body.comment || '').trim();\nconst floorCode = String(body.floorCode || body.floorId || 'MAIN_SHELL').toUpperCase();\nreturn [{\n  json: {\n    ...body,\n    floorCode,\n    lane: 'specialist_3d_modeling',\n    requiresSpecialistBlender: true,\n    queueStatus: 'queued_specialist_3d_modeling',\n    queuedUtc: new Date().toISOString(),\n  }\n}];"
+      },
+      "id": "spec3d-prep",
+      "name": "Tag Specialist 3D Queue & Preserve Evidence",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://corllenium-engine-v3-pc:8055/api/v3/jobs/run",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ floor_code: $json.floorCode, building_code: $json.buildingCode || '', comment: $json.comment || '', target_area: $json.targetArea || '', hit_object_name: $json.hitObjectName || '', hit_material_name: $json.hitMaterialName || '', floor_under_feet_object: $json.floorUnderFeetObject || '', world_position: $json.worldPosition || null, player_position: $json.playerPosition || null, camera_pose: $json.cameraPose || null, annotation_bounds: $json.annotationBounds || null, screenshot_base64: $json.screenshotBase64 || $json.screenshotDataUrl || '', screenshot_name: $json.screenshotName || 'f9_specialist.png', lane: 'specialist_3d_modeling', batch_key: $json.batchKey || '' }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "spec3d-dispatch",
+      "name": "Log Specialist 3D Job on Engine V3 PC",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "webhook",
+        "options": {}
+      },
+      "id": "spec3d-approve",
+      "name": "Specialist 3D Visual Verification Gate",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        980,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Specialist 3D Modeling Intake Webhook": {
+      "main": [
+        [
+          {
+            "node": "Tag Specialist 3D Queue & Preserve Evidence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tag Specialist 3D Queue & Preserve Evidence": {
+      "main": [
+        [
+          {
+            "node": "Log Specialist 3D Job on Engine V3 PC",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Specialist 3D Job on Engine V3 PC": {
+      "main": [
+        [
+          {
+            "node": "Specialist 3D Visual Verification Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "v3-specialist-3d-1"
+}

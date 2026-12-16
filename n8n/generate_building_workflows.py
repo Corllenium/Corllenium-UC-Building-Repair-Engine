@@ -287,8 +287,92 @@ def build_building_workflow(b: dict) -> dict:
     }
 
 
+def build_specialist_3d_workflow() -> dict:
+    prep_js = """
+const body = $input.first().json.body || $input.first().json;
+const comment = String(body.comment || '').trim();
+const floorCode = String(body.floorCode || body.floorId || 'MAIN_SHELL').toUpperCase();
+return [{
+  json: {
+    ...body,
+    floorCode,
+    lane: 'specialist_3d_modeling',
+    requiresSpecialistBlender: true,
+    queueStatus: 'queued_specialist_3d_modeling',
+    queuedUtc: new Date().toISOString(),
+  }
+}];
+""".strip()
+
+    return {
+        "id": "ucV3Specialist3D01",
+        "name": "UC Engine V3 — 09 Specialist 3D Modeling & Removal Workflow",
+        "active": False,
+        "nodes": [
+            {
+                "parameters": {
+                    "httpMethod": "POST",
+                    "path": "engine-v3-specialist-3d",
+                    "responseMode": "onReceived",
+                    "options": {},
+                },
+                "id": "spec3d-wh",
+                "name": "Specialist 3D Modeling Intake Webhook",
+                "type": "n8n-nodes-base.webhook",
+                "typeVersion": 2,
+                "position": [180, 300],
+                "webhookId": "engine-v3-specialist-3d",
+            },
+            {
+                "parameters": {"jsCode": prep_js},
+                "id": "spec3d-prep",
+                "name": "Tag Specialist 3D Queue & Preserve Evidence",
+                "type": "n8n-nodes-base.code",
+                "typeVersion": 2,
+                "position": [440, 300],
+            },
+            {
+                "parameters": {
+                    "method": "POST",
+                    "url": "http://corllenium-engine-v3-pc:8055/api/v3/jobs/run",
+                    "sendBody": True,
+                    "specifyBody": "json",
+                    "jsonBody": "={{ JSON.stringify({ floor_code: $json.floorCode, building_code: $json.buildingCode || '', comment: $json.comment || '', target_area: $json.targetArea || '', hit_object_name: $json.hitObjectName || '', hit_material_name: $json.hitMaterialName || '', floor_under_feet_object: $json.floorUnderFeetObject || '', world_position: $json.worldPosition || null, player_position: $json.playerPosition || null, camera_pose: $json.cameraPose || null, annotation_bounds: $json.annotationBounds || null, screenshot_base64: $json.screenshotBase64 || $json.screenshotDataUrl || '', screenshot_name: $json.screenshotName || 'f9_specialist.png', lane: 'specialist_3d_modeling', batch_key: $json.batchKey || '' }) }}",
+                    "options": {"timeout": 30000},
+                },
+                "id": "spec3d-dispatch",
+                "name": "Log Specialist 3D Job on Engine V3 PC",
+                "type": "n8n-nodes-base.httpRequest",
+                "typeVersion": 4.2,
+                "position": [720, 300],
+            },
+            {
+                "parameters": {"resume": "webhook", "options": {}},
+                "id": "spec3d-approve",
+                "name": "Specialist 3D Visual Verification Gate",
+                "type": "n8n-nodes-base.wait",
+                "typeVersion": 1.1,
+                "position": [980, 300],
+            },
+        ],
+        "connections": {
+            "Specialist 3D Modeling Intake Webhook": {
+                "main": [[{"node": "Tag Specialist 3D Queue & Preserve Evidence", "type": "main", "index": 0}]]
+            },
+            "Tag Specialist 3D Queue & Preserve Evidence": {
+                "main": [[{"node": "Log Specialist 3D Job on Engine V3 PC", "type": "main", "index": 0}]]
+            },
+            "Log Specialist 3D Job on Engine V3 PC": {
+                "main": [[{"node": "Specialist 3D Visual Verification Gate", "type": "main", "index": 0}]]
+            },
+        },
+        "settings": {"executionOrder": "v1"},
+        "versionId": "v3-specialist-3d-1",
+    }
+
+
 def build_master_router() -> dict:
-    route_js = """
+    batcher_js = """
 const body = $input.first().json.body || $input.first().json;
 const raw = String(body.buildingCode || body.floorCode || body.floorId || body.hitObjectName || 'CHTM_F01').toUpperCase();
 let targetWebhook = 'engine-v3-chtm';
@@ -300,12 +384,41 @@ else if (raw.startsWith('ARCH')) { buildingCode = 'ARCH'; targetWebhook = 'engin
 else if (raw.startsWith('GYM')) { buildingCode = 'GYM'; targetWebhook = 'engine-v3-gym'; }
 else if (raw.startsWith('PE_') || raw.startsWith('PE ')) { buildingCode = 'PE'; targetWebhook = 'engine-v3-pe'; }
 else if (raw.startsWith('MAIN')) { buildingCode = 'MAIN'; targetWebhook = 'engine-v3-main'; }
-return [{ json: { ...body, buildingCode, targetWebhookUrl: `http://127.0.0.1:5678/webhook/${targetWebhook}` } }];
+
+const floorKey = String(body.floorCode || body.floorId || buildingCode).toUpperCase();
+const nowIso = new Date().toISOString();
+const batchKey = `${buildingCode}:${floorKey}:${nowIso.slice(0, 13)}`;
+return [{
+  json: {
+    ...body,
+    buildingCode,
+    batchKey,
+    receivedUtc: nowIso,
+    autoFixWebhookUrl: `http://127.0.0.1:5678/webhook/${targetWebhook}`,
+    specialistWebhookUrl: 'http://127.0.0.1:5678/webhook/engine-v3-specialist-3d',
+  }
+}];
+""".strip()
+
+    lane_router_js = """
+const item = $input.first().json;
+const cmt = String(item.comment || '').toLowerCase();
+const needsSpecialist = /(remove|removed|remvoed|model properly|modleing|shapping|shaping|slant|build and cover|need to be model|impacting|minecraft block|not part of the build)/.test(cmt);
+const lane = needsSpecialist ? 'specialist_3d_modeling' : 'auto_fix_building';
+const targetWebhookUrl = needsSpecialist ? item.specialistWebhookUrl : item.autoFixWebhookUrl;
+return [{
+  json: {
+    ...item,
+    lane,
+    needsSpecialist,
+    targetWebhookUrl,
+  }
+}];
 """.strip()
 
     return {
         "id": "ucV3MasterRouter01",
-        "name": "UC Engine V3 — 00 Master Intake Router (All 8 Buildings)",
+        "name": "UC Engine V3 — 00 Master Intake Router (Dual-Lane + Batcher)",
         "active": False,
         "nodes": [
             {
@@ -319,16 +432,24 @@ return [{ json: { ...body, buildingCode, targetWebhookUrl: `http://127.0.0.1:567
                 "name": "Unity F9 & Dashboard Intake Webhook",
                 "type": "n8n-nodes-base.webhook",
                 "typeVersion": 2,
-                "position": [180, 300],
+                "position": [160, 300],
                 "webhookId": "engine-v3-intake",
             },
             {
-                "parameters": {"jsCode": route_js},
-                "id": "router-detect",
-                "name": "Detect Building & Floor Target",
+                "parameters": {"jsCode": batcher_js},
+                "id": "router-batcher",
+                "name": "Multi-Request Queue & Floor Batcher",
                 "type": "n8n-nodes-base.code",
                 "typeVersion": 2,
-                "position": [440, 300],
+                "position": [410, 300],
+            },
+            {
+                "parameters": {"jsCode": lane_router_js},
+                "id": "router-lane",
+                "name": "Complexity & Dual-Lane Router (Auto-Fix vs Specialist 3D)",
+                "type": "n8n-nodes-base.code",
+                "typeVersion": 2,
+                "position": [680, 300],
             },
             {
                 "parameters": {
@@ -340,22 +461,25 @@ return [{ json: { ...body, buildingCode, targetWebhookUrl: `http://127.0.0.1:567
                     "options": {"timeout": 15000},
                 },
                 "id": "router-dispatch",
-                "name": "Dispatch to Building Workflow",
+                "name": "Dispatch to Active Workflow Lane",
                 "type": "n8n-nodes-base.httpRequest",
                 "typeVersion": 4.2,
-                "position": [720, 300],
+                "position": [960, 300],
             },
         ],
         "connections": {
             "Unity F9 & Dashboard Intake Webhook": {
-                "main": [[{"node": "Detect Building & Floor Target", "type": "main", "index": 0}]]
+                "main": [[{"node": "Multi-Request Queue & Floor Batcher", "type": "main", "index": 0}]]
             },
-            "Detect Building & Floor Target": {
-                "main": [[{"node": "Dispatch to Building Workflow", "type": "main", "index": 0}]]
+            "Multi-Request Queue & Floor Batcher": {
+                "main": [[{"node": "Complexity & Dual-Lane Router (Auto-Fix vs Specialist 3D)", "type": "main", "index": 0}]]
+            },
+            "Complexity & Dual-Lane Router (Auto-Fix vs Specialist 3D)": {
+                "main": [[{"node": "Dispatch to Active Workflow Lane", "type": "main", "index": 0}]]
             },
         },
         "settings": {"executionOrder": "v1"},
-        "versionId": "v3-master-router-1",
+        "versionId": "v3-master-router-2",
     }
 
 
@@ -366,7 +490,9 @@ def main() -> None:
         wf = build_building_workflow(b)
         fname = f"{idx:02d}_{b['code'].lower()}_building_workflow.json"
         (OUT_DIR / fname).write_text(json.dumps(wf, indent=2), encoding="utf-8")
-    print(f"GENERATED_9_WORKFLOWS_IN {OUT_DIR}")
+    spec = build_specialist_3d_workflow()
+    (OUT_DIR / "09_specialist_3d_modeling_workflow.json").write_text(json.dumps(spec, indent=2), encoding="utf-8")
+    print(f"GENERATED_10_WORKFLOWS_IN {OUT_DIR}")
 
 
 if __name__ == "__main__":

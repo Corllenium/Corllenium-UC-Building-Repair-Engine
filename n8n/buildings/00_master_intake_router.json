@@ -1,6 +1,6 @@
 {
   "id": "ucV3MasterRouter01",
-  "name": "UC Engine V3 \u2014 00 Master Intake Router (All 8 Buildings)",
+  "name": "UC Engine V3 \u2014 00 Master Intake Router (Dual-Lane + Batcher)",
   "active": false,
   "nodes": [
     {
@@ -15,21 +15,34 @@
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
       "position": [
-        180,
+        160,
         300
       ],
       "webhookId": "engine-v3-intake"
     },
     {
       "parameters": {
-        "jsCode": "const body = $input.first().json.body || $input.first().json;\nconst raw = String(body.buildingCode || body.floorCode || body.floorId || body.hitObjectName || 'CHTM_F01').toUpperCase();\nlet targetWebhook = 'engine-v3-chtm';\nlet buildingCode = 'CHTM';\nif (raw.includes('MAIN_INFRA') || raw.includes('INFRA')) { buildingCode = 'MAIN_INFRA'; targetWebhook = 'engine-v3-main-infra'; }\nelse if (raw.startsWith('BRS')) { buildingCode = 'BRS'; targetWebhook = 'engine-v3-brs'; }\nelse if (raw.startsWith('EDS')) { buildingCode = 'EDS'; targetWebhook = 'engine-v3-eds'; }\nelse if (raw.startsWith('ARCH')) { buildingCode = 'ARCH'; targetWebhook = 'engine-v3-arch'; }\nelse if (raw.startsWith('GYM')) { buildingCode = 'GYM'; targetWebhook = 'engine-v3-gym'; }\nelse if (raw.startsWith('PE_') || raw.startsWith('PE ')) { buildingCode = 'PE'; targetWebhook = 'engine-v3-pe'; }\nelse if (raw.startsWith('MAIN')) { buildingCode = 'MAIN'; targetWebhook = 'engine-v3-main'; }\nreturn [{ json: { ...body, buildingCode, targetWebhookUrl: `http://127.0.0.1:5678/webhook/${targetWebhook}` } }];"
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\nconst raw = String(body.buildingCode || body.floorCode || body.floorId || body.hitObjectName || 'CHTM_F01').toUpperCase();\nlet targetWebhook = 'engine-v3-chtm';\nlet buildingCode = 'CHTM';\nif (raw.includes('MAIN_INFRA') || raw.includes('INFRA')) { buildingCode = 'MAIN_INFRA'; targetWebhook = 'engine-v3-main-infra'; }\nelse if (raw.startsWith('BRS')) { buildingCode = 'BRS'; targetWebhook = 'engine-v3-brs'; }\nelse if (raw.startsWith('EDS')) { buildingCode = 'EDS'; targetWebhook = 'engine-v3-eds'; }\nelse if (raw.startsWith('ARCH')) { buildingCode = 'ARCH'; targetWebhook = 'engine-v3-arch'; }\nelse if (raw.startsWith('GYM')) { buildingCode = 'GYM'; targetWebhook = 'engine-v3-gym'; }\nelse if (raw.startsWith('PE_') || raw.startsWith('PE ')) { buildingCode = 'PE'; targetWebhook = 'engine-v3-pe'; }\nelse if (raw.startsWith('MAIN')) { buildingCode = 'MAIN'; targetWebhook = 'engine-v3-main'; }\n\nconst floorKey = String(body.floorCode || body.floorId || buildingCode).toUpperCase();\nconst nowIso = new Date().toISOString();\nconst batchKey = `${buildingCode}:${floorKey}:${nowIso.slice(0, 13)}`;\nreturn [{\n  json: {\n    ...body,\n    buildingCode,\n    batchKey,\n    receivedUtc: nowIso,\n    autoFixWebhookUrl: `http://127.0.0.1:5678/webhook/${targetWebhook}`,\n    specialistWebhookUrl: 'http://127.0.0.1:5678/webhook/engine-v3-specialist-3d',\n  }\n}];"
       },
-      "id": "router-detect",
-      "name": "Detect Building & Floor Target",
+      "id": "router-batcher",
+      "name": "Multi-Request Queue & Floor Batcher",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        440,
+        410,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst cmt = String(item.comment || '').toLowerCase();\nconst needsSpecialist = /(remove|removed|remvoed|model properly|modleing|shapping|shaping|slant|build and cover|need to be model|impacting|minecraft block|not part of the build)/.test(cmt);\nconst lane = needsSpecialist ? 'specialist_3d_modeling' : 'auto_fix_building';\nconst targetWebhookUrl = needsSpecialist ? item.specialistWebhookUrl : item.autoFixWebhookUrl;\nreturn [{\n  json: {\n    ...item,\n    lane,\n    needsSpecialist,\n    targetWebhookUrl,\n  }\n}];"
+      },
+      "id": "router-lane",
+      "name": "Complexity & Dual-Lane Router (Auto-Fix vs Specialist 3D)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
         300
       ]
     },
@@ -45,11 +58,11 @@
         }
       },
       "id": "router-dispatch",
-      "name": "Dispatch to Building Workflow",
+      "name": "Dispatch to Active Workflow Lane",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        720,
+        960,
         300
       ]
     }
@@ -59,18 +72,29 @@
       "main": [
         [
           {
-            "node": "Detect Building & Floor Target",
+            "node": "Multi-Request Queue & Floor Batcher",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Detect Building & Floor Target": {
+    "Multi-Request Queue & Floor Batcher": {
       "main": [
         [
           {
-            "node": "Dispatch to Building Workflow",
+            "node": "Complexity & Dual-Lane Router (Auto-Fix vs Specialist 3D)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Complexity & Dual-Lane Router (Auto-Fix vs Specialist 3D)": {
+      "main": [
+        [
+          {
+            "node": "Dispatch to Active Workflow Lane",
             "type": "main",
             "index": 0
           }
@@ -81,5 +105,5 @@
   "settings": {
     "executionOrder": "v1"
   },
-  "versionId": "v3-master-router-1"
+  "versionId": "v3-master-router-2"
 }
