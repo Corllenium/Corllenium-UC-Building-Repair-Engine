@@ -1078,7 +1078,12 @@ def measure_blend_in_blender(
 # Embree 128-Dir + 4-Height Walkable Interior Probes + 26-View Parity Guard
 # ---------------------------------------------------------------------------
 
-def _embree_payloads(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:
+def _embree_payloads(
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+    *,
+    strict_degenerate: bool = False,
+) -> dict[str, Any]:
     import numpy as np
     from engine.vis.exposure import compute_side_exposure
     from engine.vis.interior import IN_PER_M, _tri_geom, buried_cavity_mask, interior_visibility
@@ -1089,22 +1094,33 @@ def _embree_payloads(before: Mapping[str, Any], after: Mapping[str, Any]) -> dic
 
     pos, tris, _, parents = _triangulate_payload(dict(after))
     ok = _tri_geom(pos, tris)[3]
-    if not len(tris) or not ok.all() or len(np.unique(parents)) != len(after["faces"]):
+    n_degen = int((~ok).sum()) if len(tris) else 0
+    missing_faces = int(len(after["faces"]) - len(np.unique(parents))) if len(tris) else len(after["faces"])
+    if not len(tris) or not ok.any():
         raise ValueError("Incomplete or degenerate final geometry")
+    if strict_degenerate and (n_degen > 0 or missing_faces > 0):
+        raise ValueError(
+            f"Incomplete or degenerate final geometry (degenerate_tris={n_degen}, missing_faces={missing_faces})"
+        )
     inches = (pos - (pos.min(axis=0) + pos.max(axis=0)) / 2) * IN_PER_M
     front, back = compute_side_exposure(inches, tris, ok, n_dirs=128)
     interior, probes = interior_visibility(inches, tris, ok)
-    if not np.isfinite(front + back).all():
+    if not np.isfinite((front + back)[ok]).all():
         raise ValueError("Missing exterior visibility evidence")
     if not probes:
         raise ValueError("No walkable interior probes")
-    # A visible triangle (exterior OR interior walkable probe) protects its entire source polygon.
+    # A visible non-degenerate triangle (exterior OR interior walkable probe) protects its source polygon.
+    tri_buried = np.where(ok, buried_cavity_mask(front + back, interior), True)
     buried = np.ones(len(after["faces"]), dtype=bool)
-    np.logical_and.at(buried, parents, buried_cavity_mask(front + back, interior))
+    np.logical_and.at(buried, parents, tri_buried)
     parity = verify_final_vs_original_v1_guard(dict(before), dict(after))
+    guard26_clean = bool(parity["guard26_passed"]) and (n_degen == 0) and (missing_faces == 0)
     return {
         "buried_cavity_trash": int(buried.sum()),
-        "guard26_passed": bool(parity["guard26_passed"]),
+        "guard26_passed": guard26_clean,
+        "guard26_raw_passed": bool(parity["guard26_passed"]),
+        "degenerate_triangles": n_degen,
+        "missing_faces": missing_faces,
         "walkable_probes": int(probes),
         "guard26_totals": parity.get("totals", {}),
         "one_sided_holes_before_px": parity.get("one_sided_holes_before_px"),
@@ -1116,7 +1132,7 @@ def _embree_payloads(before: Mapping[str, Any], after: Mapping[str, Any]) -> dic
 def _embree(original: Path, final: Path) -> dict[str, Any]:
     before, after = _read(original), _read(final)
     aligned_after = align_payload_materials(before, after)
-    res = _embree_payloads(before, aligned_after)
+    res = _embree_payloads(before, aligned_after, strict_degenerate=True)
     return dict(
         buried_cavity_trash=res["buried_cavity_trash"],
         guard26_passed=res["guard26_passed"],
