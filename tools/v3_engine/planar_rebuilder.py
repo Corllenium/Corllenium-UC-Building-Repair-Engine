@@ -371,10 +371,10 @@ def _split_holes_minimal_orthogonal(poly: Polygon, depth: int = 0) -> list[Polyg
     return out
 
 
-def _decompose_concave_to_quads(poly: Polygon, depth: int = 0) -> list[Polygon]:
-    """Recursively split concave hole-free polygons along orthogonal reflex vertices into clean quads."""
+def _decompose_concave_to_quads(poly: Polygon, depth: int = 0, max_verts: int = 4) -> list[Polygon]:
+    """Recursively split concave hole-free polygons along orthogonal reflex vertices until len(verts) <= max_verts."""
     pts = _clean_ring_coords(list(poly.exterior.coords))
-    if len(pts) <= 4 or depth > 32:
+    if len(pts) <= max_verts or depth > 32:
         return [poly]
 
     # Ensure CCW
@@ -413,18 +413,24 @@ def _decompose_concave_to_quads(poly: Polygon, depth: int = 0) -> list[Polygon]:
         if len(pieces) >= 2:
             out: list[Polygon] = []
             for p in pieces:
-                out.extend(_decompose_concave_to_quads(p, depth + 1))
+                out.extend(_decompose_concave_to_quads(p, depth + 1, max_verts=max_verts))
             return out
     return [poly]
 
 
-def _build_clean_polygons(poly: Polygon, mode: str = "ngon") -> list[list[tuple[float, float]]]:
+def _build_clean_polygons(
+    poly: Polygon,
+    mode: str = "ngon",
+    max_concave_verts: int = 0,
+) -> list[list[tuple[float, float]]]:
     """Convert a merged 2D Shapely polygon into clean hole-free rings with ZERO diagonal triangulation."""
     hole_free = _split_holes_minimal_orthogonal(poly)
     pieces: list[Polygon] = []
     for p in hole_free:
         if mode == "quads":
-            pieces.extend(_decompose_concave_to_quads(p))
+            pieces.extend(_decompose_concave_to_quads(p, max_verts=4))
+        elif max_concave_verts > 4:
+            pieces.extend(_decompose_concave_to_quads(p, max_verts=max_concave_verts))
         else:
             pieces.append(p)
 
@@ -547,6 +553,7 @@ def clean_floor_payload(
     angle_deg: float = 1.5,
     plane_tol: float = 0.002,
     unify_plane_uvs: bool = False,
+    max_concave_verts: int = 0,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Clean a floor mesh payload into minimal planar architectural polygons with exact affine UVs."""
     if mode not in ("ngon", "quads"):
@@ -783,7 +790,10 @@ def clean_floor_payload(
 
             rebuilt_rings: list[list[tuple[float, float]]] = []
             for sp in _iter_polygons(simplified):
-                rebuilt_rings.extend(_build_clean_polygons(sp, mode=mode))
+                if max_concave_verts > 4:
+                    rebuilt_rings.extend(_build_clean_polygons(sp, mode=mode, max_concave_verts=max_concave_verts))
+                else:
+                    rebuilt_rings.extend(_build_clean_polygons(sp, mode=mode))
 
             rebuilt_area = sum(abs(_ring_signed_area_2d(r)) for r in rebuilt_rings)
             area_tol = max(0.002, 0.002 * union_area)
