@@ -57,8 +57,8 @@ def parse_args():
                    help="Coplanar normal tolerance in degrees (clamped <= 5.0 per uc-repair-rules)")
     p.add_argument("--plane-tol", type=float, default=0.05,
                    help="Coplanar plane offset tolerance in meters")
-    p.add_argument("--seam-weld", type=float, default=0.035,
-                   help="Local same-cluster boundary vertex weld distance (m)")
+    p.add_argument("--seam-weld", type=float, default=0.0001,
+                   help="Local same-cluster boundary vertex weld distance (m; default <= 0.1 mm per AGENTS.md §4)")
     p.add_argument("--bridge-crack-max", type=float, default=0.10,
                    help="Max narrow hairline crack gap width to bridge inside a coplanar patch (m)")
     p.add_argument("--min-patch-area", type=float, default=0.20,
