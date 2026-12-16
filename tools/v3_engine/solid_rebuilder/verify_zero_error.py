@@ -187,7 +187,7 @@ def main(argv=None):
         try:
             metrics.update(run(*inputs))
         except (OSError, ImportError, ValueError, KeyError, TypeError, RuntimeError,
-                IndexError, subprocess.SubprocessError) as exc:
+                IndexError, MemoryError, subprocess.SubprocessError) as exc:
             print(f"{run.__name__} pending: {exc}", file=sys.stderr)
     report = evaluate_zero_error_gate(metrics)
     print(report.to_json())
