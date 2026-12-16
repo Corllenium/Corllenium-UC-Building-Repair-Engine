@@ -30,7 +30,12 @@ _STAGE2_EXPORTS = {
     "inspect_blend_file",
 }
 
-__all__ = sorted(_STAGE1_EXPORTS | _STAGE2_EXPORTS)
+_RUNNER_EXPORTS = {
+    "RUNNER_VERSION",
+    "run_floor_pipeline",
+}
+
+__all__ = sorted(_STAGE1_EXPORTS | _STAGE2_EXPORTS | _RUNNER_EXPORTS)
 
 
 def __getattr__(name: str):
@@ -42,4 +47,8 @@ def __getattr__(name: str):
         from . import blender_solid_gen
 
         return getattr(blender_solid_gen, name)
+    if name in _RUNNER_EXPORTS:
+        from . import run_floor_v3
+
+        return getattr(run_floor_v3, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

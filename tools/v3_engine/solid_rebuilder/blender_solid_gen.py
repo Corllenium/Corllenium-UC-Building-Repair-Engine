@@ -1452,23 +1452,64 @@ def _run_in_blender(args: argparse.Namespace) -> int:
                 ys = [p[1] for p in p2]
                 projected.append((n_val, c_val, (min(xs), min(ys), max(xs), max(ys)), p2))
 
-            for ai in range(m):
-                na, ca, ba, pa = projected[ai]
-                for bi in range(ai + 1, m):
-                    nb, cb, bb, pb = projected[bi]
-                    if na.dot(nb) < 0.999:
-                        continue
-                    # True 3D perpendicular distance between centroids along shared plane normal
-                    if abs(float((cb - ca).dot(na))) > 0.003:
-                        continue
-                    # Require > 1 mm overlap on both in-plane axes (excludes 0.2 mm end-to-end touch rounding)
-                    if not _aabb_overlap_2d(ba, bb, eps=0.001):
-                        continue
-                    inter = _clip_convex_polygons_2d(pa, pb)
-                    ia = abs(_signed_area_2d(inter))
-                    if ia > 1e-3:
-                        overlap_pairs += 1
-                        overlap_area += ia
+            if m > 48:
+                cell2 = 1.0
+                grid2: dict[tuple[int, int], list[int]] = collections.defaultdict(list)
+                for idx_p, (_n, _c, bb_p, _p2) in enumerate(projected):
+                    gx0, gx1 = int(math.floor(bb_p[0] / cell2)), int(math.floor(bb_p[2] / cell2))
+                    gy0, gy1 = int(math.floor(bb_p[1] / cell2)), int(math.floor(bb_p[3] / cell2))
+                    if (gx1 - gx0 + 1) * (gy1 - gy0 + 1) > 256:
+                        grid2[(-999999, -999999)].append(idx_p)
+                    else:
+                        for gx in range(gx0, gx1 + 1):
+                            for gy in range(gy0, gy1 + 1):
+                                grid2[(gx, gy)].append(idx_p)
+                huge_p = grid2.get((-999999, -999999), [])
+                for ai in range(m):
+                    na, ca, ba, pa = projected[ai]
+                    gx0, gx1 = int(math.floor(ba[0] / cell2)), int(math.floor(ba[2] / cell2))
+                    gy0, gy1 = int(math.floor(ba[1] / cell2)), int(math.floor(ba[3] / cell2))
+                    if (gx1 - gx0 + 1) * (gy1 - gy0 + 1) > 256:
+                        cands_b = range(ai + 1, m)
+                    else:
+                        cset: set[int] = set(huge_p)
+                        for gx in range(gx0, gx1 + 1):
+                            for gy in range(gy0, gy1 + 1):
+                                for bi_c in grid2.get((gx, gy), ()):
+                                    if bi_c > ai:
+                                        cset.add(bi_c)
+                        cands_b = cset
+                    for bi in cands_b:
+                        if bi <= ai:
+                            continue
+                        nb, cb, bb, pb = projected[bi]
+                        if na.dot(nb) < 0.999:
+                            continue
+                        if abs(float((cb - ca).dot(na))) > 0.003:
+                            continue
+                        if not _aabb_overlap_2d(ba, bb, eps=0.001):
+                            continue
+                        inter = _clip_convex_polygons_2d(pa, pb)
+                        ia = abs(_signed_area_2d(inter))
+                        if ia > 1e-3:
+                            overlap_pairs += 1
+                            overlap_area += ia
+            else:
+                for ai in range(m):
+                    na, ca, ba, pa = projected[ai]
+                    for bi in range(ai + 1, m):
+                        nb, cb, bb, pb = projected[bi]
+                        if na.dot(nb) < 0.999:
+                            continue
+                        if abs(float((cb - ca).dot(na))) > 0.003:
+                            continue
+                        if not _aabb_overlap_2d(ba, bb, eps=0.001):
+                            continue
+                        inter = _clip_convex_polygons_2d(pa, pb)
+                        ia = abs(_signed_area_2d(inter))
+                        if ia > 1e-3:
+                            overlap_pairs += 1
+                            overlap_area += ia
         return overlap_pairs, round(overlap_area, 4)
 
     def _inspect_current_scene(expected_bbox: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1499,6 +1540,8 @@ def _run_in_blender(args: argparse.Namespace) -> int:
             "concave_faces": 0,
             "needle_slivers": 0,
             "reversed_normals": 0,
+            "coplanar_same_mat_edges": 0,
+            "total_coplanar_same_mat_edges": 0,
             "coplanar_overlap_pairs": 0,
             "coplanar_overlap_area_m2": 0.0,
             "mesh_validate_errors": 0,
@@ -1632,6 +1675,27 @@ def _run_in_blender(args: argparse.Namespace) -> int:
                 elif inconsistent_edges > 0:
                     reversed_c += inconsistent_edges
 
+            # Count dissolvable vs total coplanar same-material edges
+            _mpr_dir = str(pathlib.Path(__file__).resolve().parent)
+            if _mpr_dir not in sys.path:
+                sys.path.insert(0, _mpr_dir)
+            import manifold_planar_remesh as _mpr
+
+            diss_cop_c = 0
+            raw_cop_c = 0
+            for e in bm.edges:
+                if len(e.link_faces) == 2:
+                    f0, f1 = e.link_faces[0], e.link_faces[1]
+                    if (
+                        f0.material_index == f1.material_index
+                        and f0.normal.length > 1e-9
+                        and f1.normal.length > 1e-9
+                        and f0.normal.normalized().dot(f1.normal.normalized()) > 0.9999
+                    ):
+                        raw_cop_c += 1
+                        if _mpr.can_dissolve_coplanar_edge(e) is not None:
+                            diss_cop_c += 1
+
             o_rec = {
                 "name": obj.name,
                 "zone": str(obj.get("v3_zone", "")),
@@ -1651,6 +1715,8 @@ def _run_in_blender(args: argparse.Namespace) -> int:
                 "concave_faces": concave_c,
                 "needle_slivers": sliver_c,
                 "reversed_normals": reversed_c,
+                "coplanar_same_mat_edges": diss_cop_c,
+                "total_coplanar_same_mat_edges": raw_cop_c,
                 "shells": shell_c,
                 "mesh_validate_had_errors": validate_had_errors,
                 "materials": [m.name for m in mesh.materials if m is not None],
@@ -1672,6 +1738,8 @@ def _run_in_blender(args: argparse.Namespace) -> int:
             tot["concave_faces"] += concave_c
             tot["needle_slivers"] += sliver_c
             tot["reversed_normals"] += reversed_c
+            tot["coplanar_same_mat_edges"] += diss_cop_c
+            tot["total_coplanar_same_mat_edges"] += raw_cop_c
             tot["mesh_validate_errors"] += 1 if validate_had_errors else 0
             tot["shell_count"] += shell_c
             bm.free()
@@ -2236,132 +2304,238 @@ def _run_in_blender(args: argparse.Namespace) -> int:
                         }
                     )
 
-    # ---- Step B: Exact Priority Spatial Partition (Zero Coplanar Cap/Wall/Slab Overlaps!) ----
-    all_prisms = wall_prisms + col_prisms + stair_prisms + slab_prisms
-    all_prisms.sort(key=lambda p: p["priority"])
+    # ---- Step B: Unified Pure Blender 5.1 MANIFOLD Solid Reconstruction (0 TJ, 0 Flicker, 0 Slivers, 0 Dissolvable Coplanar) ----
+    _mpr_dir = str(pathlib.Path(__file__).resolve().parent)
+    if _mpr_dir not in sys.path:
+        sys.path.insert(0, _mpr_dir)
+    import manifold_planar_remesh as _mpr
 
-    # Prepare one BMesh and deterministic material table per (zone, group)
-    group_used_slots: dict[tuple[str, str], list[str]] = collections.defaultdict(list)
-    for p in all_prisms:
-        gkey = (p["zone"], p["group"])
-        for m in (p["top_mat"], p["bot_mat"], p["side_mat"]):
-            if m in slot_to_mat:
-                group_used_slots[gkey].append(m)
-        if p["side_bands"]:
-            for _, _, nm, pm in p["side_bands"]:
-                if nm in slot_to_mat:
-                    group_used_slots[gkey].append(nm)
-                if pm in slot_to_mat:
-                    group_used_slots[gkey].append(pm)
+    # Order slabs first so MANIFOLD Union transfers wall/column/stair materials cleanly over overlaps
+    all_prisms = slab_prisms + wall_prisms + col_prisms + stair_prisms
+    mats_list = [slot_to_mat[s] for s in all_slot_names]
+    s2i = {s: idx for idx, s in enumerate(all_slot_names)}
 
-    group_bms: dict[tuple[str, str], bmesh.types.BMesh] = {}
-    group_slot_lists: dict[tuple[str, str], list[str]] = {}
-    group_slot_idx: dict[tuple[str, str], dict[str, int]] = {}
-    group_counts: dict[tuple[str, str], int] = collections.defaultdict(int)
+    grid_m = 0.002
 
-    for gkey, used in group_used_slots.items():
-        unique_slots = [s for s in all_slot_names if s in used]
-        for s in used:
-            if s not in unique_slots and s in slot_to_mat:
-                unique_slots.append(s)
-        if not unique_slots:
-            unique_slots = [default_slot_name]
-        group_slot_lists[gkey] = unique_slots
-        group_slot_idx[gkey] = {s: idx for idx, s in enumerate(unique_slots)}
-        group_bms[gkey] = bmesh.new()
+    def _snap_g(val: float) -> float:
+        return round(round(float(val) / grid_m) * grid_m, 4)
 
-    placed_prisms: list[dict[str, Any]] = []
+    def _snap_ring_local(ring: list[tuple[float, float]], *, want_ccw: bool) -> list[tuple[float, float]]:
+        pts: list[tuple[float, float]] = []
+        for lx_raw, ly_raw in ring:
+            lx = _snap_g(lx_raw)
+            ly = _snap_g(ly_raw)
+            if wb_min is not None:
+                lx = max(loc_xmin, min(loc_xmax, lx))
+                ly = max(loc_ymin, min(loc_ymax, ly))
+            if not pts or math.hypot(lx - pts[-1][0], ly - pts[-1][1]) >= grid_m * 0.5:
+                pts.append((lx, ly))
+        if len(pts) >= 2 and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) < grid_m * 0.5:
+            pts.pop()
+        return _clean_ring_2d(pts, want_ccw=want_ccw)
 
-    for p in all_prisms:
-        p_z0, p_z1 = p["z0"], p["z1"]
-        p_aabb = p["aabb"]
-        overlapping = [
-            h
-            for h in placed_prisms
-            if (min(p_z1, h["z1"]) - max(p_z0, h["z0"]) > 0.005)
-            and _aabb_overlap_2d(p_aabb, h["aabb"], eps=1e-4)
-        ]
+    def _build_clean_prism_objects(p: dict[str, Any]) -> list[bpy.types.Object]:
+        z0 = _snap_g(p["z0"])
+        z1 = _snap_g(p["z1"])
+        if wb_min is not None and wb_max is not None:
+            z0 = max(wb_min[2], min(wb_max[2], z0))
+            z1 = max(wb_min[2], min(wb_max[2], z1))
+        if z1 - z0 < 0.004:
+            return []
+        outer = _snap_ring_local(p["outer"], want_ccw=True)
+        if len(outer) < 3:
+            return []
+        holes = [h for h in (_snap_ring_local(hr, want_ccw=False) for hr in (p.get("holes") or [])) if len(h) >= 3]
 
-        # Build Z-sub-segments only where the active cutter set actually changes
-        if not overlapping:
-            z_segments: list[tuple[float, float, list[tuple[list[tuple[float, float]], list[list[tuple[float, float]]], tuple[float, float, float, float]]]]] = [
-                (p_z0, p_z1, [])
+        h = z1 - z0
+        eff_h = h
+        side_bands = p.get("side_bands")
+        if side_bands:
+            bhs = [
+                min(z1, _snap_g(bzb)) - max(z0, _snap_g(bza))
+                for bza, bzb, _, _ in side_bands
+                if min(z1, _snap_g(bzb)) - max(z0, _snap_g(bza)) >= 0.005
             ]
-        else:
-            raw_z = []
-            for h in overlapping:
-                if p_z0 + 0.005 < h["z0"] < p_z1 - 0.005:
-                    raw_z.append(h["z0"])
-                if p_z0 + 0.005 < h["z1"] < p_z1 - 0.005:
-                    raw_z.append(h["z1"])
-            z_cuts = _merge_sorted_breaks(raw_z, p_z0, p_z1, tol=0.005)
-            raw_segs: list[tuple[float, float, tuple[int, ...]]] = []
-            for zi in range(len(z_cuts) - 1):
-                za, zb = z_cuts[zi], z_cuts[zi + 1]
-                if zb - za <= 0.005:
-                    continue
-                act_ids = tuple(
-                    hi for hi, h in enumerate(overlapping) if min(zb, h["z1"]) - max(za, h["z0"]) > 0.005
-                )
-                if raw_segs and raw_segs[-1][2] == act_ids:
-                    raw_segs[-1] = (raw_segs[-1][0], zb, act_ids)
-                else:
-                    raw_segs.append((za, zb, act_ids))
-            z_segments = [
-                (
-                    za,
-                    zb,
-                    [(overlapping[hi]["outer"], overlapping[hi]["holes"], overlapping[hi]["aabb"]) for hi in act_ids],
-                )
-                for za, zb, act_ids in raw_segs
+            if bhs:
+                eff_h = min(h, max(min(bhs), 0.15))
+        max_e = max(0.48, min(12.0, 20.0 * eff_h))
+        outer_s = _subdivide_long_ring_edges(outer, max_e)
+        holes_s = [_subdivide_long_ring_edges(hr, max_e) for hr in holes]
+
+        v_coords: list[Vector] = []
+        edges: list[tuple[int, int]] = []
+
+        def _add_r(r: list[tuple[float, float]]) -> None:
+            s_i = len(v_coords)
+            for rx_, ry_ in r:
+                v_coords.append(Vector((rx_, ry_)))
+            nr = len(r)
+            for ri_ in range(nr):
+                edges.append((s_i + ri_, s_i + (ri_ + 1) % nr))
+
+        _add_r(outer_s)
+        for hr in holes_s:
+            _add_r(hr)
+        ov, _, of, _, _, _ = delaunay_2d_cdt(v_coords, edges, [], 0, 1e-4, False)
+        pts2 = [(float(v.x), float(v.y)) for v in ov]
+        tris: list[tuple[int, int, int]] = []
+        for f_idx in of:
+            if len(f_idx) != 3:
+                continue
+            i0, i1, i2 = int(f_idx[0]), int(f_idx[1]), int(f_idx[2])
+            p0, p1, p2 = pts2[i0], pts2[i1], pts2[i2]
+            sa = 0.5 * ((p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]))
+            if abs(sa) < 1e-6:
+                continue
+            if sa < 0:
+                i1, i2 = i2, i1
+            cx_, cy_ = (p0[0] + p1[0] + p2[0]) / 3.0, (p0[1] + p1[1] + p2[1]) / 3.0
+            if not _point_in_polygon_with_holes(cx_, cy_, outer_s, holes_s):
+                continue
+            tris.append((i0, i1, i2))
+        if not tris:
+            return []
+
+        e2t: dict[tuple[int, int], list[int]] = collections.defaultdict(list)
+        for ti, (a, b, c) in enumerate(tris):
+            for u, v in ((a, b), (b, c), (c, a)):
+                e2t[(u, v) if u < v else (v, u)].append(ti)
+        vis_t = [False] * len(tris)
+        comps: list[list[tuple[int, int, int]]] = []
+        for s_t in range(len(tris)):
+            if vis_t[s_t]:
+                continue
+            comp: list[tuple[int, int, int]] = []
+            dq = collections.deque([s_t])
+            vis_t[s_t] = True
+            while dq:
+                cur = dq.popleft()
+                comp.append(tris[cur])
+                a, b, c = tris[cur]
+                for u, v in ((a, b), (b, c), (c, a)):
+                    for nb in e2t[(u, v) if u < v else (v, u)]:
+                        if not vis_t[nb]:
+                            vis_t[nb] = True
+                            dq.append(nb)
+            comps.append(comp)
+
+        top_mi = s2i.get(p["top_mat"], 0)
+        bot_mi = s2i.get(p["bot_mat"], 0)
+        side_mi = s2i.get(p["side_mat"], 0)
+        wall_n_vec = p.get("wall_n_vec")
+
+        z_levels = [z0, z1]
+        band_mats: list[tuple[float, float, int, int]] | None = None
+        if side_bands:
+            band_mats = []
+            raw_z = [z0, z1]
+            for bza, bzb, nm_slot, pm_slot in side_bands:
+                c0, c1 = max(z0, _snap_g(bza)), min(z1, _snap_g(bzb))
+                if c1 - c0 >= 0.005:
+                    raw_z.extend([c0, c1])
+                    band_mats.append((c0, c1, s2i.get(nm_slot, side_mi), s2i.get(pm_slot, side_mi)))
+            z_levels = sorted(set(raw_z))
+
+        created_objs: list[bpy.types.Object] = []
+        for ci, comp in enumerate(comps):
+            ec: collections.Counter[tuple[int, int]] = collections.Counter()
+            for a, b, c in comp:
+                for u, v in ((a, b), (b, c), (c, a)):
+                    ec[(u, v) if u < v else (v, u)] += 1
+            dir_edges = [
+                (u, v)
+                for a, b, c in comp
+                for u, v in ((a, b), (b, c), (c, a))
+                if ec[(u, v) if u < v else (v, u)] == 1
             ]
+            bm_p = bmesh.new()
+            used_v = {v for t in comp for v in t}
+            ring_v = {
+                zl: {vi: bm_p.verts.new(Vector((ox + pts2[vi][0], oy + pts2[vi][1], zl))) for vi in used_v}
+                for zl in z_levels
+            }
+            for a, b, c in comp:
+                try:
+                    ft = bm_p.faces.new((ring_v[z1][a], ring_v[z1][b], ring_v[z1][c]))
+                    ft.material_index = top_mi
+                except ValueError:
+                    pass
+                try:
+                    fb = bm_p.faces.new((ring_v[z0][a], ring_v[z0][c], ring_v[z0][b]))
+                    fb.material_index = bot_mi
+                except ValueError:
+                    pass
+            for zi in range(len(z_levels) - 1):
+                za, zb = z_levels[zi], z_levels[zi + 1]
+                zmid = 0.5 * (za + zb)
+                bm_neg = bm_pos = side_mi
+                if band_mats:
+                    for c0, c1, nm_i, pm_i in band_mats:
+                        if c0 - 1e-4 <= zmid <= c1 + 1e-4:
+                            bm_neg, bm_pos = nm_i, pm_i
+                            break
+                for u, v in dir_edges:
+                    mi_s = side_mi
+                    if wall_n_vec is not None and band_mats:
+                        ex = pts2[v][0] - pts2[u][0]
+                        ey = pts2[v][1] - pts2[u][1]
+                        el = math.hypot(ex, ey)
+                        if el > 1e-6:
+                            dot = (ey / el) * wall_n_vec[0] + (-ex / el) * wall_n_vec[1]
+                            if dot > 0.7:
+                                mi_s = bm_pos
+                            elif dot < -0.7:
+                                mi_s = bm_neg
+                    try:
+                        fs = bm_p.faces.new((ring_v[za][u], ring_v[za][v], ring_v[zb][v], ring_v[zb][u]))
+                        fs.material_index = mi_s
+                    except ValueError:
+                        pass
+            bm_p.normal_update()
+            bmesh.ops.recalc_face_normals(bm_p, faces=bm_p.faces)
+            if (
+                len(bm_p.faces) == 0
+                or any(len(e.link_faces) != 2 for e in bm_p.edges)
+                or any(not v.is_manifold for v in bm_p.verts)
+            ):
+                bm_p.free()
+                continue
+            me_tmp = bpy.data.meshes.new(f"_tmp_{p['id']}_c{ci}")
+            for m in mats_list:
+                me_tmp.materials.append(m)
+            bm_p.to_mesh(me_tmp)
+            bm_p.free()
+            obj_tmp = bpy.data.objects.new(f"_tmp_{p['id']}_c{ci}", me_tmp)
+            scene.collection.objects.link(obj_tmp)
+            created_objs.append(obj_tmp)
+        return created_objs
 
-        gkey = (p["zone"], p["group"])
-        bm = group_bms[gkey]
-        s2i = group_slot_idx[gkey]
-        top_i = s2i.get(p["top_mat"], 0)
-        bot_i = s2i.get(p["bot_mat"], 0)
-        side_i = s2i.get(p["side_mat"], 0)
+    temp_prism_objs: list[bpy.types.Object] = []
+    for p in all_prisms:
+        temp_prism_objs.extend(_build_clean_prism_objects(p))
 
-        for za, zb, cutters in z_segments:
-            clipped_bands: list[tuple[float, float, int, int]] | None = None
-            if p["side_bands"]:
-                clipped_bands = []
-                for b_za, b_zb, b_nm, b_pm in p["side_bands"]:
-                    c0, c1 = max(za, b_za), min(zb, b_zb)
-                    if c1 - c0 > 1e-4:
-                        clipped_bands.append((c0, c1, s2i.get(b_nm, side_i), s2i.get(b_pm, side_i)))
-            group_counts[gkey] += _extrude_polygon_solid(
-                bm,
-                p["outer"],
-                p["holes"],
-                za,
-                zb,
-                origin_xy=origin_xy,
-                top_mat_idx=top_i,
-                bottom_mat_idx=bot_i,
-                side_mat_idx=side_i,
-                cutters=cutters or None,
-                side_bands=clipped_bands or None,
-                wall_n_vec=p["wall_n_vec"],
-            )
+    unified_bm, manifold_stats = _mpr.union_and_remesh_prisms(
+        temp_prism_objs,
+        clip_convex_fn=_clip_convex_polygons_2d,
+        signed_area_fn=_signed_area_2d,
+        is_strictly_convex_quad_fn=_is_strictly_convex_quad_2d,
+    )
 
-        placed_prisms.append(p)
+    # Remove all temporary source prism objects & meshes cleanly before saving `.blend`
+    for tmp_obj in temp_prism_objs:
+        tmp_me = tmp_obj.data
+        bpy.data.objects.remove(tmp_obj, do_unlink=True)
+        if tmp_me is not None and tmp_me.users == 0:
+            bpy.data.meshes.remove(tmp_me)
 
-    # ---- Step C: Materialize Zone Objects in Collections (ZERO `mesh.materials.clear()`!) ----
-    for gkey in sorted(group_bms):
-        zone, gpath = gkey
-        bm = group_bms[gkey]
-        if len(bm.faces) == 0:
-            bm.free()
-            continue
-        suffix = gpath.replace("floor/", "").replace("/", "_")
-        obj_name = f"{floor_id}__{suffix}"
+    # ---- Step C: Materialize Unified Watertight Mesh in Root Collection (ZERO `mesh.materials.clear()`!) ----
+    if len(unified_bm.faces) > 0:
+        obj_name = f"{floor_id}__solid"
         mesh = bpy.data.meshes.new(obj_name)
-        for s in group_slot_lists[gkey]:
-            mesh.materials.append(slot_to_mat[s])
-        bm.to_mesh(mesh)
-        bm.free()
+        for m in mats_list:
+            mesh.materials.append(m)
+        unified_bm.to_mesh(mesh)
+        unified_bm.free()
 
         mesh.polygons.foreach_set("use_smooth", [False] * len(mesh.polygons))
         mesh.update()
@@ -2369,10 +2543,13 @@ def _run_in_blender(args: argparse.Namespace) -> int:
         obj = bpy.data.objects.new(obj_name, mesh)
         obj.location = (0.0, 0.0, 0.0)
         obj["v3_floor_id"] = floor_id
-        obj["v3_zone"] = zone
-        obj["v3_group"] = gpath
-        obj["v3_element_count"] = int(group_counts[gkey])
-        zone_cols[zone].objects.link(obj)
+        obj["v3_zone"] = "solid"
+        obj["v3_group"] = "floor/solid"
+        obj["v3_element_count"] = int(len(all_prisms))
+        obj["v3_manifold_stats_json"] = json.dumps(manifold_stats)
+        root_col.objects.link(obj)
+    else:
+        unified_bm.free()
 
     # Save native `.blend` output (ZERO `.glb` roundtrip!)
     bpy.ops.wm.save_as_mainfile(filepath=str(out_blend), check_existing=False)

@@ -17,6 +17,16 @@ flowchart TD
     LOCK --> UNITY["Unity 6 URP Delivery (03)<br/>gltfpack v1.3 + Mesh Baker 3.40.2 (<= 2 draw calls)"]
 ```
 
+## Engine V3 Option A — Pure Blender 5.1 Zero-Error Solid Rebuild Pipeline (`tools/v3_engine/solid_rebuilder/`)
+
+All 4 authoring & verification stages run **100% Pure Blender 5.1 + MESHmachine `0.21.1` + Embree 26-View** (ZERO Sculta in Stages 2–4, ZERO `bmesh.ops.dissolve_limit`, ZERO `.glb` authoring roundtrips, ZERO mutation of read-only `04-Corllenium-Building-Model-Repair` sources):
+
+1. **Stage 1 (`blueprint_extractor.py`)** — Extracts deterministic architectural blueprints (Z-bands, snapped straight/oblique walls & slabs, doorway/window openings, column prisms, stair flights, Wavefront `.mtl` material slots & texture paths) from read-only source meshes.
+2. **Stage 2 (`blender_solid_gen.py` + `manifold_planar_remesh.py`)** — Reconstructs `2 mm`-snapped watertight architectural prisms in headless Blender 5.1 `--factory-startup`, runs native C++ `BOOLEAN` `UNION` (`solver='MANIFOLD'`, `material_mode='TRANSFER'`), cancels opposite-facing touching faces via 2D CDT symmetric difference (`flicker=0`), resolves all T-junctions conformally (`cracks_or_tjunctions=0`), remeshes planar regions with 2D CDT + local `0.34 m` corridor Steiner refinement + strict convex-quad pairing (`needle_slivers=0`, `concave_faces=0`, `max_fv<=4`), and dissolves all redundant coplanar same-material edges atomically (`coplanar_same_mat_edges=0`).
+3. **Stage 3 (`blender_quad_uv_transfer.py`)** — Applies origin-independent world-scale planar UVs (`0` inverted UVs), material-boundary & dihedral sharp edges (`25 deg`), flat shading, MESHmachine `0.21.1` attribute/normal finalization, and packs all referenced PNG textures into the native `.blend`.
+4. **Stage 4 (`verify_zero_error.py`)** — Independent Maker != Checker verifier checking all **15/15 hard gates** (`open_edges=0`, `non_manifold=0`, `cracks_or_tjunctions=0`, `needle_slivers=0`, `coplanar_same_mat_edges=0`, `concave_faces=0`, `max_fv<=4`, `flicker=0`, `reversed_normals=0`, `buried_cavity_trash=0`, `area_ratio>=0.998`, `max_bbox_delta_m<=0.02`, `mesh_validate_clean=true`, `packed_images_intact=true`, `guard26_passed=true`) + **Embree 26-View visual parity** + **8-View Backface-Culled Workbench QA PNGs**.
+5. **Unified Runner (`run_floor_v3.py`)** — Runs Stages 1 -> 2 -> 3 -> 4 in one command (`python -m tools.v3_engine.solid_rebuilder.run_floor_v3 --source-obj ... --out-dir ... --qa-views 8 [--export-glb]`). Optional `--export-glb` performs a strictly one-way consumer Y-UP `.glb` export AFTER Stage 4 for the Corllenium Siege Planning Dashboard (`02`).
+
 ## Directory Ownership Map (`05-Corllenium-UC-Building-Repair-Engine`)
 - **`.venv/`** — Engine V3 Python runtime (`numpy`, `scipy`, `shapely`, `trimesh`, `manifold3d`, `mapbox_earcut`, `rtree`, `networkx`, `pymeshlab`, `cv2`, `PIL`, `skimage`, `fastapi`, `uvicorn`). Blender 5.1's embedded Python stays untouched.
 - **`.agents/`** — 5 specialized agents (`agents/`), 14 synced skills (`skills/`), and local MCP config (`mcp_config.json` -> `rust-blender-mcp` + `loop-engineering`).

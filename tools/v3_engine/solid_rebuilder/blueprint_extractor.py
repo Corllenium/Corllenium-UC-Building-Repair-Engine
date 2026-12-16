@@ -129,7 +129,21 @@ def _parse_mtl(mtl_path: pathlib.Path) -> dict[str, dict[str, Any]]:
                     except ValueError:
                         pass
                 elif key == "map_kd" and val:
-                    defs[cur]["texture_path"] = val.replace("\\", "/")
+                    # Strip Wavefront MTL option flags (-s sx sy sz, -o ox oy oz, -mm base gain, etc.)
+                    toks = val.split()
+                    ti = 0
+                    while ti < len(toks) and toks[ti].startswith("-"):
+                        flag = toks[ti].lower()
+                        if flag in ("-s", "-o", "-t"):
+                            ti += 4
+                        elif flag in ("-mm",):
+                            ti += 3
+                        elif flag in ("-blendu", "-blendv", "-cc", "-clamp", "-imfchan", "-bm", "-texres"):
+                            ti += 2
+                        else:
+                            ti += 1
+                    tex_val = " ".join(toks[ti:]) if ti < len(toks) else toks[-1]
+                    defs[cur]["texture_path"] = tex_val.replace("\\", "/")
     return defs
 
 
