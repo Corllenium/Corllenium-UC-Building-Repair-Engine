@@ -911,6 +911,8 @@ def _remesh_planar_regions(
 
             def try_add(px: float, py: float, bd_tol: float) -> bool:
                 nonlocal added
+                if added >= 350 or len(steiner) >= 1500:
+                    return False
                 if not fast_pt_in_loops(px, py) or not far_from_boundary(px, py, bd_tol):
                     return False
                 gx, gy = int(math.floor(px / min_sp)), int(math.floor(py / min_sp))
@@ -1362,8 +1364,10 @@ def union_and_remesh_prisms(
         tj_post += sp_t
         if sp_t == 0:
             break
+        _ng = {f for f in bm.faces if len(f.verts) > 4}
+        if _ng:
+            _remesh_planar_regions(bm, is_strictly_convex_quad_fn, seed_faces=_ng, max_steiner_passes=2)
         _triangulate_nonconvex_or_ngon(bm)
-        crease_splits += _clear_slivers()
         merged += greedy_convex_quad_merge(bm)
 
     # Triangulate any residual >4-gon or non-convex 4-gon safely without creating non-manifold edges
