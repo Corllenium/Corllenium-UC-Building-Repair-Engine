@@ -1,11 +1,11 @@
 """MRE-5. Run from the repository root with python -m tools.v3_engine.solid_rebuilder.verify_zero_error.
 
-Supply a flat JSON object of gate metrics. With --pc1, supply the Blender 5.1
-audit as that object and four paths: original/final Sculta inputs in metres
-and original/final Blender payloads (verts in metres, faces with v and m).
-Use --strict-script for a separate Sculta --strict check of the Stage 2 source.
+Supply a flat JSON object of unrounded final mesh metrics, including guard26_passed.
+Use --pc1 ORIGINAL_JSON FINAL_JSON to refresh Embree parity and cavity counts
+from Blender payloads (verts in metres and faces with v and m). Use --blend
+to check scene mesh copies and packed images in headless Blender 5.1 against
+the audit's packed_image_sha256 map of image name to original SHA-256.
 The audit may supply needle_samples as [q, length_m] pairs instead of a count.
-Live measurements replace any supplied Sculta, bbox, parity and cavity values.
 Exit codes: 0 pass, 1 measured failure, 2 incomplete or invalid evidence.
 """
 from __future__ import annotations
@@ -23,8 +23,8 @@ from typing import Mapping
 ZERO = ("open_edges", "non_manifold", "cracks_or_tjunctions", "needle_slivers",
         "coplanar_same_mat_edges", "concave_faces", "flicker", "reversed_normals",
         "buried_cavity_trash")
-REQUIRED = ZERO + ("max_fv", "area_ratio", "max_bbox_delta_m", "sculta_watertight")
-LIVE = ("sculta_watertight", "max_bbox_delta_m", "buried_cavity_trash", "guard26_passed")
+REQUIRED = ZERO + ("max_fv", "area_ratio", "max_bbox_delta_m", "mesh_validate_clean", "packed_images_intact", "guard26_passed")
+BLENDER_FLAGS = ("mesh_validate_clean", "packed_images_intact")
 
 
 @dataclass(frozen=True)
@@ -54,18 +54,15 @@ def is_needle_sliver(q: float, length_m: float) -> bool:
     return q < 0.05 and length_m > 0.5
 
 
-def evaluate_zero_error_gate(metrics: Mapping[str, object], *, require_guard26=False) -> ZeroErrorReport:
+def evaluate_zero_error_gate(metrics: Mapping[str, object]) -> ZeroErrorReport:
     """Evaluate unrounded measurements in a fixed order. Missing evidence never passes."""
     accepted, failures, pending, invalid = [], [], [], []
-    keys = REQUIRED
-    if require_guard26 or "guard26_passed" in metrics:
-        keys += ("guard26_passed",)
-    for key in keys:
+    for key in REQUIRED:
         if key not in metrics:
             pending.append(key)
             continue
         value = metrics[key]
-        if key in ("sculta_watertight", "guard26_passed"):
+        if key in BLENDER_FLAGS or key == "guard26_passed":
             valid = type(value) is bool
             passed = value is True
         elif key in ("area_ratio", "max_bbox_delta_m"):
@@ -91,40 +88,44 @@ def _read(path):
     return obj
 
 
-def _sculta(before, after):
-    if any(str(p).lower().endswith(".fixed.ngon.obj") for p in (before, after)):
-        raise ValueError("Unsupported input mesh")
-    from tools.v3_engine.sculta_bridge import compare_before_after
+# Run only inside Blender. Validate copies because Mesh.validate can repair data.
+_BLENDER_CHECK = """
+import bpy, hashlib, json
+if bpy.app.version[:2] != (5, 1):
+    raise RuntimeError("Expected Blender 5.1")
+meshes = {obj.data for obj in bpy.context.scene.objects
+          if obj.type == "MESH"}
+if not meshes or any(not mesh.polygons for mesh in meshes):
+    raise RuntimeError("No usable mesh")
+clean = True
+for mesh in meshes:
+    copy = mesh.copy()
+    try:
+        if copy.validate():
+            clean = False
+    finally:
+        bpy.data.meshes.remove(copy)
+packed = {image.name: hashlib.sha256(image.packed_file.data).hexdigest()
+          for image in bpy.data.images if image.packed_file and image.packed_file.size}
+print("MRE5=" + json.dumps([clean, packed]))
+"""
 
-    result = compare_before_after(before, after, bbox_tol=.02)
-    bounds = []
-    for side in ("before", "after"):
-        part = result[side]
-        if not part["ok"]:
-            raise ValueError("Sculta inspection failed")
-        coords = part["bbox_min"] + part["bbox_max"]
-        if (len(part["bbox_min"]) != 3 or len(part["bbox_max"]) != 3
-                or not all(map(_number, coords))
-                or any(coords[i] >= coords[i + 3] for i in range(3))):
-            raise ValueError("Missing Sculta bounds")
-        bounds.append(coords)
-    # The bridge rounds its summary to six decimals. Check the source bounds.
-    delta = max(abs(a - b) for a, b in zip(*bounds))
-    solid = result["after"]
-    return dict(max_bbox_delta_m=delta, sculta_watertight=(
-        solid["watertight"] is True and solid["non_manifold"] == solid["boundary_edges"] == 0))
 
-
-def _check_solid(before, after, script):
-    metrics = _sculta(before, after)
-    if script:
-        from tools.v3_engine.sculta_bridge import build_brep_solid
-
-        strict = build_brep_solid(script.read_text(encoding="utf-8-sig"))
-        metrics["sculta_watertight"] &= (
-            strict["ok"] is True and strict.get("watertight") is True
-            and strict.get("non_manifold") == strict.get("boundary_edges") == 0)
-    return metrics
+def _blender(executable, blend, expected):
+    if (not isinstance(expected, dict) or not expected
+            or not all(isinstance(d, str) and len(d) == 64 for d in expected.values())):
+        raise ValueError("Missing reference packed_image_sha256 map")
+    result = subprocess.run(
+        [executable, "--background", "--factory-startup", "--disable-autoexec",
+         str(blend.resolve()), "--python-exit-code", "1", "--python-expr", _BLENDER_CHECK],
+        capture_output=True, text=True, check=True,
+    )
+    lines = [line[5:] for line in result.stdout.splitlines() if line.startswith("MRE5=")]
+    if len(lines) != 1:
+        raise ValueError("Missing or ambiguous Blender report")
+    clean, packed = json.loads(lines[0])
+    intact = all(name in packed and packed[name] == digest for name, digest in expected.items())
+    return dict(mesh_validate_clean=clean, packed_images_intact=intact)
 
 
 def _embree(original, final):
@@ -143,6 +144,8 @@ def _embree(original, final):
     inches = (pos - (pos.min(axis=0) + pos.max(axis=0)) / 2) * IN_PER_M
     front, back = compute_side_exposure(inches, tris, ok, n_dirs=128)
     interior, probes = interior_visibility(inches, tris, ok)
+    if not np.isfinite(front + back).all():
+        raise ValueError("Missing exterior visibility evidence")
     if not probes:
         raise ValueError("No walkable interior probes")
     # A visible triangle protects its entire source polygon.
@@ -155,12 +158,10 @@ def _embree(original, final):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("audit", type=Path)
-    parser.add_argument("--pc1", nargs=4, type=Path,
-                        metavar=("BEFORE_MESH", "AFTER_MESH", "BEFORE_JSON", "AFTER_JSON"))
-    parser.add_argument("--strict-script", type=Path)
+    parser.add_argument("--pc1", nargs=2, type=Path, metavar=("BEFORE_JSON", "AFTER_JSON"))
+    parser.add_argument("--blend", type=Path)
+    parser.add_argument("--blender", default="blender", help="Blender 5.1 executable")
     args = parser.parse_args(argv)
-    if args.strict_script and not args.pc1:
-        parser.error("--strict-script requires --pc1")
     try:
         metrics = _read(args.audit)
         if "needle_samples" in metrics:
@@ -168,22 +169,27 @@ def main(argv=None):
             if not isinstance(samples, list) or not samples:
                 raise ValueError("Expected nonempty needle_samples of [q, length_m]")
             count = sum(is_needle_sliver(*sample) for sample in samples)
-            if "needle_slivers" in metrics and metrics["needle_slivers"] != count:
+            if "needle_slivers" in metrics and (
+                    type(metrics["needle_slivers"]) is not int or metrics["needle_slivers"] != count):
                 raise ValueError("Inconsistent needle count")
             metrics["needle_slivers"] = count
     except (OSError, TypeError, ValueError) as exc:
         parser.error(str(exc))
+    checks = []
+    if args.blend:
+        checks.append((_blender, (args.blender, args.blend, metrics.get("packed_image_sha256")),
+                       BLENDER_FLAGS))
     if args.pc1:
-        for key in LIVE:
+        checks.append((_embree, args.pc1, ("buried_cavity_trash", "guard26_passed")))
+    for run, inputs, keys in checks:
+        for key in keys:
             metrics.pop(key, None)
-        for run, paths in ((_check_solid, (*args.pc1[:2], args.strict_script)),
-                           (_embree, args.pc1[2:])):
-            try:
-                metrics.update(run(*paths))
-            except (OSError, ImportError, ValueError, KeyError, TypeError, RuntimeError,
-                    IndexError, subprocess.SubprocessError) as exc:
-                print(f"{run.__name__} pending: {exc}", file=sys.stderr)
-    report = evaluate_zero_error_gate(metrics, require_guard26=bool(args.pc1))
+        try:
+            metrics.update(run(*inputs))
+        except (OSError, ImportError, ValueError, KeyError, TypeError, RuntimeError,
+                IndexError, subprocess.SubprocessError) as exc:
+            print(f"{run.__name__} pending: {exc}", file=sys.stderr)
+    report = evaluate_zero_error_gate(metrics)
     print(report.to_json())
     return 2 if report.pending or report.invalid else int(not report.passed)
 
