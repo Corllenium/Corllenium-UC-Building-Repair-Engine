@@ -25,6 +25,11 @@ run the latest `.skp` of each file must be in `OBJ FIXED RESULT/` for the owner 
 
 ## 2. Current state (2026-09-26 00:15, written by the Claude controller)
 
+### 18 December 2026 — Sprint 2 source checkpoint; floor rejected
+
+Final independent owner CLI exited 1: engine 1005.07s, wall 1007.573s. Fresh blend/GLB/Stage4/summary and all eight PNGs were independently read; root also opened all images. Exterior hard rule PASS (holes 0, fragment_removed 0; material 0.004065%, moved 0.007586%, grown 0.007972%). Full Guard26/Stage4 FAIL. Faces 340419; cracks 41381; coplanar edges 78552; buried 38056; slivers 160 and flicker 47 regress from 115/40. All 68 tests pass; source/input hashes unchanged. Sprint 2 is incomplete, candidate rejected; local source checkpoint only, no publication/push/merge. Full twelve rows and 24 Guard26 counters: 2026-12-18-v3-sprint2.md.
+
+
 ### 18 December 2026 - topological hardening verified; floor rejected
 
 Topological source hardening is committed locally as 577ef7d4 on feat/v3-codex-planar-fix and passes both required files: 38 passed in 138.54s. Captured real shell retains all 75,020 original vertex IDs and all 531 pinch groups; all 709,920 edges have incidence 2. Actual owner CLI produced blend, GLB, Stage4 JSON and 8 inspected QA PNGs in D:/SOFTWARE/AI TOOLS SETUP/python-runtime/gym4f-real-smoke-out; exit 1, engine 1372.34s. Candidate is REJECTED: Stage4/Guard26 fail, although exterior hard rule passes (holes 0, fragment_removed 0). Final face_count 368,583; slivers 115; cracks/T-junctions 59,045; coplanar edges 103,544; flicker 40; hidden_inside 45,687; open/non-manifold edges 0. See [complete measured report](2026-12-18-v3-real-mesh-hardening.md) for all 12 rows, all Guard26 totals, visuals and remaining exact-zero/quality blockers. Source checkpoint only; no accepted floor, push, merge or publication.

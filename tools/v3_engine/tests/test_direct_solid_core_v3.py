@@ -688,3 +688,126 @@ def test_chart_splits_propagate_across_removed_zero_area_shell_cells():
     np.testing.assert_array_equal(out[:len(vv)], vv)
     for p in out[triangles]:
         _plane(p)
+
+
+def test_merged_chart_regions_do_not_reimprint_raw_source_grid():
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import subdivide_shell, _edge_counts
+    shell = _box_payload(0, 0, 0, .2, .2, .2, ["wall"])
+    vv = np.asarray(shell["verts"])
+    tt = np.asarray([f["v"] for f in shell["faces"]])
+    counts = []
+    for divisions in (1, 8):
+        sv = vv.tolist()
+        st = [tri.tolist() for tri in tt if not np.all(vv[tri, 2] == .2)]
+        mats = [0]*len(st)
+        for side in range(2):
+            for x in range(divisions):
+                for y in range(divisions):
+                    x0 = (side + x/divisions)*.1
+                    x1 = (side + (x+1)/divisions)*.1
+                    y0, y1 = y/divisions*.2, (y+1)/divisions*.2
+                    base = len(sv)
+                    sv.extend([[x0,y0,.2], [x1,y0,.2], [x1,y1,.2], [x0,y1,.2]])
+                    st.extend([[base,base+1,base+2], [base,base+2,base+3]])
+                    mats.extend([side+1]*2)
+        out, triangles, labels, _ = subdivide_shell(vv, tt, sv, st, mats, [None]*len(st))
+        assert set(_edge_counts(triangles).values()) == {2}
+        np.testing.assert_array_equal(out[:len(vv)], vv)
+        p = out[triangles]
+        area = np.linalg.norm(np.cross(p[:,1]-p[:,0], p[:,2]-p[:,0]),axis=1)/2
+        np.testing.assert_allclose(area.sum(), .24, atol=1e-14)
+        for tri, label in zip(triangles, labels):
+            if np.all(out[tri,2] == .2):
+                assert np.max(out[tri,0]) <= .1+1e-15 if mats[label] == 1 else np.min(out[tri,0]) >= .1-1e-15
+        counts.append(len(triangles))
+    assert counts[1] == counts[0], "Same-chart raw gridlines must not increase output triangles"
+
+
+def test_divided_chart_patch_uses_minimal_constrained_triangles():
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import subdivide_shell, _edge_counts
+    source = _box_payload(0, 0, 0, .2, .2, .2, ["wall"])
+    vv = np.asarray(source["verts"])
+    tt = np.asarray([f["v"] for f in source["faces"]])
+    sv = vv.tolist()
+    st = [tri.tolist() for tri in tt if not np.all(vv[tri,2] == .2)]
+    mats = [0]*len(st)
+    for x0,x1,material in ((0.,.1,1),(.1,.2,2)):
+        base = len(sv)
+        sv.extend([[x0,0,.2],[x1,0,.2],[x1,.2,.2],[x0,.2,.2]])
+        st.extend([[base,base+1,base+2],[base,base+2,base+3]])
+        mats.extend([material]*2)
+    out, tris, labels, _ = subdivide_shell(vv,tt,sv,st,mats,[None]*len(st))
+    top = np.all(out[tris,2] == .2,axis=1)
+    assert top.sum() == 4, "Each rectangular chart needs only two constrained triangles"
+    assert set(_edge_counts(tris).values()) == {2}
+    np.testing.assert_array_equal(out[:len(vv)],vv)
+    assert np.all(labels >= 0)
+
+
+def test_minimal_chart_triangulation_never_flattens_finite_surface_detail():
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import _VertexPool, _minimal_chart_triangles
+    points = np.array([[0.,0.,0.],[1.,0.,0.],[1.,1.,0.],[0.,1.,0.],[.5,.5,1e-11]])
+    triangles = [[0,1,4],[1,2,4],[2,3,4],[3,0,4]]
+    patch = {"plane":{"u":np.array([1.,0.,0.]),"v":np.array([0.,1.,0.])}}
+    out, labels = _minimal_chart_triangles(patch,_VertexPool(points),triangles,[0]*4)
+    assert {i for tri in out for i in tri} == set(range(5))
+    assert len(out) == 4
+
+
+def test_subdivision_conforms_touching_solids_without_welding_pinch_vertices():
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import subdivide_shell, _edge_counts
+    source = _combine_payloads(_box_payload(0,0,0,.2,.2,.2,["wall"]),
+                               _box_payload(.2,.2,.08,.2,.2,.04,["wall"]))
+    vv = np.asarray(source["verts"])
+    tt = np.asarray([f["v"] for f in source["faces"]])
+    assert vze.count_tjunctions(vv,source["faces"]) > 0
+    out,tris,labels,_ = subdivide_shell(vv,tt,vv,tt,[0]*len(tt),[None]*len(tt))
+    assert vze.count_tjunctions(out,[{"v":t.tolist()} for t in tris]) == 0
+    np.testing.assert_array_equal(out[:len(vv)],vv)
+    assert set(_edge_counts(tris).values()) == {2}
+    first = {int(i) for t,label in zip(tris,labels) if label < 12 for i in t}
+    second = {int(i) for t,label in zip(tris,labels) if label >= 12 for i in t}
+    assert first.isdisjoint(second)
+
+
+def test_sliver_refinement_batches_geometry_within_runtime_budget():
+    import time
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import _VertexPool, _refine_long_slivers, _edge_counts
+    source = _combine_payloads(*[_box_payload(0,j*.03,0,8,.01,.01,["wall"]) for j in range(80)])
+    vv = np.asarray(source["verts"])
+    tt = np.asarray([f["v"] for f in source["faces"]])
+    pool = _VertexPool(vv)
+    start = time.perf_counter()
+    triangles,labels = _refine_long_slivers(pool,tt,list(range(len(tt))),max_passes=5)
+    elapsed = time.perf_counter()-start
+    assert elapsed < 5., f"Shared-edge sliver refinement exceeded 5s: {elapsed:.3f}s"
+    assert len(triangles) == 145600
+    assert len(labels) == len(triangles)
+    assert set(_edge_counts(triangles).values()) == {2}
+    np.testing.assert_array_equal(pool.points[:len(vv)],vv)
+
+
+def test_minimal_chart_does_not_claim_another_patch_internal_edge():
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import _VertexPool, _minimal_chart_triangles
+    points = [[0.,0.,0.],[1.,0.,0.],[1.,1.,0.],[0.,1.,0.],[.5,.5,0.]]
+    triangles = [[0,1,4],[1,2,4],[2,3,4],[3,0,4]]
+    patch = {"plane":{"u":np.array([1.,0.,0.]),"v":np.array([0.,1.,0.])}}
+    out,labels = _minimal_chart_triangles(patch,_VertexPool(points),triangles,[0]*4,
+                                          forbidden_edges={(0,2),(1,3)})
+    assert out == triangles
+    assert labels == [0]*4
+
+
+def test_closed_patches_do_not_reuse_a_reserved_bottom_diagonal():
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import subdivide_shell, _edge_counts
+    vv = np.array([[0.,0.,0.],[.2,0.,0.],[.2,.2,0.],[0.,.2,0.],[.1,.1,0.],
+                   [.15,.15,-.1],[.05,.05,-.1]])
+    tt = np.array([[0,1,4],[1,2,4],[2,3,4],[3,0,4],[1,5,2],[2,5,3],
+                   [3,5,1],[1,6,3],[3,6,0],[0,6,1]])
+    assert set(_edge_counts(tt).values()) == {2}
+    out,tris,labels,_ = subdivide_shell(vv,tt,vv,tt,[0]*len(tt),[None]*len(tt))
+    assert set(_edge_counts(tris).values()) == {2}
+    np.testing.assert_array_equal(out[:len(vv)],vv)
+    p,q = out[tris],vv[tt]
+    np.testing.assert_allclose(np.linalg.norm(np.cross(p[:,1]-p[:,0],p[:,2]-p[:,0]),axis=1).sum(),
+                               np.linalg.norm(np.cross(q[:,1]-q[:,0],q[:,2]-q[:,0]),axis=1).sum(),atol=1e-15)

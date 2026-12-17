@@ -543,7 +543,8 @@ def rebuild_direct_solid_core(
     c_clean = EmbreeCaster(v_loc.astype(np.float32), tri_arr.astype(np.int32))
     ok_c = _tri_geom(v_loc, tri_arr)[3]
     _c_front, c_back = compute_side_exposure(v_loc * IN_PER_M, tri_arr, ok_c, n_dirs=128)
-    probes_m = _build_walkable_probes(v_loc * IN_PER_M, tri_arr, ok_c, c_clean, bmax_l * IN_PER_M) / IN_PER_M
+    c_probe = EmbreeCaster((v_loc * IN_PER_M).astype(np.float32), tri_arr.astype(np.int32))
+    probes_m = _build_walkable_probes(v_loc * IN_PER_M, tri_arr, ok_c, c_probe, bmax_l * IN_PER_M) / IN_PER_M
     probe_tree = cKDTree(probes_m) if len(probes_m) > 0 else None
 
     # 3. Probe inward depth per triangle (4 sample rays along -n)
@@ -661,7 +662,7 @@ def rebuild_direct_solid_core(
             d_raw = min(max(reach_frac * d_opp, 0.015), best_max)
         else:
             d_raw = min(0.35, best_max)
-        if int(c_back[i]) > 0:
+        if c_back[i] > 0:
             d_raw = min(d_raw, 0.003)
         if d_raw >= 0.025:
             d_tier = min(math.floor(d_raw / 0.025) * 0.025, best_max)

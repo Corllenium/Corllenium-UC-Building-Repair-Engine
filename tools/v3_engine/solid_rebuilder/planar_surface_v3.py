@@ -11,6 +11,8 @@ from shapely.geometry import Polygon
 from shapely.ops import unary_union
 
 from engine.topo.planes import plane_basis
+from .conformal_split_v3 import split_geometric_tjunctions
+from .zero_cell_ownership_v3 import prepare_zero_cell_edges
 
 _EPS = 1e-9
 
@@ -86,18 +88,18 @@ def _refine_long_slivers(pool, triangles, labels, *, max_passes=64):
     labels = list(labels)
     for _ in range(max_passes):
         splits = {}
-        for tri in triangles:
-            pp = np.asarray([pool.points[i] for i in tri])
-            lengths = np.linalg.norm(pp - np.roll(pp, -1, axis=0), axis=1)
-            area = np.linalg.norm(np.cross(pp[1] - pp[0], pp[2] - pp[0])) / 2
-            quality = 4 * np.pi * area / lengths.sum() ** 2
-            if lengths.max() > .5 + _EPS and quality < .055:
-                for i in np.flatnonzero(lengths > .5 + _EPS):
-                    a, b = tri[i], tri[(i + 1) % 3]
-                    edge = tuple(sorted((a, b)))
-                    middle = pool.split(a, b, .5)
-                    if middle not in tri:
-                        splits[edge] = middle
+        pp = np.asarray(pool.points)[np.asarray(triangles, dtype=np.int64)]
+        lengths = np.linalg.norm(pp - np.roll(pp, -1, axis=1), axis=2)
+        area = np.linalg.norm(np.cross(pp[:, 1] - pp[:, 0], pp[:, 2] - pp[:, 0]), axis=1) / 2
+        quality = 4 * np.pi * area / lengths.sum(axis=1) ** 2
+        for ti in np.flatnonzero((lengths.max(axis=1) > .5 + _EPS) & (quality < .055)):
+            tri = triangles[ti]
+            for i in np.flatnonzero(lengths[ti] > .5 + _EPS):
+                a, b = tri[i], tri[(i + 1) % 3]
+                edge = tuple(sorted((a, b)))
+                middle = pool.split(a, b, .5)
+                if middle not in tri:
+                    splits[edge] = middle
         if not splits:
             break
         updated, new_labels = [], []
@@ -304,6 +306,71 @@ def _exact_cells(patch, pool, verts):
     patch["cells"] = cells
 
 
+def _constrained_cell_triangles(noded, pool):
+    if len(noded) <= 3:
+        return None
+    exact = dict(noded)
+    lookup = {tuple(map(float, point)): vi for vi, point in noded}
+    if len(exact) != len(noded) or len(lookup) != len(noded):
+        return None
+    points = np.asarray([pool.points[vi] for vi, _ in noded])
+    constant_axes = np.flatnonzero(np.all(points == points[0], axis=0))
+    if not len(constant_axes):
+        exact3 = [[Fraction(float(x)) for x in point] for point in points]
+        origin = exact3[0]
+        direction = [b-a for a,b in zip(origin,exact3[1])]
+        normal = [Fraction(0)]*3
+        for point in exact3[2:]:
+            delta = [b-a for a,b in zip(origin,point)]
+            normal = [direction[1]*delta[2]-direction[2]*delta[1],
+                      direction[2]*delta[0]-direction[0]*delta[2],
+                      direction[0]*delta[1]-direction[1]*delta[0]]
+            if any(normal):
+                break
+        if not any(normal) or any(sum(n*(x-o) for n,x,o in zip(normal,p,origin)) for p in exact3):
+            return None
+        drop_axis = max(range(3),key=lambda axis:abs(normal[axis]))
+    else:
+        drop_axis = int(constant_axes[0])
+    axes = [axis for axis in range(3) if axis != drop_axis]
+    actual = {vi:tuple(Fraction(float(point[axis])) for axis in axes)
+              for (vi,_),point in zip(noded,points)}
+    actual_area = _exact_area([actual[vi] for vi,_ in noded])
+    if not actual_area:
+        return None
+    actual_sign = 1 if actual_area > 0 else -1
+    domain = Polygon(list(lookup))
+    if not domain.is_valid or domain.area == 0:
+        return None
+    area = _exact_area([point for _, point in noded])
+    sign = 1 if area > 0 else -1
+    output = []
+    try:
+        for polygon in shapely.constrained_delaunay_triangles(domain).geoms:
+            corners = list(polygon.exterior.coords)[:-1]
+            if len(corners) != 3 or any(point not in lookup for point in corners):
+                return None
+            tri = [lookup[point] for point in corners]
+            tri_area = _exact_area([exact[vi] for vi in tri])
+            if not tri_area:
+                return None
+            if tri_area*sign < 0:
+                tri.reverse()
+            if _exact_area([actual[vi] for vi in tri])*actual_sign <= 0:
+                return None
+            output.append(tri)
+    except shapely.GEOSException:
+        return None
+    boundary = {tuple(sorted((a[0],b[0]))) for a,b in zip(noded,noded[1:]+noded[:1])}
+    counts = _edge_counts(output)
+    if (len(output) != len(noded)-2 or set(counts.values())-{1,2}
+            or {edge for edge,count in counts.items() if count == 1} != boundary
+            or sum(_exact_area([exact[vi] for vi in tri]) for tri in output) != area
+            or sum(_exact_area([actual[vi] for vi in tri]) for tri in output) != actual_area):
+        return None
+    return output
+
+
 def _triangulate_cells(patch, pool):
     output,labels = [],[]
     for cell in patch["cells"]:
@@ -334,6 +401,11 @@ def _triangulate_cells(patch, pool):
                         if 0<t<1:
                             along.append((t,vi,p))
                 noded.extend((vi,p) for _,vi,p in sorted(along))
+            constrained = _constrained_cell_triangles(noded, pool)
+            if constrained is not None:
+                output.extend(constrained)
+                labels.extend([label]*len(constrained))
+                continue
             sign=1 if _exact_area([p for vi,p in noded])>0 else -1
             while len(noded)>3:
                 for k in range(len(noded)):
@@ -351,6 +423,94 @@ def _triangulate_cells(patch, pool):
                 raise ValueError("Exact chart cell ended with a zero-area triangle")
             output.append([vi for vi,p in noded]);labels.append(label)
     return output,labels
+
+
+def _minimal_chart_triangles(patch, pool, triangles, labels, *, forbidden_edges=(), owned_edges=()):
+    plane = patch["plane"]
+    triangles = np.asarray(triangles, dtype=np.int64)
+    if len(triangles) < 3:
+        return triangles.tolist(), list(labels)
+    used = np.unique(triangles)
+    pp = np.asarray([pool.points[int(vi)] for vi in used])
+    if not np.any(np.all(pp == pp[0], axis=0)):
+        exact3 = [[Fraction(float(x)) for x in p] for p in pp]
+        a, b, c = [exact3[int(np.searchsorted(used, vi))] for vi in triangles[0]]
+        ab, ac = [y-x for x,y in zip(a,b)], [y-x for x,y in zip(a,c)]
+        cross = [ab[1]*ac[2]-ab[2]*ac[1], ab[2]*ac[0]-ab[0]*ac[2], ab[0]*ac[1]-ab[1]*ac[0]]
+        if not any(cross) or any(sum(n*(x-o) for n,x,o in zip(cross,p,a)) for p in exact3):
+            return triangles.tolist(), list(labels)
+    xy = np.column_stack((pp @ plane["u"], pp @ plane["v"]))
+    lookup = {tuple(p): int(vi) for vi, p in zip(used, xy)}
+    if len(lookup) != len(used):
+        return triangles.tolist(), list(labels)
+    coords = {int(vi): tuple(p) for vi, p in zip(used, xy)}
+    exact = {vi: tuple(Fraction(float(x)) for x in p) for vi, p in coords.items()}
+    counts = _edge_counts(triangles)
+    boundary = {edge for edge, count in counts.items() if count == 1}
+    required = {vi for edge in boundary for vi in edge}
+    groups = defaultdict(list)
+    old_area = Fraction(0)
+    label_areas = defaultdict(Fraction)
+    for tri, label in zip(triangles, labels):
+        area = _exact_area([exact[int(vi)] for vi in tri])
+        if not area:
+            return triangles.tolist(), list(labels)
+        old_area += area
+        label_areas[int(label)] += area
+        groups[int(label)].append(Polygon([coords[int(vi)] for vi in tri]))
+    sign = 1 if old_area > 0 else -1
+    output, new_labels = [], []
+    for label, polygons in groups.items():
+        region = unary_union(polygons).simplify(0)
+        for polygon in _polygons(region):
+            rings = []
+            for ring in [polygon.exterior, *polygon.interiors]:
+                corners = list(ring.coords)[:-1]
+                noded = []
+                for a, b in zip(corners, corners[1:]+corners[:1]):
+                    if a not in lookup or b not in lookup:
+                        return triangles.tolist(), list(labels)
+                    pa, pb = exact[lookup[a]], exact[lookup[b]]
+                    delta = (pb[0]-pa[0], pb[1]-pa[1])
+                    axis = int(abs(delta[1]) > abs(delta[0]))
+                    along = [(Fraction(0), a)]
+                    for vi in required:
+                        q = exact[vi]
+                        if delta[0]*(q[1]-pa[1]) == delta[1]*(q[0]-pa[0]):
+                            t = (q[axis]-pa[axis])/delta[axis]
+                            if 0 < t < 1:
+                                along.append((t, coords[vi]))
+                    noded.extend(p for _, p in sorted(along))
+                rings.append(noded)
+            domain = Polygon(rings[0], rings[1:])
+            if not domain.is_valid:
+                return triangles.tolist(), list(labels)
+            for poly in shapely.constrained_delaunay_triangles(domain).geoms:
+                corners = list(poly.exterior.coords)[:-1]
+                if any(p not in lookup for p in corners):
+                    return triangles.tolist(), list(labels)
+                tri = [lookup[p] for p in corners]
+                area = _exact_area([exact[vi] for vi in tri])
+                if not area or not domain.covers(poly):
+                    return triangles.tolist(), list(labels)
+                if area*sign < 0:
+                    tri.reverse()
+                output.append(tri)
+                new_labels.append(label)
+    if len(output) >= len(triangles):
+        return triangles.tolist(), list(labels)
+    out_counts = _edge_counts(output)
+    if any(edge in forbidden_edges and edge not in owned_edges
+           for edge, count in out_counts.items() if count == 2):
+        return triangles.tolist(), list(labels)
+    new_label_areas = defaultdict(Fraction)
+    for tri, label in zip(output, new_labels):
+        new_label_areas[label] += _exact_area([exact[vi] for vi in tri])
+    new_area = sum(new_label_areas.values())
+    if (new_label_areas != label_areas or new_area != old_area or set(out_counts.values()) - {1, 2}
+            or {edge for edge, count in out_counts.items() if count == 1} != boundary):
+        return triangles.tolist(), list(labels)
+    return output, new_labels
 
 
 def _register_zero_cells(pool, verts, triangles):
@@ -458,6 +618,7 @@ def subdivide_shell(verts, triangles, source_verts, source_triangles, source_mat
         raise ValueError("overlap_policy must be largest or error")
     verts = np.asarray(verts, dtype=float)
     source_verts = np.asarray(source_verts, dtype=float)
+    verts, triangles, zero_cell_stats = prepare_zero_cell_edges(verts, triangles)
     planes = []
     plane_keys = defaultdict(list)
     plane_bins = defaultdict(list)
@@ -548,13 +709,26 @@ def subdivide_shell(verts, triangles, source_verts, source_triangles, source_mat
     overlap_area = 0.0
     region_count = skipped = 0
     for plane in planes:
-        plane["chart_regions"] = [(key, chart, unary_union(chart["polys"]))
+        plane["chart_regions"] = [(key, chart, unary_union(chart["polys"]).simplify(0))
                                   for key, chart in plane["charts"].items()]
         plane["chart_regions"].sort(key=lambda item: (-item[2].area, repr(item[0])))
-        chart_polys = [p for _,chart,_ in plane["chart_regions"] for p in chart["polys"]]
+        chart_polys, exact_charts = [], []
+        for _, chart, region in plane["chart_regions"]:
+            for polygon in _polygons(region):
+                ring = [tuple(Fraction(float(x)) for x in p)
+                        for p in list(polygon.exterior.coords)[:-1]]
+                sign = 1 if _exact_area(ring) > 0 else -1
+                convex = not polygon.interiors and all(
+                    _exact_area([ring[k-1], ring[k], ring[(k+1) % len(ring)]])*sign >= 0
+                    for k in range(len(ring)))
+                pieces = [polygon] if convex else shapely.constrained_delaunay_triangles(polygon).geoms
+                for piece in pieces:
+                    chart_polys.append(piece)
+                    exact_charts.append(([
+                        tuple(Fraction(float(x)) for x in p)
+                        for p in list(piece.exterior.coords)[:-1]], chart["source"]))
         plane["triangle_tree"] = shapely.STRtree(chart_polys)
-        plane["exact_charts"] = [([tuple(Fraction(float(x)) for x in p) for p in list(poly.exterior.coords)[:-1]],chart["source"])
-                                 for _,chart,_ in plane["chart_regions"] for poly in chart["polys"]]
+        plane["exact_charts"] = exact_charts
     for patch in patches:
         plane = patch["plane"]
         pp = verts[patch["triangles"]]
@@ -586,11 +760,19 @@ def subdivide_shell(verts, triangles, source_verts, source_triangles, source_mat
 
     _propagate_edge_hierarchy(pool, len(verts))
     output, labels = [], []
+    retriangulated_removed = 0
+    reserved_edges = set(_edge_counts(triangles))
     for patch in patches:
         if "uniform" in patch:
             tt, ll = _split_original_triangles(pool, patch["triangles"], patch["uniform"])
         else:
             tt, ll = _triangulate_cells(patch, pool)
+        previous_count = len(tt)
+        owned = {edge for edge, count in _edge_counts(patch["triangles"]).items() if count == 2}
+        tt, ll = _minimal_chart_triangles(patch, pool, tt, ll,
+                                         forbidden_edges=reserved_edges, owned_edges=owned)
+        reserved_edges.update(_edge_counts(tt))
+        retriangulated_removed += previous_count - len(tt)
         output.extend(tt)
         labels.extend(ll)
 
@@ -604,9 +786,9 @@ def subdivide_shell(verts, triangles, source_verts, source_triangles, source_mat
         output = remap[np.asarray(output)].tolist()
     output, labels = _collapse_zero_length_new_edges(pool, output, labels, len(verts))
     output, labels = _refine_long_slivers(pool, output, labels)
+    vv, output, labels, contact_stats = split_geometric_tjunctions(pool.points, output, labels)
     if set(_edge_counts(output).values()) != {2}:
         raise ValueError("Planar subdivision changed closed-shell edge incidence")
-    vv = np.asarray(pool.points)
     tt = np.asarray(output, dtype=np.int64).reshape(-1, 3)
     pp = vv[tt]
     lengths = np.linalg.norm(pp - np.roll(pp, -1, axis=1), axis=2)
@@ -621,4 +803,8 @@ def subdivide_shell(verts, triangles, source_verts, source_triangles, source_mat
         "long_slivers_remaining": remaining_slivers,
         "mixed_tris_found": 0, "patches_imprinted": len(patches) - skipped, "patches_skipped": skipped,
         "topological_patches": len(patches),
+        "chart_retriangulation_removed": retriangulated_removed,
+        "merged_chart_cutters": sum(len(p["exact_charts"]) for p in planes),
+        **contact_stats,
+        **zero_cell_stats,
     }
