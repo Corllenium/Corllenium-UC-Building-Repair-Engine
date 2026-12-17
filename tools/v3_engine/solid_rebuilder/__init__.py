@@ -49,6 +49,7 @@ _GATE_EXPORTS = {
 
 _SOLID_CELL_EXPORTS = {
     "SOLID_CELL_VERSION",
+    "compute_views26_air_visibility",
     "merge_coplanar_planar_regions",
     "rebuild_solid_cell_boundary",
     "run_solid_cell_step1",

@@ -109,3 +109,17 @@ def test_rebuild_solid_cell_boundary_closes_hollow_cavity_and_open_edges():
     assert st["non_manifold_edges_step1"] == 0
     assert st["buried_tris_step1"] == 0
     assert st["final_tris"] > 0
+    assert st["immutable_ext_air_cells"] >= 0
+
+
+def test_compute_views26_air_visibility_separates_exterior_from_enclosed_interior():
+    # Closed 4x4x4 box centered at origin: exterior point sees VIEWS_26 cameras, interior center sees 0
+    verts, faces = _box_payload(-2.0, -2.0, -2.0, 4.0, 4.0, 4.0, invert=False)
+    v_arr = np.asarray(verts, dtype=np.float64)
+    tris = np.asarray([f["v"] for f in faces], dtype=np.int64)
+    rc = scr.EmbreeCaster(v_arr, tris)
+    pts = np.array([[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [0.0, -4.0, 0.0]], dtype=np.float64)
+    vis = scr.compute_views26_air_visibility(pts, rc)
+    assert int(vis[0]) == 0
+    assert int(vis[1]) > 0
+    assert int(vis[2]) > 0

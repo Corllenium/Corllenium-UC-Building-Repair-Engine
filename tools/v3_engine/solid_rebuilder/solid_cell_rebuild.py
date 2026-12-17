@@ -41,7 +41,8 @@ from scipy.spatial import cKDTree
 from shapely.geometry import Polygon as ShapelyPolygon
 from shapely.ops import unary_union
 
-from engine.rays.caster import EmbreeCaster
+from engine.guard.views import VIEWS_26, ortho_first_hit
+from engine.rays.caster import EmbreeCaster, ReusableCaster
 from engine.vis.exposure import compute_side_exposure
 from engine.vis.interior import (
     IN_PER_M,
@@ -56,7 +57,7 @@ from . import blender_solid_gen as bsg
 from . import direct_preserve_v3 as dp
 from . import verify_zero_error as vze
 
-SOLID_CELL_VERSION = "v3.3.0-solid-cell-step1"
+SOLID_CELL_VERSION = "v3.4.0-solid-cell-milestone-b"
 SOLID_CELL_SENTINEL = "V3_SOLID_CELL_JSON:"
 
 
@@ -516,15 +517,76 @@ def _drop_fully_buried_shells(
     return uv[used_v], remap[kept_tris], dropped
 
 
+def compute_views26_air_visibility(
+    pts: np.ndarray,
+    raw_caster: EmbreeCaster,
+) -> np.ndarray:
+    """Count how many of the 26 `VIEWS_26` exterior cameras have an unobstructed ray to each
+    3D point BEFORE hitting any raw source face (`any_hit(pt, -view_dir) == False`).
+
+    Any point with count > 0 lies strictly on a `VIEWS_26` exterior ray before first source hit.
+    """
+    n_pts = len(pts)
+    if n_pts == 0:
+        return np.zeros(0, dtype=np.int16)
+    v26 = np.asarray(VIEWS_26, dtype=np.float64)
+    v26 = v26 / np.linalg.norm(v26, axis=1, keepdims=True)
+    vis_cnt = np.zeros(n_pts, dtype=np.int16)
+    for vd in v26:
+        hit = raw_caster.any_hit(pts, np.broadcast_to(-vd, (n_pts, 3)).copy())
+        vis_cnt += ~hit
+    return vis_cnt
+
+
+def _walkable_probe_los_mask(
+    pts: np.ndarray,
+    probes_l: np.ndarray,
+    caster: EmbreeCaster,
+    *,
+    k_probes: int = 24,
+    max_dist_m: float = 22.0,
+) -> np.ndarray:
+    """Return boolean mask of points having unobstructed LOS to >= 1 walkable interior probe."""
+    n_pts = len(pts)
+    seen = np.zeros(n_pts, dtype=bool)
+    if n_pts == 0 or len(probes_l) == 0:
+        return seen
+    ptree = cKDTree(probes_l)
+    k_p = min(k_probes, len(probes_l))
+    d_p, i_p = ptree.query(pts, k=k_p, distance_upper_bound=max_dist_m)
+    if d_p.ndim == 1:
+        d_p = d_p[:, None]
+        i_p = i_p[:, None]
+    for slot in range(k_p):
+        valid = np.isfinite(d_p[:, slot]) & (i_p[:, slot] < len(probes_l)) & (~seen)
+        if not valid.any():
+            continue
+        v_idx = np.nonzero(valid)[0]
+        p_orig = pts[v_idx]
+        p_tgt = probes_l[i_p[v_idx, slot]]
+        vec = p_tgt - p_orig
+        dist = np.linalg.norm(vec, axis=1)
+        near = dist < 0.05
+        seen[v_idx[near]] = True
+        far = ~near
+        if far.any():
+            f_idx = v_idx[far]
+            h_p, t_p = caster.first_hit(p_orig[far], vec[far] / dist[far, None])
+            unblk = (h_p < 0) | (t_p >= dist[far] - 0.025)
+            seen[f_idx[unblk]] = True
+    return seen
+
+
 def rebuild_solid_cell_boundary(
     raw: Mapping[str, Any],
     cleaned: Mapping[str, Any],
     *,
     plane_tol: float = 0.002,
-    max_cavity_closure_passes: int = 4,
+    max_cavity_closure_passes: int = 8,
 ) -> dict[str, Any]:
-    """Step 1 Core: Planar-region coplanar merge + Embree SOLID <-> AIR cell classification
-    + iterative zero-cavity watertight boundary extraction."""
+    """Step 1 + Milestone B Core: Planar-region coplanar merge + `VIEWS_26` / 4-height
+    walkable-probe immutable-AIR carving + non-protruding thin-strip backing + converged
+    unseen-air cavity closure."""
     t0 = time.perf_counter()
     raw_v = np.asarray(raw["verts"], dtype=np.float64)
     center = raw_v.mean(axis=0)
@@ -567,24 +629,39 @@ def rebuild_solid_cell_boundary(
         pk = np.clip(np.searchsorted(zs, probes_l[:, 2]) - 1, 0, nz - 1)
         probe_cell_mask[pi, pj, pk] = True
 
-    # 1C. Classify every 3D grid cell SOLID vs AIR via Embree 14-dir + 64-dir signed visibility
+    # 1C. Exact VIEWS_26 exterior ray-carving (raw source) + Embree 14/64-dir signed classification
+    raw_caster = EmbreeCaster(r_loc, r_tris)
     caster = EmbreeCaster(vl, ctris)
     d14 = _dirs14()
     d64 = _fib_dirs(64)
     xx, yy, zz = np.meshgrid(cx, cy, cz, indexing="ij")
     grid_pts = np.column_stack([xx.ravel(), yy.ravel(), zz.ravel()])
-    solid_1d, back_f, front_f, miss_f = _classify_points_embree(
+
+    ext_v26_cnt = compute_views26_air_visibility(grid_pts, raw_caster)
+    solid_emb_1d, back_f, front_f, miss_f = _classify_points_embree(
         grid_pts, caster, norms, dirs14=d14, dirs64=d64, miss_weight=0.45
     )
-    solid = solid_1d.reshape(nx, ny, nz)
-    # Walkable room probe cells are ALWAYS AIR
-    solid[probe_cell_mask] = False
 
-    # 1D. Opposite-ray thin-wall reinforcement: if a visible axis-aligned face has AIR on BOTH
-    # sides because its thin backing sheet was missing, mark the immediate thin cell behind `-n`
-    # SOLID when cell thickness <= 0.30m and no walkable probe occupies it.
-    p0_c = vl[ctris[:, 0]]
-    h_opp, d_opp = caster.first_hit(cents - norms * 0.001, -norms)
+    # Immutable exterior AIR: traversed by VIEWS_26 exterior ray before first source hit AND not
+    # backface-enclosed inside a solid wall core.
+    ext_imm_1d = (ext_v26_cnt > 0) & (~solid_emb_1d)
+    ext_imm = ext_imm_1d.reshape(nx, ny, nz)
+    ext_v26_3d = ext_v26_cnt.reshape(nx, ny, nz)
+
+    # Walkable interior AIR: walkable probe cells + Embree-AIR cells with unobstructed LOS to probes
+    cand_int = np.nonzero((~ext_imm_1d) & ((~solid_emb_1d) | probe_cell_mask.ravel()))[0]
+    int_air_1d = probe_cell_mask.ravel().copy()
+    if len(cand_int):
+        int_seen = _walkable_probe_los_mask(grid_pts[cand_int], probes_l, caster, k_probes=24, max_dist_m=22.0)
+        int_air_1d[cand_int[int_seen]] = True
+
+    # Everything neither exterior-visible nor interior-walkable-visible starts as SOLID (1-shot cavity closure!)
+    solid = (~(ext_imm_1d | int_air_1d)).reshape(nx, ny, nz)
+    unseen_air_filled = int(((~solid_emb_1d) & (~ext_imm_1d) & (~int_air_1d)).sum())
+
+    # 1D. Non-protruding thin-strip backing: for visible BOTH_AIR axis-aligned faces, back the
+    # immediate inward cell ONLY when ext_v26_cnt == 0 (never protrudes into VIEWS_26 sky/openings)
+    # and cell_t <= 0.30m and no walkable probe occupies it.
     dx_arr = np.diff(xs)
     dy_arr = np.diff(ys)
     dz_arr = np.diff(zs)
@@ -595,35 +672,19 @@ def rebuild_solid_cell_boundary(
         if abs(float(n[ax])) < 0.999:
             continue
         p_in = cents[ti] - n * 0.004
-        p_out = cents[ti] + n * 0.004
         if not (xs[0] <= p_in[0] <= xs[-1] and ys[0] <= p_in[1] <= ys[-1] and zs[0] <= p_in[2] <= zs[-1]):
             continue
         ii = int(np.clip(np.searchsorted(xs, p_in[0]) - 1, 0, nx - 1))
         jj = int(np.clip(np.searchsorted(ys, p_in[1]) - 1, 0, ny - 1))
         kk = int(np.clip(np.searchsorted(zs, p_in[2]) - 1, 0, nz - 1))
-        if solid[ii, jj, kk] or probe_cell_mask[ii, jj, kk]:
-            continue
-        # Confirm +n side is AIR (or outside bbox)
-        out_is_solid = False
-        if xs[0] <= p_out[0] <= xs[-1] and ys[0] <= p_out[1] <= ys[-1] and zs[0] <= p_out[2] <= zs[-1]:
-            oi = int(np.clip(np.searchsorted(xs, p_out[0]) - 1, 0, nx - 1))
-            oj = int(np.clip(np.searchsorted(ys, p_out[1]) - 1, 0, ny - 1))
-            ok_i = int(np.clip(np.searchsorted(zs, p_out[2]) - 1, 0, nz - 1))
-            out_is_solid = bool(solid[oi, oj, ok_i])
-        if out_is_solid:
+        if solid[ii, jj, kk] or ext_v26_3d[ii, jj, kk] > 0 or probe_cell_mask[ii, jj, kk]:
             continue
         cell_t = float(dx_arr[ii] if ax == 0 else (dy_arr[jj] if ax == 1 else dz_arr[kk]))
-        # Check opposing wall hit within 0.65m OR thin backing cell <= 0.30m
-        hi = int(h_opp[ti])
-        di = float(d_opp[ti]) + 0.001 if (hi >= 0 and np.isfinite(d_opp[ti])) else 1e9
-        has_opp_wall = hi >= 0 and float(np.dot(n, norms[hi])) < -0.95 and di <= 0.65
-        if cell_t <= 0.30 and (has_opp_wall or cell_t <= 0.26):
+        if cell_t <= 0.30:
             solid[ii, jj, kk] = True
             thin_reinforced += 1
 
-    # 1E. Seal 6-connected AIR pockets disconnected from BOTH exterior air AND walkable probes,
-    # PLUS 1-shot unseen-air closure: any dark AIR cell (miss_f == 0) with zero unobstructed
-    # line-of-sight to any walkable interior probe is guaranteed unseen (ext==0 & int==0) -> SOLID!
+    # 1E. Seal 6-connected AIR pockets disconnected from BOTH exterior air AND walkable probes
     air_pad = np.pad(~solid, 1, mode="constant", constant_values=True)
     lbl, _ncomp = ndimage_label(air_pad)
     keep_lbls: set[int] = {int(lbl[0, 0, 0])}
@@ -635,41 +696,6 @@ def rebuild_solid_cell_boundary(
     real_air = np.isin(lbl, list(keep_lbls))[1:-1, 1:-1, 1:-1]
     sealed_pockets_filled = int(((~solid) & (~real_air)).sum())
     solid = ~real_air
-
-    unseen_air_filled = 0
-    dark_air_idx = np.nonzero((~solid.ravel()) & (miss_f <= 0.0) & (~probe_cell_mask.ravel()))[0]
-    if len(dark_air_idx) > 0:
-        probe_seen = np.zeros(len(dark_air_idx), dtype=bool)
-        if len(probes_l) > 0:
-            ptree = cKDTree(probes_l)
-            k_p = min(16, len(probes_l))
-            d_p, i_p = ptree.query(grid_pts[dark_air_idx], k=k_p, distance_upper_bound=22.0)
-            if d_p.ndim == 1:
-                d_p = d_p[:, None]
-                i_p = i_p[:, None]
-            for slot in range(k_p):
-                valid = np.isfinite(d_p[:, slot]) & (i_p[:, slot] < len(probes_l)) & (~probe_seen)
-                if not valid.any():
-                    continue
-                v_idx = np.nonzero(valid)[0]
-                p_orig = grid_pts[dark_air_idx[v_idx]]
-                p_tgt = probes_l[i_p[v_idx, slot]]
-                vec = p_tgt - p_orig
-                dist = np.linalg.norm(vec, axis=1)
-                near = dist < 0.05
-                probe_seen[v_idx[near]] = True
-                far = ~near
-                if far.any():
-                    f_idx = v_idx[far]
-                    h_p, t_p = caster.first_hit(p_orig[far], vec[far] / dist[far, None])
-                    unblk = (h_p < 0) | (t_p >= dist[far] - 0.025)
-                    probe_seen[f_idx[unblk]] = True
-        truly_unseen = dark_air_idx[~probe_seen]
-        if len(truly_unseen):
-            solid_flat = solid.ravel()
-            solid_flat[truly_unseen] = True
-            solid = solid_flat.reshape(nx, ny, nz)
-            unseen_air_filled = int(len(truly_unseen))
 
     # 1F. Exact oblique-plane splitting for cells straddled by oblique planar regions
     cell_ob_planes: dict[tuple[int, int, int], list[tuple[np.ndarray, float]]] = collections.defaultdict(list)
@@ -714,6 +740,7 @@ def rebuild_solid_cell_boundary(
     ob_sub_polys: list[m3d.Manifold] = []
     ob_sub_cents: list[np.ndarray] = []
     ob_sub_cells: list[tuple[int, int, int]] = []
+    cell_to_ob_indices: dict[tuple[int, int, int], list[int]] = collections.defaultdict(list)
     for (i, j, k), plist in cell_ob_planes.items():
         uniq: list[tuple[np.ndarray, float]] = []
         for n, d in plist:
@@ -744,57 +771,100 @@ def rebuild_solid_cell_boundary(
             mp = pc.to_mesh()
             vp = np.asarray(mp.vert_properties, dtype=np.float64)[:, :3]
             if len(vp):
+                oi_new = len(ob_sub_polys)
                 ob_sub_polys.append(pc)
                 ob_sub_cents.append(vp.mean(axis=0))
                 ob_sub_cells.append((i, j, k))
+                cell_to_ob_indices[(i, j, k)].append(oi_new)
 
     solid_aa = solid.copy()
     for cell_key in cell_ob_planes:
         solid_aa[cell_key] = False
 
     ob_is_solid = np.zeros(len(ob_sub_polys), dtype=bool)
-    if ob_sub_cents:
-        ob_cents_arr_tmp = np.asarray(ob_sub_cents, dtype=np.float64)
-        ob_is_solid, _, _, ob_miss_f = _classify_points_embree(
-            ob_cents_arr_tmp,
-            caster,
-            norms,
-            dirs14=d14,
-            dirs64=d64,
-            miss_weight=0.45,
-        )
-        # 1-shot unseen oblique AIR closure
-        ob_dark = np.nonzero((~ob_is_solid) & (ob_miss_f <= 0.0))[0]
-        if len(ob_dark) > 0:
-            ob_seen = np.zeros(len(ob_dark), dtype=bool)
-            if len(probes_l) > 0:
-                ptree_ob = cKDTree(probes_l)
-                k_p = min(16, len(probes_l))
-                d_p, i_p = ptree_ob.query(ob_cents_arr_tmp[ob_dark], k=k_p, distance_upper_bound=22.0)
-                if d_p.ndim == 1:
-                    d_p = d_p[:, None]
-                    i_p = i_p[:, None]
-                for slot in range(k_p):
-                    valid = np.isfinite(d_p[:, slot]) & (i_p[:, slot] < len(probes_l)) & (~ob_seen)
-                    if not valid.any():
-                        continue
-                    v_idx = np.nonzero(valid)[0]
-                    p_orig = ob_cents_arr_tmp[ob_dark[v_idx]]
-                    p_tgt = probes_l[i_p[v_idx, slot]]
-                    vec = p_tgt - p_orig
-                    dist = np.linalg.norm(vec, axis=1)
-                    near = dist < 0.05
-                    ob_seen[v_idx[near]] = True
-                    far = ~near
-                    if far.any():
-                        f_idx = v_idx[far]
-                        h_p, t_p = caster.first_hit(p_orig[far], vec[far] / dist[far, None])
-                        unblk = (h_p < 0) | (t_p >= dist[far] - 0.025)
-                        ob_seen[f_idx[unblk]] = True
-            ob_is_solid[ob_dark[~ob_seen]] = True
+    ob_ext_imm = np.zeros(len(ob_sub_polys), dtype=bool)
+    ob_v26_cnt = np.zeros(len(ob_sub_polys), dtype=np.int16)
     ob_sub_cents_arr = np.asarray(ob_sub_cents, dtype=np.float64) if ob_sub_cents else np.zeros((0, 3), dtype=np.float64)
+    if len(ob_sub_cents_arr):
+        ob_v26_cnt = compute_views26_air_visibility(ob_sub_cents_arr, raw_caster)
+        ob_emb_solid, _, _, _ = _classify_points_embree(
+            ob_sub_cents_arr, caster, norms, dirs14=d14, dirs64=d64, miss_weight=0.45
+        )
+        ob_ext_imm = (ob_v26_cnt > 0) & (~ob_emb_solid)
+        ob_cand_int = np.nonzero((~ob_ext_imm) & (~ob_emb_solid))[0]
+        ob_int_imm = np.zeros(len(ob_sub_polys), dtype=bool)
+        if len(ob_cand_int):
+            ob_seen = _walkable_probe_los_mask(
+                ob_sub_cents_arr[ob_cand_int], probes_l, caster, k_probes=24, max_dist_m=22.0
+            )
+            ob_int_imm[ob_cand_int[ob_seen]] = True
+        ob_is_solid = ~(ob_ext_imm | ob_int_imm)
 
-    # 1G. Iterative watertight SOLID <-> AIR extraction + unseen buried-cavity closure!
+    # 1F.5. Non-protruding VIEWS_26 hole/recede backing: render fast (450x300) VIEWS_26 diff
+    # once and back any hole/receded pixel whose immediate backing cell has ext_v26_cnt == 0
+    # and is not a walkable probe cell (guaranteed zero grown/fwd protrusion!).
+    v26_hole_backed_aa = 0
+    v26_hole_backed_ob = 0
+    ob_solids_init = [pc for pc, keep in zip(ob_sub_polys, ob_is_solid) if keep]
+    uv0, ut0, _ = _extract_clean_solid_mesh(solid_aa, xs, ys, zs, ob_solids_init, probes_l)
+    if len(ut0) > 0 and len(r_tris) > 0:
+        centre_m = (raw_v.min(axis=0) + raw_v.max(axis=0)) * 0.5
+        pos_b_in = (raw_v - centre_m) * IN_PER_M
+        pos_a_in = (uv0 + center - centre_m) * IN_PER_M
+        cb_fast = ReusableCaster(EmbreeCaster)
+        ca_fast = ReusableCaster(EmbreeCaster)
+        fb_ids = np.arange(len(r_tris), dtype=np.int64)
+        fa_ids = np.arange(len(ut0), dtype=np.int64)
+        for vw in VIEWS_26:
+            rb = ortho_first_hit(pos_b_in, r_tris, fb_ids, vw, pos_b_in, (450, 300), cb_fast)
+            ra = ortho_first_hit(pos_a_in, ut0, fa_ids, vw, pos_b_in, (450, 300), ca_fast)
+            hb = rb.tri >= 0
+            ha = ra.tri >= 0
+            both = hb & ha
+            receded = np.zeros_like(both)
+            if both.any():
+                receded[both] = (ra.depth[both] - rb.depth[both]) > 0.15
+            need_back = (hb & ~ha) | receded
+            if not need_back.any():
+                continue
+            nr, nc = np.nonzero(need_back)
+            p_back_in = (
+                rb.xs[nc][:, None] * rb.right[None, :]
+                + rb.ys[nr][:, None] * rb.up[None, :]
+                + rb.standoff[None, :]
+                + (rb.depth[nr, nc] + 0.004 * IN_PER_M)[:, None] * rb.direction[None, :]
+            )
+            p_back_l = p_back_in / IN_PER_M + centre_m - center
+            in_bb = (
+                (p_back_l[:, 0] >= xs[0]) & (p_back_l[:, 0] <= xs[-1])
+                & (p_back_l[:, 1] >= ys[0]) & (p_back_l[:, 1] <= ys[-1])
+                & (p_back_l[:, 2] >= zs[0]) & (p_back_l[:, 2] <= zs[-1])
+            )
+            if not in_bb.any():
+                continue
+            pb = p_back_l[in_bb]
+            bi = np.clip(np.searchsorted(xs, pb[:, 0]) - 1, 0, nx - 1)
+            bj = np.clip(np.searchsorted(ys, pb[:, 1]) - 1, 0, ny - 1)
+            bk = np.clip(np.searchsorted(zs, pb[:, 2]) - 1, 0, nz - 1)
+            for idx_b in range(len(pb)):
+                ck = (int(bi[idx_b]), int(bj[idx_b]), int(bk[idx_b]))
+                if probe_cell_mask[ck]:
+                    continue
+                if ck in cell_to_ob_indices:
+                    cands_ob = cell_to_ob_indices[ck]
+                    best_oi = min(
+                        cands_ob,
+                        key=lambda oi: float(np.linalg.norm(ob_sub_cents_arr[oi] - pb[idx_b])),
+                    )
+                    if not ob_is_solid[best_oi] and ob_v26_cnt[best_oi] == 0:
+                        ob_is_solid[best_oi] = True
+                        v26_hole_backed_ob += 1
+                elif not solid_aa[ck] and ext_v26_3d[ck] == 0:
+                    solid_aa[ck] = True
+                    v26_hole_backed_aa += 1
+
+    # 1G. Converged watertight SOLID <-> AIR extraction + immutable-AIR-protected buried-cavity closure!
+    hard_imm_aa = ext_imm | probe_cell_mask
     closure_history: list[dict[str, int]] = []
     uv = np.zeros((0, 3), dtype=np.float64)
     ut = np.zeros((0, 3), dtype=np.int64)
@@ -827,50 +897,57 @@ def rebuild_solid_cell_boundary(
             int_u, probes_u = interior_visibility(inches_u, ut, ok_u)
             tri_buried = np.where(ok_u, buried_cavity_mask(front_u + back_u, int_u), True)
 
+        bur_nondeg = int((tri_buried & ok_u).sum())
+        bur_deg = int((~ok_u).sum())
         buried_count = int(tri_buried.sum())
         closure_history.append(
             {
                 "pass": pass_idx,
                 "tris": int(len(ut)),
                 "buried_tris": buried_count,
+                "buried_non_degen": bur_nondeg,
+                "buried_degen": bur_deg,
                 "dropped_buried_shells": dropped_bur_shells,
                 "walkable_probes": int(probes_u),
             }
         )
-        if buried_count == 0 or pass_idx >= max_cavity_closure_passes:
+        if bur_nondeg == 0 or pass_idx >= max_cavity_closure_passes:
             break
 
-        # Step +eps along outward normal of each buried triangle into the unseen dark AIR cell
-        # directly facing it, and flip ONLY unseen non-probe AIR cells to SOLID!
-        bur_ids = np.nonzero(tri_buried)[0]
+        # Step along outward normal of each buried non-degenerate triangle into the unseen AIR cell
+        # facing it, flipping ONLY non-immutable cells (never ext_imm, never probe_cell_mask!).
+        bur_ids = np.nonzero(tri_buried & ok_u)[0]
         bp0, bp1, bp2 = uv[ut[bur_ids, 0]], uv[ut[bur_ids, 1]], uv[ut[bur_ids, 2]]
         bcents = (bp0 + bp1 + bp2) / 3.0
         bcr = np.cross(bp1 - bp0, bp2 - bp0)
         bln = np.linalg.norm(bcr, axis=1)
         bnorms = np.divide(bcr, np.maximum(bln[:, None], 1e-12))
-        q_air = bcents + bnorms * 0.005
 
         flipped_aa = 0
         flipped_ob = 0
-        ob_tree = cKDTree(ob_sub_cents_arr) if len(ob_sub_cents_arr) else None
-        for q in q_air:
-            if not (xs[0] <= q[0] <= xs[-1] and ys[0] <= q[1] <= ys[-1] and zs[0] <= q[2] <= zs[-1]):
-                continue
-            ii = int(np.clip(np.searchsorted(xs, q[0]) - 1, 0, nx - 1))
-            jj = int(np.clip(np.searchsorted(ys, q[1]) - 1, 0, ny - 1))
-            kk = int(np.clip(np.searchsorted(zs, q[2]) - 1, 0, nz - 1))
-            if probe_cell_mask[ii, jj, kk]:
-                continue
-            if (ii, jj, kk) in cell_ob_planes:
-                if ob_tree is not None:
-                    _, oi = ob_tree.query(q)
-                    oi_i = int(oi)
-                    if not ob_is_solid[oi_i] and ob_sub_cells[oi_i] == (ii, jj, kk):
-                        ob_is_solid[oi_i] = True
+        for eps in (0.005, 0.025):
+            q_air = bcents + bnorms * eps
+            for q in q_air:
+                if not (xs[0] <= q[0] <= xs[-1] and ys[0] <= q[1] <= ys[-1] and zs[0] <= q[2] <= zs[-1]):
+                    continue
+                ii = int(np.clip(np.searchsorted(xs, q[0]) - 1, 0, nx - 1))
+                jj = int(np.clip(np.searchsorted(ys, q[1]) - 1, 0, ny - 1))
+                kk = int(np.clip(np.searchsorted(zs, q[2]) - 1, 0, nz - 1))
+                ck = (ii, jj, kk)
+                if ck in cell_to_ob_indices:
+                    if probe_cell_mask[ck]:
+                        continue
+                    cands_ob = [oi for oi in cell_to_ob_indices[ck] if not ob_is_solid[oi] and not ob_ext_imm[oi]]
+                    if cands_ob:
+                        best_oi = min(
+                            cands_ob,
+                            key=lambda oi: float(np.linalg.norm(ob_sub_cents_arr[oi] - q)),
+                        )
+                        ob_is_solid[best_oi] = True
                         flipped_ob += 1
-            elif not solid_aa[ii, jj, kk]:
-                solid_aa[ii, jj, kk] = True
-                flipped_aa += 1
+                elif not solid_aa[ck] and not hard_imm_aa[ck]:
+                    solid_aa[ck] = True
+                    flipped_aa += 1
 
         closure_history[-1]["flipped_aa_cells"] = flipped_aa
         closure_history[-1]["flipped_ob_polys"] = flipped_ob
@@ -977,7 +1054,11 @@ def rebuild_solid_cell_boundary(
         "planar_regions_oblique": len(ob_regions),
         "grid_shape": [nx, ny, nz],
         "grid_cells_total": nx * ny * nz,
+        "immutable_ext_air_cells": int(ext_imm.sum()),
+        "walkable_int_air_cells": int(int_air_1d.sum()),
         "thin_wall_cells_reinforced": thin_reinforced,
+        "v26_hole_backed_aa_cells": v26_hole_backed_aa,
+        "v26_hole_backed_ob_polys": v26_hole_backed_ob,
         "sealed_air_pockets_filled": sealed_pockets_filled,
         "unseen_air_cells_filled": unseen_air_filled,
         "oblique_straddling_cells": len(cell_ob_planes),
@@ -1084,6 +1165,27 @@ for f in payload["faces"]:
             lp[uv_l].uv = (float(uv_val[0]), float(uv_val[1]))
 
 bm.normal_update()
+
+# Safely collapse true zero-area degenerate micro-edges (<0.1mm) ONLY if manifoldness is preserved!
+open_pre = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+nm_pre = sum(1 for e in bm.edges if len(e.link_faces) > 2)
+if open_pre == 0 and nm_pre == 0:
+    bm_try = bm.copy()
+    bmesh.ops.dissolve_degenerate(bm_try, dist=1e-4, edges=list(bm_try.edges))
+    for e_o in [e for e in bm_try.edges if not e.link_faces]:
+        bm_try.edges.remove(e_o)
+    for v_o in [v for v in bm_try.verts if not v.link_faces]:
+        bm_try.verts.remove(v_o)
+    bm_try.normal_update()
+    open_post = sum(1 for e in bm_try.edges if len(e.link_faces) == 1)
+    nm_post = sum(1 for e in bm_try.edges if len(e.link_faces) > 2)
+    nm_v_post = sum(1 for v in bm_try.verts if not v.is_manifold and not v.is_boundary)
+    if open_post == 0 and nm_post == 0 and nm_v_post == 0:
+        bm.free()
+        bm = bm_try
+    else:
+        bm_try.free()
+
 sharp_rad = math.radians(30.0)
 for e in bm.edges:
     is_sh = False
