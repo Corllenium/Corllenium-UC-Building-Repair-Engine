@@ -71,3 +71,31 @@ def test_wall_stairs_six_pickets_and_slab_share_positions_but_not_indices():
     groups = classify_detail_vs_structure_components(verts, faces)
     assert [g["kind"] for g in groups] == ["structure"] + ["detail"]*9 + ["structure"]
     assert [g["face_indices"] for g in groups] == [list(range(i, i+6)) for i in range(0, 66, 6)]
+
+
+def test_package_exports():
+    from tools.v3_engine import solid_rebuilder as package
+    for name in ("Rect", "greedy_rectilinear_quad_partition", "conformal_rectilinear_split",
+                 "fit_uv_affine_2d", "eval_uv_affine_2d", "snap_and_clamp_verts",
+                 "clamp_prism_back_verts", "classify_detail_vs_structure_components"):
+        assert name in package.__all__
+        assert getattr(package, name) is not None
+
+
+def test_oblique_extrusion_preserves_parallel_faces():
+    front = np.array([[1, 1, 0], [0, 2, 0], [0, 2, 2], [1, 1, 2]])
+    back = clamp_prism_back_verts(front, [1, 1, 0], .2, [0, 0, 0], [2, 2, 2])
+    np.testing.assert_allclose(back, front - [.004, .004, 0], atol=1e-12)
+
+
+def test_float32_extrusion_at_uc_offset():
+    front = np.array(FRONT) + [0, 0, 129]
+    with pytest.raises(ValueError):
+        clamp_prism_back_verts(front, [0, 0, 1], 1e-6, [0, 0, 129], [1, 1, 130])
+
+
+def test_flat_stair_step_and_long_mullion_stay_separate():
+    verts = [[-130, 0, 0], [-127, 0, 0], [-127, .12, 0], [-130, .12, 0],
+             [-130, 0, 0], [-129, 0, 0], [-129, .3, .2], [-130, .3, .2]]
+    groups = classify_detail_vs_structure_components(verts, [[0, 1, 2, 3], [4, 5, 6, 7]])
+    assert [g['kind'] for g in groups] == ['detail', 'detail']
