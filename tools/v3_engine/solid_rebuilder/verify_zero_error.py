@@ -415,10 +415,24 @@ def count_tjunctions(
     *,
     tol: float = 1e-3,
     t_margin: float = 1e-3,
+    same_component_only: bool = True,
 ) -> int:
-    """Count T-junctions/cracks: vertices lying strictly inside another edge segment."""
-    if not verts or not faces:
+    """Count vertices inside edges. Incomplete object tags retain the global check."""
+    if len(verts) == 0 or not faces:
         return 0
+    if same_component_only and all(f.get("o") is not None for f in faces):
+        groups = defaultdict(list)
+        for face in faces:
+            groups[face["o"]].append(face["v"])
+        total = 0
+        for rings in groups.values():
+            local = {v: i for i, v in enumerate(dict.fromkeys(v for ring in rings for v in ring))}
+            total += count_tjunctions(
+                [verts[v] for v in local],
+                [{"v": [local[v] for v in ring]} for ring in rings],
+                tol=tol, t_margin=t_margin, same_component_only=False,
+            )
+        return total
     cell = max(tol * 20.0, 0.05)
 
     # Deduplicate vertex coordinates spatially (within tol/2) to avoid false self-hits
@@ -1068,7 +1082,7 @@ payload_faces = []
 payload_mats = []
 payload_mat_idx = {}
 
-for obj in mesh_objs:
+for obj_idx, obj in enumerate(mesh_objs):
     me = obj.data
     if me.as_pointer() not in validated_meshes:
         validated_meshes.add(me.as_pointer())
@@ -1145,7 +1159,7 @@ for obj in mesh_objs:
         if mname not in payload_mat_idx:
             payload_mat_idx[mname] = len(payload_mats)
             payload_mats.append(mname)
-        payload_faces.append({"v": [base + v.index for v in f.verts], "m": payload_mat_idx[mname]})
+        payload_faces.append({"o": obj_idx, "v": [base + v.index for v in f.verts], "m": payload_mat_idx[mname]})
 
     shells, rev = _count_reversed_shells(bm)
     total_shells += shells

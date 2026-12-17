@@ -46,10 +46,27 @@ _GATE_EXPORTS = {
     "build_dashboard_12_error_summary",
 }
 
-__all__ = sorted(_STAGE1_EXPORTS | _STAGE2_EXPORTS | _RUNNER_EXPORTS | _PRESERVE_EXPORTS | _GATE_EXPORTS)
+_QUAD_EXPORTS = {"Rect", "greedy_rectilinear_quad_partition", "conformal_rectilinear_split"}
+_HELPER_EXPORTS = {
+    "snap_and_clamp_verts", "fit_uv_affine_2d", "eval_uv_affine_2d",
+    "clamp_prism_back_verts", "classify_detail_vs_structure_components",
+}
+
+__all__ = sorted(
+    _STAGE1_EXPORTS | _STAGE2_EXPORTS | _RUNNER_EXPORTS | _PRESERVE_EXPORTS
+    | _GATE_EXPORTS | _QUAD_EXPORTS | _HELPER_EXPORTS
+)
 
 
 def __getattr__(name: str):
+    if name in _QUAD_EXPORTS:
+        from . import rectilinear_quad_mesher
+
+        return getattr(rectilinear_quad_mesher, name)
+    if name in _HELPER_EXPORTS:
+        from . import direct_preserve_helpers
+
+        return getattr(direct_preserve_helpers, name)
     if name in _STAGE1_EXPORTS:
         from . import blueprint_extractor
 

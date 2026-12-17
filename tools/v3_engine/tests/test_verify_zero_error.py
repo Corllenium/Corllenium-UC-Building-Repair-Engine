@@ -510,3 +510,34 @@ def test_exterior_preservation_hard_rule_blocks_facade_form_and_texture_destruct
         "internal_surface_lines_tseams",
     }
     assert all(v == 0 for v in dash12.values())
+
+
+def test_closed_post_on_landing_is_not_a_crack():
+    verts, faces = _unit_box_mesh()
+    post, sides = _unit_box_mesh(ox=-128, oz=38, sx=.08, sy=.08, sz=1)
+    tagged = [dict(f, o=0) for f in faces] + [
+        dict(f, v=[i + len(verts) for i in f["v"]], o=1) for f in sides
+    ]
+    points = verts + post
+    assert gate.count_tjunctions(points, tagged) == 0
+    legacy = [{"v": f["v"]} for f in tagged]
+    count = gate.count_tjunctions(points, legacy)
+    assert count > 0
+    assert gate.count_tjunctions(points, tagged, same_component_only=False) == count
+    assert gate.count_tjunctions(points, [legacy[0], *tagged[1:]]) == count
+
+
+def test_component_filter_keeps_real_cracks_and_custom_tolerance():
+    pts = [[0, 0, 0], [2, 0, 0], [0, 2, 0], [1, -.0004, 0], [1, -1, 0], [2, -1, 0]]
+    faces = [{"v": [0, 1, 2], "o": 7}, {"v": [3, 4, 5], "o": 7}]
+    assert gate.count_tjunctions(pts, faces) == 1
+    assert gate.count_tjunctions(pts, faces, tol=.0001) == 0
+    faces[1]["o"] = 42
+    assert gate.count_tjunctions(pts, faces) == 0
+
+
+def test_measurement_worker_includes_object_on_every_face():
+    source = gate._blender_measure_worker_source()
+    compile(source, "<worker>", "exec")
+    assert "for obj_idx, obj in enumerate(mesh_objs)" in source
+    assert '"o": obj_idx' in source
