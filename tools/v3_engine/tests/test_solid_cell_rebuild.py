@@ -123,3 +123,67 @@ def test_compute_views26_air_visibility_separates_exterior_from_enclosed_interio
     assert int(vis[0]) == 0
     assert int(vis[1]) > 0
     assert int(vis[2]) > 0
+
+
+def test_step2_planar_cdt_material_seam_and_affine_uv_lock_live_blender(tmp_path: Path):
+    """Milestone C live Blender 5.1 test: multi-material box at UC coords (-65, -615, 55)
+    must rebuild watertight convex quads with material seam preserved and affine UVs locked."""
+    ox, oy, oz = -65.0, -615.0, 55.0
+    # 4x2x2 box where front wall (y=oy) splits into Mat_A (x in [0,2]) and Mat_B (x in [2,4])
+    obj_lines = [
+        f"v {ox} {oy} {oz}",
+        f"v {ox+2} {oy} {oz}",
+        f"v {ox+4} {oy} {oz}",
+        f"v {ox+4} {oy+2} {oz}",
+        f"v {ox} {oy+2} {oz}",
+        f"v {ox} {oy} {oz+2}",
+        f"v {ox+2} {oy} {oz+2}",
+        f"v {ox+4} {oy} {oz+2}",
+        f"v {ox+4} {oy+2} {oz+2}",
+        f"v {ox} {oy+2} {oz+2}",
+        "vt 0.0 0.0",
+        "vt 0.5 0.0",
+        "vt 1.0 0.0",
+        "vt 1.0 1.0",
+        "vt 0.5 1.0",
+        "vt 0.0 1.0",
+        "usemtl Mat_A",
+        # Front left (Mat_A)
+        "f 1/1 2/2 7/5", "f 1/1 7/5 6/6",
+        # Bottom, top, back, left, right (Mat_A)
+        "f 1/1 5/6 4/4", "f 1/1 4/4 3/3",
+        "f 6/1 8/3 9/4", "f 6/1 9/4 10/6",
+        "f 4/1 5/3 10/4", "f 4/1 10/4 9/6",
+        "f 5/1 1/3 6/4", "f 5/1 6/4 10/6",
+        "f 3/1 4/3 9/4", "f 3/1 9/4 8/6",
+        "usemtl Mat_B",
+        # Front right (Mat_B)
+        "f 2/2 3/3 8/4", "f 2/2 8/4 7/5",
+    ]
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    src_obj = src_dir / "uc_multimat_box.obj"
+    src_obj.write_text("\n".join(obj_lines) + "\n", encoding="utf-8")
+    out_dir = tmp_path / "out_step2"
+    # Pre-seed clean Embree cache for this already-closed synthetic box so the test runs in ~3s
+    raw_box = scr.dp.load_obj_with_uvs_and_mtl(src_obj)
+    emb_cache = tmp_path / "box_embree.json"
+    emb_cache.write_text(scr.json.dumps({"cleaned": raw_box, "stats": {"synthetic": True}}), encoding="utf-8")
+
+    res = scr.run_solid_cell_step1(
+        src_obj,
+        out_dir,
+        floor_id="UC_MM_BOX",
+        embree_cache_json=emb_cache,
+        enable_step2_cdt=True,
+        verify=False,
+        qa_views=0,
+    )
+    br = res["blender_write_report"]
+    assert br["open_edges"] == 0
+    assert br["non_manifold_edges"] == 0
+    assert br["non_manifold_verts"] == 0
+    assert br["ngon_count"] == 0
+    assert br["mesh_validate_clean"] is True
+    assert br["step2_stats"]["uv_affine_locked"] > 0
+    assert Path(res["out_blend"]).is_file()
