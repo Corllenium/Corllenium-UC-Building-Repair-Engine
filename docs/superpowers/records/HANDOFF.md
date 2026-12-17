@@ -25,6 +25,10 @@ run the latest `.skp` of each file must be in `OBJ FIXED RESULT/` for the owner 
 
 ## 2. Current state (2026-09-26 00:15, written by the Claude controller)
 
+### 18 December 2026 - topological hardening verified; floor rejected
+
+Topological source hardening is committed locally as 577ef7d4 on feat/v3-codex-planar-fix and passes both required files: 38 passed in 138.54s. Captured real shell retains all 75,020 original vertex IDs and all 531 pinch groups; all 709,920 edges have incidence 2. Actual owner CLI produced blend, GLB, Stage4 JSON and 8 inspected QA PNGs in D:/SOFTWARE/AI TOOLS SETUP/python-runtime/gym4f-real-smoke-out; exit 1, engine 1372.34s. Candidate is REJECTED: Stage4/Guard26 fail, although exterior hard rule passes (holes 0, fragment_removed 0). Final face_count 368,583; slivers 115; cracks/T-junctions 59,045; coplanar edges 103,544; flicker 40; hidden_inside 45,687; open/non-manifold edges 0. See [complete measured report](2026-12-18-v3-real-mesh-hardening.md) for all 12 rows, all Guard26 totals, visuals and remaining exact-zero/quality blockers. Source checkpoint only; no accepted floor, push, merge or publication.
+
 ### 18 December 2026 — V3 planar Tasks 2–3 desktop review
 
 Scoped changes on feat/v3-codex-planar-fix preserve oriented source charts, resolve coplanar overlaps deterministically, refine shared edges conformally, and restrict Blender quads to full affine UV agreement. Final V3 suite: 164 passed, 2 pre-existing Stage 2 pilot failures; all 20 scoped tests passed. Synthetic court and bleachers pass guard26; nonzero torn-seam diagnostics and dense court triangulation remain explicitly reported. No real GYM validation, merge or push. See [review record](2026-12-18-v3-planar-fix-review.md) for exact output, all 12 rows and artifact paths.

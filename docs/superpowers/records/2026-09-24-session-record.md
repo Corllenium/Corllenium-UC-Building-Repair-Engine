@@ -317,9 +317,9 @@ is not a hang; other sessions edit this same working tree, so workers use their 
 branch and the controller merges; describe the work inline in agent prompts; run API tests only when
 no other session is (they drop the shared test database).
 
-### 2026-10-19 — STAGING-ENGINE-2-3 (codex-sol)
+### 2026-10-19 ï¿½ STAGING-ENGINE-2-3 (codex-sol)
 
-Claimed owner-requested MAIN INFRA floors 2–3 engine run. Export complete: 53,605 and 58,216 triangles. Repair pending. See STAGING-ENGINE-2-3-report.md; obsolete --stage-failed replaced by equivalent default staging.
+Claimed owner-requested MAIN INFRA floors 2ï¿½3 engine run. Export complete: 53,605 and 58,216 triangles. Repair pending. See STAGING-ENGINE-2-3-report.md; obsolete --stage-failed replaced by equivalent default staging.
 
 STAGING-ENGINE-2-3 progress, 2026-10-19 20:05 +08:00: runner tests 26 passed; floor 2 fragment ray verification reached round 52, 755 initial units. Automatic artifact and headless Blender readback verifier queued. Recovery details in STAGING-ENGINE-2-3-report.md; no floor pass claimed.
 
@@ -1599,3 +1599,25 @@ Fresh process checks at17:23Z authenticated existing4F E5 worker47644,birth15:39
 ### 18 December 2026 â€” V3 planar Tasks 2â€“3 desktop review
 
 Scoped changes on feat/v3-codex-planar-fix preserve oriented source charts, resolve coplanar overlaps deterministically, refine shared edges conformally, and restrict Blender quads to full affine UV agreement. Final V3 suite: 164 passed, 2 pre-existing Stage 2 pilot failures; all 20 scoped tests passed. Synthetic court and bleachers pass guard26; nonzero torn-seam diagnostics and dense court triangulation remain explicitly reported. No real GYM validation, merge or push. See [review record](2026-12-18-v3-planar-fix-review.md) for exact output, all 12 rows and artifact paths.
+
+
+### 18 December 2026 - real GYM planar hardening in progress
+
+Owner-requested follow-up on feat/v3-codex-planar-fix. Baseline a339f8d9 reproduces the real Degenerate supporting plane crash in 117.321s. Captured 151,520 shell triangles, 294 below cutoff (291 finite, 3 exactly collinear); all input shell edges have incidence two. Added red/green regressions for exact degeneracy, singular global UV solves, distance bins, colliding rounded plane keys, mixed line/polygon contacts and boundary noding. A checkpoint of the required two-file suite passed 26 tests; subsequent changes are still under verification. Real CDT/reconstruction is not accepted; no Stage 4 report or final model exists yet. A proposed unmatched-region area-cutoff change is held by automatic approval review pending owner permission; it has not been applied. See 2026-12-18-v3-real-mesh-hardening.md. No commit, push or merge for this follow-up.
+
+
+### 18 December 2026 - real GYM planar hardening blocked
+
+Owner-requested follow-up on feat/v3-codex-planar-fix remains UNCOMMITTED at a339f8d9. Current required tests: 28 passed, 1 failed in 119.99s. The failing unmatched-micro-surface test depends on a cutoff change rejected by automatic approval review; owner approval is pending and the change is unapplied. Full real GYM_Floor_4F CLI exited 1 after 275.223s with Planar subdivision changed closed-shell edge incidence. No blend, GLB, Stage 4 report or QA images were produced; all 12 Dashboard rows, guard26 totals and final quality metrics remain unmeasured. Exact-coordinate identification alone changes the original manifold edge incidence to 647 four-face edges, 12 six-face edges and 2 eight-face edges, demonstrating the need to retain shell topology through planar subdivision. Source OBJ/MTL/cache hashes are unchanged. See [real-mesh hardening record](2026-12-18-v3-real-mesh-hardening.md). No commit, push or merge.
+
+
+## 18 December 2026 - owner-approved topological ownership
+
+Owner approved retention of all positive-area regions and requested topological patch/edge ownership. Implemented original vertex IDs, edge-connected coplanar patches, uniform-patch fast path, per-edge splits, patch-local interior vertices and topological refinement. First mandatory two-file checkpoint: 31 passed, exit 0 (113.417s wall time). Real replay reached a polygon-hole noding defect; extracted regression fails as expected and the polygon-wide corner fix is under verification. No real-floor acceptance or commit yet.
+
+
+## 18 December 2026 - actual GYM export and failed Stage4
+
+Topological source hardening on feat/v3-codex-planar-fix now passes both required files: 38 passed in 138.54s. Captured real shell retains all 75,020 original vertex IDs and all 531 pinch groups; all 709,920 edges have incidence 2. Actual owner CLI produced blend, GLB, Stage4 JSON and 8 inspected QA PNGs in D:/SOFTWARE/AI TOOLS SETUP/python-runtime/gym4f-real-smoke-out; exit 1, engine 1372.34s. Candidate is REJECTED: Stage4/Guard26 fail, although exterior hard rule passes (holes 0, fragment_removed 0). Final face_count 368,583; slivers 115; cracks/T-junctions 59,045; coplanar edges 103,544; flicker 40; hidden_inside 45,687; open/non-manifold edges 0. See [complete measured report](2026-12-18-v3-real-mesh-hardening.md) for all 12 rows, all Guard26 totals, visuals and remaining exact-zero/quality blockers. Source checkpoint only; no accepted floor, push, merge or publication.
+
+Local source/test commit: 577ef7d4. Input hashes and tested code bytes rechecked unchanged. Source hardening is separate from rejected floor acceptance. No push or merge.
