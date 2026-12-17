@@ -22,9 +22,10 @@ from typing import Any, Sequence
 from . import blender_quad_uv_transfer as stage3
 from . import blender_solid_gen as stage2
 from . import blueprint_extractor as stage1
+from . import direct_preserve_v3 as direct_preserve
 from . import verify_zero_error as stage4
 
-RUNNER_VERSION = "v3.1.0-pure-blender"
+RUNNER_VERSION = "v3.2.0-pure-blender-preserve"
 
 
 def _export_consumer_glb(
@@ -78,9 +79,16 @@ def run_floor_pipeline(
     qa_views: int = 8,
     create_stash: bool = False,
     export_glb: bool = False,
+    mode: str = "schematic",
     blender_bin: str | pathlib.Path | None = None,
 ) -> dict[str, Any]:
-    """Run full Pure Blender 5.1 Engine V3 pipeline (Stages 1 -> 2 -> 3 -> 4) on one floor."""
+    """Run full Pure Blender 5.1 Engine V3 pipeline on one floor.
+
+    Modes:
+      - ``"preserve"``: Direct Geometry- & Original-UV-Preserving Engine V3 (zero facade/window/
+        doorway/texture deletion; Embree buried-cavity purge + UV-safe quad merge + MESHmachine).
+      - ``"schematic"``: Stage 1 blueprint -> Stage 2 MANIFOLD solid prisms -> Stage 3 UVs -> Stage 4.
+    """
     t_start = time.perf_counter()
     src_p = pathlib.Path(source_obj).resolve()
     if not src_p.exists():
@@ -89,6 +97,65 @@ def run_floor_pipeline(
     out_p = stage2.check_protected_output_path(out_dir, read_only_source=src_p)
     out_p.mkdir(parents=True, exist_ok=True)
     fid = floor_id or src_p.stem.replace(".v2", "")
+
+    if mode == "preserve":
+        qa_dir = out_p / "qa_pngs"
+        stage4_report_path = out_p / f"{fid}.stage4.report.json"
+        pres = direct_preserve.run_direct_preserve_floor(
+            src_p,
+            out_p,
+            floor_id=fid,
+            blender_bin=blender_bin,
+        )
+        t4 = time.perf_counter()
+        s4_report = stage4.verify_floor_blend(
+            pres["out_blend"],
+            source_obj=src_p,
+            expected_sha256=pres["blender_report"].get("packed_image_sha256") or None,
+            qa_render_dir=qa_dir if qa_views > 0 else None,
+            qa_views=qa_views,
+            report_out=stage4_report_path,
+            blender_exe=str(stage2.find_blender_bin(blender_bin)),
+        )
+        t4_s = round(time.perf_counter() - t4, 2)
+        glb_info = (
+            _export_consumer_glb(pathlib.Path(pres["out_blend"]), out_p / f"{fid}.engine_v3.glb", blender_bin=blender_bin)
+            if export_glb
+            else None
+        )
+        summary = {
+            "runner_version": RUNNER_VERSION,
+            "mode": "preserve",
+            "floor_id": fid,
+            "source_obj": str(src_p),
+            "out_dir": str(out_p),
+            "all_passed": bool(s4_report.get("passed", False)),
+            "timings_s": {
+                "embree": pres["timings_s"]["embree_s"],
+                "blender": pres["timings_s"]["blender_s"],
+                "stage4": t4_s,
+                "total": round(time.perf_counter() - t_start, 2),
+            },
+            "artifacts": {
+                "preserve_blend": pres["out_blend"],
+                "stage4_report": str(stage4_report_path),
+                "qa_pngs": s4_report.get("diagnostics", {}).get("qa_pngs", []),
+                "consumer_glb": glb_info,
+            },
+            "embree_stats": pres["embree_stats"],
+            "blender_report": {k: v for k, v in pres["blender_report"].items() if k != "packed_image_sha256"},
+            "stage2_passed": True,
+            "stage3_passed": bool(pres["blender_report"].get("mesh_validate_clean", False)),
+            "stage4_passed": bool(s4_report.get("passed", False)),
+            "stage4_failures": s4_report.get("failures", []),
+            "stage4_pending": s4_report.get("pending", []),
+            "stage4_metrics": s4_report.get("metrics", {}),
+            "stage4_diagnostics": {
+                k: v for k, v in (s4_report.get("diagnostics") or {}).items() if k != "qa_pngs"
+            },
+        }
+        (out_p / f"{fid}.v3_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        return summary
 
     bp_path = out_p / f"{fid}.blueprint.json"
     stage2_blend = out_p / f"{fid}.stage2.blend"
@@ -204,6 +271,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--qa-views", type=int, default=8, help="Number of Stage 4 Backface-Culled QA views (0..8).")
     parser.add_argument("--create-stash", action="store_true", help="Also create MESHmachine orig_reference stash.")
     parser.add_argument("--export-glb", action="store_true", help="Export consumer-only Y-UP GLB after Stage 4.")
+    parser.add_argument(
+        "--mode",
+        choices=("preserve", "schematic"),
+        default="preserve",
+        help="Pipeline mode: 'preserve' (default, 100%% original facade & UV preservation) or 'schematic' (Stage 1/2 prisms).",
+    )
     parser.add_argument("--blender-bin", help="Explicit Blender 5.1 binary path.")
     args = parser.parse_args(argv)
 
@@ -214,6 +287,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         qa_views=args.qa_views,
         create_stash=args.create_stash,
         export_glb=args.export_glb,
+        mode=args.mode,
         blender_bin=args.blender_bin,
     )
     print(json.dumps({

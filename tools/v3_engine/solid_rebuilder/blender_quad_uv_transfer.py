@@ -139,6 +139,7 @@ create_stash_flag = bool(cfg.get("create_stash", True))
 qa_render_dir = pathlib.Path(cfg["qa_render_dir"]) if cfg.get("qa_render_dir") else None
 qa_views = int(cfg.get("qa_views", 8))
 sharp_deg = float(cfg.get("sharp_deg", 25.0))
+preserve_existing_uvs = bool(cfg.get("preserve_existing_uvs", False))
 
 mm_loaded = False
 try:
@@ -312,6 +313,10 @@ for obj in mesh_objs:
     up = Vector((0.0, 0.0, 1.0))
 
     for f in bm.faces:
+        if preserve_existing_uvs:
+            cur_uvs = [(float(lp[uv_layer].uv.x), float(lp[uv_layer].uv.y)) for lp in f.loops]
+            if abs(_uv_signed_area(cur_uvs)) > 1e-10:
+                continue
         wn = (rot3 @ f.normal)
         if wn.length < 1e-9:
             wn = Vector((0.0, 0.0, 1.0))
@@ -527,6 +532,7 @@ def run_blender_quad_uv_transfer(
     qa_render_dir: str | pathlib.Path | None = None,
     qa_views: int = 8,
     sharp_deg: float = 25.0,
+    preserve_existing_uvs: bool = False,
     blender_exe: str = BLENDER_EXE,
 ) -> dict[str, Any]:
     """Run Stage 3 Pure Blender 5.1 + MESHmachine 0.21.1 texture/UV/QA pass on `src_blend`."""
@@ -563,6 +569,7 @@ def run_blender_quad_uv_transfer(
             "qa_render_dir": str(pathlib.Path(qa_render_dir).resolve()) if qa_render_dir else None,
             "qa_views": int(qa_views),
             "sharp_deg": float(sharp_deg),
+            "preserve_existing_uvs": bool(preserve_existing_uvs),
         }
         cfg_json.write_text(json.dumps(cfg_payload, indent=2), encoding="utf-8")
 

@@ -35,7 +35,13 @@ _RUNNER_EXPORTS = {
     "run_floor_pipeline",
 }
 
-__all__ = sorted(_STAGE1_EXPORTS | _STAGE2_EXPORTS | _RUNNER_EXPORTS)
+_PRESERVE_EXPORTS = {
+    "PRESERVE_VERSION",
+    "load_obj_with_uvs_and_mtl",
+    "run_direct_preserve_floor",
+}
+
+__all__ = sorted(_STAGE1_EXPORTS | _STAGE2_EXPORTS | _RUNNER_EXPORTS | _PRESERVE_EXPORTS)
 
 
 def __getattr__(name: str):
@@ -51,4 +57,8 @@ def __getattr__(name: str):
         from . import run_floor_v3
 
         return getattr(run_floor_v3, name)
+    if name in _PRESERVE_EXPORTS:
+        from . import direct_preserve_v3
+
+        return getattr(direct_preserve_v3, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
