@@ -2437,7 +2437,9 @@ def _run_in_blender(args: argparse.Namespace) -> int:
             z_levels = sorted(set(raw_z))
 
         created_objs: list[bpy.types.Object] = []
-        for ci, comp in enumerate(comps):
+        for ci, comp_raw in enumerate(comps):
+            # Detach 2D pinch vertices so valid wall/slab footprints are never silently dropped as non-manifold!
+            comp_pts, comp = _detach_pinch_vertices_2d(pts2, comp_raw)
             ec: collections.Counter[tuple[int, int]] = collections.Counter()
             for a, b, c in comp:
                 for u, v in ((a, b), (b, c), (c, a)):
@@ -2451,7 +2453,7 @@ def _run_in_blender(args: argparse.Namespace) -> int:
             bm_p = bmesh.new()
             used_v = {v for t in comp for v in t}
             ring_v = {
-                zl: {vi: bm_p.verts.new(Vector((ox + pts2[vi][0], oy + pts2[vi][1], zl))) for vi in used_v}
+                zl: {vi: bm_p.verts.new(Vector((ox + comp_pts[vi][0], oy + comp_pts[vi][1], zl))) for vi in used_v}
                 for zl in z_levels
             }
             for a, b, c in comp:
@@ -2477,8 +2479,8 @@ def _run_in_blender(args: argparse.Namespace) -> int:
                 for u, v in dir_edges:
                     mi_s = side_mi
                     if wall_n_vec is not None and band_mats:
-                        ex = pts2[v][0] - pts2[u][0]
-                        ey = pts2[v][1] - pts2[u][1]
+                        ex = comp_pts[v][0] - comp_pts[u][0]
+                        ey = comp_pts[v][1] - comp_pts[u][1]
                         el = math.hypot(ex, ey)
                         if el > 1e-6:
                             dot = (ey / el) * wall_n_vec[0] + (-ex / el) * wall_n_vec[1]
@@ -2498,6 +2500,7 @@ def _run_in_blender(args: argparse.Namespace) -> int:
                 or any(len(e.link_faces) != 2 for e in bm_p.edges)
                 or any(not v.is_manifold for v in bm_p.verts)
             ):
+                dropped_prisms[0] += 1
                 bm_p.free()
                 continue
             me_tmp = bpy.data.meshes.new(f"_tmp_{p['id']}_c{ci}")
@@ -2510,16 +2513,189 @@ def _run_in_blender(args: argparse.Namespace) -> int:
             created_objs.append(obj_tmp)
         return created_objs
 
+    def _build_material_projector() -> Any:
+        """Build fast 6-orientation Blender C++ KDTree material projector from read-only source OBJ or bvh_cells."""
+        from mathutils.kdtree import KDTree
+
+        src_mat_to_idx: dict[str, int] = {}
+        for slot_rec in bp.get("material_slots") or []:
+            sn = str(slot_rec.get("slot_name") or "")
+            sm = str(slot_rec.get("source_material") or "")
+            if sn in s2i:
+                src_mat_to_idx[sn] = s2i[sn]
+                if sm:
+                    src_mat_to_idx[sm] = s2i[sn]
+
+        # 6 cardinal orientation buckets: 0=-X, 1=+X, 2=-Y, 3=+Y, 4=-Z, 5=+Z
+        bucket_pts: list[list[tuple[Vector, int]]] = [[] for _ in range(6)]
+
+        def _orient_bucket(nx_: float, ny_: float, nz_: float) -> int:
+            ax, ay, az = abs(nx_), abs(ny_), abs(nz_)
+            if ax >= ay and ax >= az:
+                return 1 if nx_ >= 0.0 else 0
+            if ay >= ax and ay >= az:
+                return 3 if ny_ >= 0.0 else 2
+            return 5 if nz_ >= 0.0 else 4
+
+        src_obj_raw = bp.get("read_only_source")
+        src_obj_p = pathlib.Path(str(src_obj_raw)) if src_obj_raw else None
+        used_source_obj = False
+        if src_obj_p is not None and src_obj_p.is_file() and src_obj_p.suffix.lower() == ".obj":
+            try:
+                raw_verts: list[tuple[float, float, float]] = []
+                raw_faces: list[tuple[int, int, int, int]] = []
+                cur_mi = -1
+                with src_obj_p.open("r", encoding="utf-8", errors="ignore") as fh:
+                    for line in fh:
+                        if line.startswith("v "):
+                            parts = line.split()
+                            if len(parts) >= 4:
+                                raw_verts.append((float(parts[1]), float(parts[2]), float(parts[3])))
+                        elif line.startswith("usemtl "):
+                            mname = line[7:].strip()
+                            cur_mi = src_mat_to_idx.get(mname, -1)
+                        elif line.startswith("f ") and cur_mi >= 0:
+                            toks = line[2:].split()
+                            if len(toks) >= 3:
+                                idxs: list[int] = []
+                                for tok in toks:
+                                    vi = int(tok.split("/")[0])
+                                    idxs.append(vi - 1 if vi > 0 else len(raw_verts) + vi)
+                                v0i = idxs[0]
+                                for k in range(1, len(idxs) - 1):
+                                    raw_faces.append((v0i, idxs[k], idxs[k + 1], cur_mi))
+                if raw_verts and raw_faces:
+                    # Auto-detect Y-up vs Z-up against blueprint world_bbox
+                    xs = [p[0] for p in raw_verts]
+                    ys = [p[1] for p in raw_verts]
+                    zs = [p[2] for p in raw_verts]
+                    use_yup_to_zup = False
+                    if wb_min is not None and wb_max is not None:
+                        d_same = abs(min(ys) - wb_min[1]) + abs(min(zs) - wb_min[2])
+                        d_rot = abs(-max(zs) - wb_min[1]) + abs(min(ys) - wb_min[2])
+                        use_yup_to_zup = d_rot + 0.5 < d_same
+                    elif bp.get("axis_normalized") == "y_up_to_z_up":
+                        use_yup_to_zup = True
+                    vecs = [
+                        Vector((p[0], -p[2], p[1])) if use_yup_to_zup else Vector((p[0], p[1], p[2]))
+                        for p in raw_verts
+                    ]
+                    n_v = len(vecs)
+                    for i0, i1, i2, mi in raw_faces:
+                        if not (0 <= i0 < n_v and 0 <= i1 < n_v and 0 <= i2 < n_v):
+                            continue
+                        p0, p1, p2 = vecs[i0], vecs[i1], vecs[i2]
+                        cr = (p1 - p0).cross(p2 - p0)
+                        cl = cr.length
+                        if cl <= 1e-10:
+                            continue
+                        b = _orient_bucket(cr.x / cl, cr.y / cl, cr.z / cl)
+                        ctr = (p0 + p1 + p2) * (1.0 / 3.0)
+                        bucket_pts[b].append((ctr, mi))
+                        bucket_pts[b].append((p0 * 0.8 + ctr * 0.2, mi))
+                        bucket_pts[b].append((p1 * 0.8 + ctr * 0.2, mi))
+                        bucket_pts[b].append((p2 * 0.8 + ctr * 0.2, mi))
+                    used_source_obj = any(bucket_pts)
+            except Exception:
+                used_source_obj = False
+
+        if not used_source_obj:
+            bvh_cells = (bp.get("material_zones") or {}).get("bvh_cells") or []
+            for cell in bvh_cells:
+                mi = s2i.get(str(cell.get("material_slot") or ""), -1)
+                if mi < 0:
+                    continue
+                bmin_c = cell.get("bbox_min") or [0.0, 0.0, 0.0]
+                bmax_c = cell.get("bbox_max") or bmin_c
+                ctr = Vector(
+                    (
+                        0.5 * (float(bmin_c[0]) + float(bmax_c[0])),
+                        0.5 * (float(bmin_c[1]) + float(bmax_c[1])),
+                        0.5 * (float(bmin_c[2]) + float(bmax_c[2])),
+                    )
+                )
+                nb = str(cell.get("normal_bucket") or "")
+                if nb == "up":
+                    bucket_pts[5].append((ctr, mi))
+                elif nb == "down":
+                    bucket_pts[4].append((ctr, mi))
+                elif nb == "wall_x":
+                    bucket_pts[0].append((ctr, mi))
+                    bucket_pts[1].append((ctr, mi))
+                elif nb == "wall_y":
+                    bucket_pts[2].append((ctr, mi))
+                    bucket_pts[3].append((ctr, mi))
+                else:
+                    for b in range(4):
+                        bucket_pts[b].append((ctr, mi))
+
+        trees: list[tuple[Any, list[int]] | None] = []
+        for b in range(6):
+            pts_b = bucket_pts[b]
+            if not pts_b:
+                trees.append(None)
+                continue
+            kd = KDTree(len(pts_b))
+            mats_b: list[int] = []
+            for idx_k, (pt_k, mi_k) in enumerate(pts_b):
+                kd.insert(pt_k, idx_k)
+                mats_b.append(mi_k)
+            kd.balance()
+            trees.append((kd, mats_b))
+
+        def _project_bm(bm_target: Any) -> int:
+            changed_c = 0
+            bm_target.normal_update()
+            for f in bm_target.faces:
+                fn = f.normal
+                if fn.length <= 1e-9:
+                    continue
+                fn_u = fn.normalized()
+                b = _orient_bucket(fn_u.x, fn_u.y, fn_u.z)
+                entry = trees[b]
+                if entry is None:
+                    continue
+                kd, mats_b = entry
+                ctr = f.calc_center_median()
+                # Strict coplanar match (<= 3.5 cm along face normal, <= 20 cm total) so wall top caps
+                # never steal dark-green exterior trim from adjacent lower/offset ledges (zero sawtooth!).
+                votes: dict[int, int] = {}
+                sample_pts = [ctr]
+                if len(f.verts) >= 3:
+                    for v_f in f.verts:
+                        sample_pts.append(ctr * 0.65 + v_f.co * 0.35)
+                for sp in sample_pts:
+                    for hit_co, idx_hit, dist in kd.find_n(sp, 4):
+                        if dist > 0.22:
+                            break
+                        if abs((hit_co - sp).dot(fn_u)) <= 0.035:
+                            mi_h = mats_b[idx_hit]
+                            votes[mi_h] = votes.get(mi_h, 0) + 1
+                            break
+                if votes:
+                    best_mi, best_v = max(votes.items(), key=lambda kv: kv[1])
+                    # Require strong majority (>= 60% of voted samples) to switch material cleanly
+                    if best_mi != f.material_index and best_v * 5 >= 3 * sum(votes.values()):
+                        f.material_index = best_mi
+                        changed_c += 1
+            return changed_c
+
+        return _project_bm
+
+    dropped_prisms = [0]
     temp_prism_objs: list[bpy.types.Object] = []
     for p in all_prisms:
         temp_prism_objs.extend(_build_clean_prism_objects(p))
 
+    mat_projector = _build_material_projector()
     unified_bm, manifold_stats = _mpr.union_and_remesh_prisms(
         temp_prism_objs,
         clip_convex_fn=_clip_convex_polygons_2d,
         signed_area_fn=_signed_area_2d,
         is_strictly_convex_quad_fn=_is_strictly_convex_quad_2d,
+        material_projector_fn=mat_projector,
     )
+    manifold_stats["dropped_prisms"] = dropped_prisms[0]
 
     # Remove all temporary source prism objects & meshes cleanly before saving `.blend`
     for tmp_obj in temp_prism_objs:

@@ -1197,6 +1197,83 @@ def _split_sliver_region_boundaries(bm: Any, *, max_len: float = 0.45) -> tuple[
     return splits, touched
 
 
+def _purge_nested_void_shells(bm: Any) -> tuple[int, int]:
+    """Delete closed negative-volume internal void cavities strictly inside a positive outer shell.
+
+    Any open room/doorway is topologically connected to the positive outer shell (`vol6 > 0`),
+    whereas an airtight sealed hollow wall chase/shaft produced by MANIFOLD Union is a
+    disconnected closed shell with `vol6 < -1e-6` strictly inside a larger positive shell.
+    Removing these closed void shells leaves 0 open edges, 0 non-manifold edges, and 0 exterior
+    changes while making sealed wall chases 100% solid (eliminating buried cavity trash).
+    """
+    bm.faces.index_update()
+    bm.faces.ensure_lookup_table()
+    visited: set[int] = set()
+    shells: list[tuple[float, tuple[float, float, float], tuple[float, float, float], list[Any]]] = []
+    for f in bm.faces:
+        if f.index in visited:
+            continue
+        comp: list[Any] = []
+        st = [f]
+        visited.add(f.index)
+        while st:
+            cur = st.pop()
+            comp.append(cur)
+            for e in cur.edges:
+                for nb in e.link_faces:
+                    if nb.index not in visited:
+                        visited.add(nb.index)
+                        st.append(nb)
+        if not comp or any(len(e.link_faces) != 2 for cf in comp for e in cf.edges):
+            continue
+        c_pts = [v.co for cf in comp for v in cf.verts]
+        if not c_pts:
+            continue
+        origin = c_pts[0]
+        vol6 = 0.0
+        for cf in comp:
+            vs = [v.co - origin for v in cf.verts]
+            v0 = vs[0]
+            for i in range(1, len(vs) - 1):
+                vol6 += v0.dot(vs[i].cross(vs[i + 1]))
+        xs = [float(p.x) for p in c_pts]
+        ys = [float(p.y) for p in c_pts]
+        zs = [float(p.z) for p in c_pts]
+        shells.append((vol6, (min(xs), min(ys), min(zs)), (max(xs), max(ys), max(zs)), comp))
+
+    pos_shells = [s for s in shells if s[0] > 1e-6]
+    if not pos_shells:
+        return 0, 0
+
+    eps = 1e-3
+    to_remove: list[Any] = []
+    removed_shells = 0
+    for vol6, bmin, bmax, comp in shells:
+        if vol6 >= -1e-6:
+            continue
+        inside_pos = any(
+            p_vol > abs(vol6)
+            and bmin[0] >= p_min[0] - eps
+            and bmin[1] >= p_min[1] - eps
+            and bmin[2] >= p_min[2] - eps
+            and bmax[0] <= p_max[0] + eps
+            and bmax[1] <= p_max[1] + eps
+            and bmax[2] <= p_max[2] + eps
+            for p_vol, p_min, p_max, _ in pos_shells
+        )
+        if inside_pos:
+            to_remove.extend(comp)
+            removed_shells += 1
+
+    if to_remove:
+        for cf in to_remove:
+            if cf.is_valid:
+                bm.faces.remove(cf)
+        _clean_orphans(bm)
+        bm.normal_update()
+    return removed_shells, len(to_remove)
+
+
 def _ensure_outward_shells(bm: Any) -> None:
     """Guarantee every closed connected shell has strictly positive signed volume (outward normals)."""
     import bmesh
@@ -1293,6 +1370,7 @@ def union_and_remesh_prisms(
     clip_convex_fn: Callable[[list[tuple[float, float]], list[tuple[float, float]]], list[tuple[float, float]]],
     signed_area_fn: Callable[[list[tuple[float, float]]], float],
     is_strictly_convex_quad_fn: Callable[..., bool],
+    material_projector_fn: Callable[[Any], int] | None = None,
 ) -> tuple[Any, dict[str, int]]:
     """Run Blender 5.1 MANIFOLD Boolean Union + Kiss Cancellation + Planar CDT + Zero-Sliver + Zero-TJ + Greedy Merge.
 
@@ -1336,6 +1414,7 @@ def union_and_remesh_prisms(
     _clean_orphans(bm)
     bm.normal_update()
 
+    void_shells_purged, void_faces_purged = _purge_nested_void_shells(bm)
     kiss_resolved = cancel_kissing_faces(bm, clip_convex_fn, signed_area_fn)
     tj_pre = split_tjunction_edges(bm)
     ok0, skip0 = _remesh_planar_regions(bm, is_strictly_convex_quad_fn, max_steiner_passes=1)
@@ -1368,16 +1447,36 @@ def union_and_remesh_prisms(
         if _ng:
             _remesh_planar_regions(bm, is_strictly_convex_quad_fn, seed_faces=_ng, max_steiner_passes=2)
         _triangulate_nonconvex_or_ngon(bm)
+        _sl_c = [f for f in bm.faces if _is_sliver_face(f)]
+        if _sl_c:
+            if len(_sl_c) <= 64 and len(bm.faces) <= 25000:
+                crease_splits += _clear_slivers()
+            else:
+                _remesh_planar_regions(bm, is_strictly_convex_quad_fn, seed_faces=_sl_c, max_steiner_passes=3)
+                _triangulate_nonconvex_or_ngon(bm)
         merged += greedy_convex_quad_merge(bm)
 
     # Triangulate any residual >4-gon or non-convex 4-gon safely without creating non-manifold edges
     _triangulate_nonconvex_or_ngon(bm)
+    # Remove ONLY true zero-area degenerate micro-edges (< 0.01 mm) so manifold edges never open
+    has_degen = any(f.calc_area() < 1e-8 for f in bm.faces)
+    if has_degen:
+        bmesh.ops.dissolve_degenerate(bm, dist=1e-5, edges=list(bm.edges))
+        _triangulate_nonconvex_or_ngon(bm)
+        merged += greedy_convex_quad_merge(bm)
+    # Project exact source materials onto clean post-remesh quads/tris (zero sawtooth diagonals, zero new slivers!)
+    mat_projected = int(material_projector_fn(bm)) if material_projector_fn is not None else 0
+    if mat_projected > 0:
+        merged += greedy_convex_quad_merge(bm)
     _clean_orphans(bm)
     bm.normal_update()
     _ensure_outward_shells(bm)
 
     stats = {
         "prism_count": len(prism_objs),
+        "void_shells_purged": void_shells_purged,
+        "void_faces_purged": void_faces_purged,
+        "mat_projected_faces": mat_projected,
         "kiss_resolved": kiss_resolved,
         "tj_splits_pre": tj_pre,
         "tj_splits_post": tj_post,
