@@ -357,3 +357,334 @@ def test_chart_touching_shell_only_at_an_edge_adds_no_surface():
                                       [f["uv"] for f in source["faces"]]+[None])
     assert np.all(labels < 12)
     _assert_closed_quality({"verts": v.tolist(), "faces": [{"v": row.tolist()} for row in t]})
+
+
+def test_degenerate_boolean_shell_faces_preserve_closed_surface():
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import subdivide_shell, _edge_counts
+    source = _box_payload(0, 0, 0, 1, 1, 1, ["wall"])
+    sv = np.asarray(source["verts"], dtype=float)
+    st = np.asarray([f["v"] for f in source["faces"]])
+    a, b, c = st[0]
+    for offset in (0., 1e-15):
+        midpoint = (sv[a] + sv[b]) / 2 + offset * (sv[c] - sv[a])
+        vv = np.vstack((sv, midpoint))
+        tt = np.vstack((st[1:], [[a, b, 8], [b, c, 8], [c, a, 8]]))
+        assert set(_edge_counts(tt).values()) == {2}
+        assert np.linalg.norm(np.cross(vv[b] - vv[a], vv[8] - vv[a])) <= 1e-14
+        v, t, labels, stats = subdivide_shell(
+            vv, tt, sv, st, [f["m"] for f in source["faces"]],
+            [f["uv"] for f in source["faces"]])
+        assert set(_edge_counts(t).values()) == {2}
+        assert np.all(labels >= 0)
+        p = v[t]
+        areas = np.linalg.norm(np.cross(p[:, 1]-p[:, 0], p[:, 2]-p[:, 0]), axis=1) / 2
+        np.testing.assert_allclose(areas.sum(), 6., atol=1e-12)
+        assert np.all(areas > 0)
+        np.testing.assert_allclose(v.min(axis=0), sv.min(axis=0), atol=1e-12)
+        np.testing.assert_allclose(v.max(axis=0), sv.max(axis=0), atol=1e-12)
+
+
+def test_degenerate_source_uv_chart_does_not_poison_valid_surface():
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import subdivide_shell, _edge_counts
+    source = _box_payload(0, 0, 0, 1, 1, 1, ["wall"])
+    vv = np.asarray(source["verts"], dtype=float)
+    tt = np.asarray([f["v"] for f in source["faces"]])
+    sv = np.vstack((vv, [[0, 0, 1], [.5, .5, 1], [1, 1, 1]]))
+    st = np.vstack((tt, [[8, 9, 10]]))
+    uvs = [f["uv"] for f in source["faces"]] + [[[0, 0], [1, 0], [0, 1]]]
+    assert np.linalg.det(np.column_stack((sv[st[-1], :2], np.ones(3)))) == 0
+    v, t, labels, _ = subdivide_shell(vv, tt, sv, st, [0]*12+[1], uvs)
+    assert np.all((labels >= 0) & (labels < 12))
+    assert set(_edge_counts(t).values()) == {2}
+    p = v[t]
+    np.testing.assert_allclose(np.linalg.norm(np.cross(p[:, 1]-p[:, 0], p[:, 2]-p[:, 0]), axis=1).sum(), 12.)
+
+
+def test_plane_lookup_crosses_distance_floor_bin_boundary():
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import subdivide_shell, _edge_counts
+    for z in (.123456789, .1234567895):
+        source = _box_payload(0, 0, z, 1, 1, .2, ["wall"])
+        sv = np.asarray(source["verts"], dtype=float)
+        tt = np.asarray([f["v"] for f in source["faces"]])
+        shell = sv.copy()
+        shell[:, 2] -= 1e-13
+        v, t, labels, _ = subdivide_shell(shell, tt, sv, tt, [0]*len(tt),
+                                          [f["uv"] for f in source["faces"]])
+        assert np.all(labels >= 0)
+        assert set(_edge_counts(t).values()) == {2}
+
+
+def test_source_uv_solve_uses_local_coordinates_at_large_translation():
+    import pytest
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import subdivide_shell, _edge_counts
+    source = _box_payload(-1000005., 1000000., 0., 5., 5., 1., ["wall"])
+    vv = np.asarray(source["verts"], dtype=float)
+    tt = np.asarray([f["v"] for f in source["faces"]])
+    xy = np.array([[1e6, 1e6], [1e6+2, 1e6+2],
+                   [1e6+4, 1e6+4+np.spacing(1e6)]])
+    uv = np.array([[0., 0.], [1., 1.], [2., 2.]])
+    with pytest.raises(np.linalg.LinAlgError):
+        np.linalg.solve(np.column_stack((xy, np.ones(3))), uv)
+    points = np.column_stack((-xy[:, 1], xy[:, 0], np.ones(3)))
+    sv = np.vstack((vv, points))
+    st = np.vstack((tt, [[8, 9, 10]]))
+    v, t, labels, _ = subdivide_shell(
+        vv, tt, sv, st, [0]*12+[1], [f["uv"] for f in source["faces"]]+[uv])
+    assert np.all(labels >= 0)
+    assert set(_edge_counts(t).values()) == {2}
+
+
+def test_finite_micro_shell_keeps_every_surface_and_vertex():
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import subdivide_shell, _edge_counts
+    vv = np.array([[0., 0., 0.], [1e-8, 0., 0.], [0., 1e-8, 0.], [0., 0., 1e-8]])
+    tt = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]])
+    v, t, labels, _ = subdivide_shell(vv, tt, vv, tt, [0]*4, [None]*4)
+    assert set(_edge_counts(t).values()) == {2}
+    assert set(labels) == set(range(4))
+    assert len(t) == 4
+    for point in vv:
+        assert np.min(np.linalg.norm(v - point, axis=1)) < 1e-20
+
+
+def test_planar_intersection_keeps_polygons_and_ignores_line_point_contacts():
+    from shapely.geometry import GeometryCollection, LineString, Point, Polygon
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import _polygons
+    polygon = Polygon([(0, 0), (1, 0), (0, 1)])
+    contact = GeometryCollection([polygon, LineString([(2, 0), (3, 0)]), Point(4, 0)])
+    assert _polygons(contact) == [polygon]
+
+
+def test_rounded_plane_key_collision_keeps_distinct_supporting_planes():
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import subdivide_shell, _edge_counts
+    parts = []
+    for angle, offset in ((.3, 0.), (.3 + 1e-10, 1000.)):
+        box = _box_payload(0, offset, 0, 1, 1, 1, ["wall"])
+        rotation = np.array([[np.cos(angle), -np.sin(angle), 0.],
+                             [np.sin(angle), np.cos(angle), 0.], [0., 0., 1.]])
+        box["verts"] = (np.asarray(box["verts"]) @ rotation.T).tolist()
+        parts.append(box)
+    source = _combine_payloads(*parts)
+    vv = np.asarray(source["verts"])
+    tt = np.asarray([f["v"] for f in source["faces"]])
+    v, t, labels, _ = subdivide_shell(vv, tt, vv, tt, [0]*len(tt), [None]*len(tt))
+    assert set(_edge_counts(t).values()) == {2}
+    assert np.all(labels >= 0)
+    for point in vv:
+        assert np.min(np.linalg.norm(v - point, axis=1)) <= 1e-9
+
+
+def test_finite_micro_shell_without_chart_is_not_discarded():
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import subdivide_shell, _edge_counts
+    vv = np.array([[0., 0., 0.], [1e-8, 0., 0.], [0., 1e-8, 0.], [0., 0., 1e-8]])
+    tt = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]])
+    v, t, labels, _ = subdivide_shell(vv, tt, vv, [], [], [])
+    assert len(t) == 4
+    assert np.all(labels == -1)
+    assert set(_edge_counts(t).values()) == {2}
+    for point in vv:
+        assert np.min(np.linalg.norm(v - point, axis=1)) < 1e-20
+
+
+def test_noding_does_not_insert_existing_corners_on_other_edges():
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import subdivide_shell, _edge_counts
+    xy = np.array([[22.50000017142858, 22.33333309254942],
+                   [22.508144352347454, 22.33333309254942],
+                   [22.508144352347454, 22.323831548687014],
+                   [23., 21.74999999254942], [22.5, 22.33333329254942]])
+    vv = np.vstack([np.column_stack((xy, np.full(5, z))) for z in (0., .1)])
+    bottom = np.array([[0, 1, 2], [2, 3, 4], [4, 0, 2]])
+    triangles = bottom.tolist() + (bottom[:, ::-1] + 5).tolist()
+    for a in range(5):
+        b = (a + 1) % 5
+        triangles.extend([[a, a+5, b+5], [a, b+5, b]])
+    tt = np.asarray(triangles)
+    assert set(_edge_counts(tt).values()) == {2}
+    v, t, labels, _ = subdivide_shell(vv, tt, vv, tt, [0]*len(tt), [None]*len(tt))
+    assert set(_edge_counts(t).values()) == {2}
+    assert np.all(labels >= 0)
+    for point in vv:
+        assert np.min(np.linalg.norm(v - point, axis=1)) < 1e-12
+
+
+def test_kissing_solids_preserve_original_pinch_vertex_ids():
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import subdivide_shell, _edge_counts
+    for offset in ((.2, .2, .2), (.2, .2, 0.)):
+        source = _combine_payloads(_box_payload(0, 0, 0, .2, .2, .2, ["wall"]),
+                                   _box_payload(*offset, .2, .2, .2, ["wall"]))
+        vv = np.asarray(source["verts"])
+        tt = np.asarray([f["v"] for f in source["faces"]])
+        v, t, labels, stats = subdivide_shell(vv, tt, vv, tt, [0]*len(tt), [None]*len(tt))
+        assert set(_edge_counts(t).values()) == {2}
+        np.testing.assert_array_equal(v[:len(vv)], vv)
+        assert set(map(tuple, t)) == set(map(tuple, tt))
+        assert np.all(labels >= 0)
+        assert stats["patches_skipped"] == 12
+
+
+def test_sliver_refinement_never_welds_distinct_coincident_edges():
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import _VertexPool, _refine_long_slivers, _edge_counts
+    source = _combine_payloads(_box_payload(0, 0, 0, 2, .01, .01, ["wall"]),
+                               _box_payload(0, .01, .01, 2, .01, .01, ["wall"]))
+    vv = np.asarray(source["verts"])
+    tt = np.asarray([f["v"] for f in source["faces"]])
+    pool = _VertexPool(vv)
+    out, labels = _refine_long_slivers(pool, tt, list(range(len(tt))), max_passes=1)
+    np.testing.assert_array_equal(pool.points[:len(vv)], vv)
+    assert set(_edge_counts(out).values()) == {2}
+    first = {i for tri, label in zip(out, labels) if label < 12 for i in tri}
+    second = {i for tri, label in zip(out, labels) if label >= 12 for i in tri}
+    assert first.isdisjoint(second)
+
+
+def test_chart_splits_propagate_by_edge_id_at_kissing_solids():
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import subdivide_shell, _edge_counts
+    source = _combine_payloads(_box_payload(0, 0, 0, .2, .2, .2, ["wall"]),
+                               _box_payload(.2, .2, 0, .2, .2, .2, ["wall"]))
+    vv = np.asarray(source["verts"])
+    tt = np.asarray([f["v"] for f in source["faces"]])
+    sv, st, mats = vv.tolist(), [], []
+    for tri in tt:
+        if not np.all(vv[tri, 0] == .2):
+            st.append(tri.tolist())
+            mats.append(0)
+    for y0, reverse in ((0., False), (.2, True)):
+        for z0, z1, material in ((0., .08, 1), (.08, .2, 2)):
+            points = [[.2, y0, z0], [.2, y0+.2, z0], [.2, y0+.2, z1], [.2, y0, z1]]
+            if reverse:
+                points.reverse()
+            base = len(sv)
+            sv.extend(points)
+            st.extend([[base, base+1, base+2], [base, base+2, base+3]])
+            mats.extend([material, material])
+    v, t, labels, _ = subdivide_shell(vv, tt, sv, st, mats, [None]*len(st))
+    np.testing.assert_array_equal(v[:len(vv)], vv)
+    assert set(_edge_counts(t).values()) == {2}
+    split_ids = np.flatnonzero(np.linalg.norm(v - [.2, .2, .08], axis=1) < 1e-14)
+    assert len(split_ids) == 2, "Each kissing edge must own its own split vertex"
+    assert np.all(labels >= 0)
+    for tri, label in zip(t, labels):
+        p = v[tri]
+        if np.all(p[:, 0] == .2):
+            assert mats[label] == (1 if p[:, 2].mean() < .08 else 2)
+
+
+def test_uniform_chart_does_not_absorb_finite_unmatched_boundary_strip():
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import subdivide_shell, _edge_counts
+    source = _box_payload(0, 0, 0, .2, .2, .2, ["wall"])
+    vv = np.asarray(source["verts"])
+    tt = np.asarray([f["v"] for f in source["faces"]])
+    sv = np.vstack((vv, [[0., 0., .2], [.2-5e-10, 0., .2], [.2-5e-10, .2, .2], [0., .2, .2]]))
+    st = np.vstack(([tri for tri in tt if not np.all(vv[tri, 2] == .2)], [[8, 9, 10], [8, 10, 11]]))
+    v, t, labels, _ = subdivide_shell(vv, tt, sv, st, [0]*len(st), [None]*len(st))
+    assert set(_edge_counts(t).values()) == {2}
+    assert np.any(labels == -1)
+    p = v[t[labels == -1]]
+    area = np.linalg.norm(np.cross(p[:, 1]-p[:, 0], p[:, 2]-p[:, 0]), axis=1).sum()/2
+    np.testing.assert_allclose(area, .2*5e-10, rtol=1e-7, atol=0.)
+    np.testing.assert_array_equal(v[:len(vv)], vv)
+
+
+def test_oblique_chart_seams_share_original_edge_split_ids():
+    from scipy.spatial.transform import Rotation
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import subdivide_shell, _edge_counts
+    source = _box_payload(0, 0, 0, .2, .2, .2, ["wall"])
+    v = np.asarray(source["verts"])
+    t = np.asarray([f["v"] for f in source["faces"]])
+    sv, st, mats = v.tolist(), [], []
+    for tri in t:
+        if not (np.all(v[tri, 2] == .2) or np.all(v[tri, 1] == 0)):
+            st.append(tri.tolist())
+            mats.append(0)
+    for x0, x1, material in ((0., .08, 1), (.08, .2, 2)):
+        for points in ([[x0, 0, .2], [x1, 0, .2], [x1, .2, .2], [x0, .2, .2]],
+                       [[x0, 0, 0], [x1, 0, 0], [x1, 0, .2], [x0, 0, .2]]):
+            base = len(sv)
+            sv.extend(points)
+            st.extend([[base, base+1, base+2], [base, base+2, base+3]])
+            mats.extend([material, material])
+    rotation = Rotation.from_euler("xyz", [.371, .533, .219]).as_matrix()
+    for shift in (np.zeros(3), np.array([32.123456789, -17.7654321, .123456789])):
+        vv = v @ rotation.T + shift
+        source_verts = np.asarray(sv) @ rotation.T + shift
+        out, triangles, labels, _ = subdivide_shell(vv, t, source_verts, st, mats, [None]*len(st))
+        np.testing.assert_array_equal(out[:len(vv)], vv)
+        assert set(_edge_counts(triangles).values()) == {2}
+        from tools.v3_engine.solid_rebuilder.planar_surface_v3 import _plane
+        for points in out[triangles]:
+            _plane(points)
+
+
+def test_connected_coplanar_patch_preserves_pinches_linked_by_a_bridge():
+    import manifold3d as m3d
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import subdivide_shell, _edge_counts
+    dimensions = [(0, 0, 0, .2, .2, .1), (.2, .2, 0, .2, .2, .1),
+                  (0, .1, 0, .08, .24, .1), (0, .28, 0, .28, .08, .1)]
+    boxes = [_box_payload(*dims, ["wall"]) for dims in dimensions]
+    solids = [m3d.Manifold(m3d.Mesh64(vert_properties=np.asarray(box["verts"]),
+               tri_verts=np.asarray([f["v"] for f in box["faces"]], dtype=np.uint64))) for box in boxes]
+    solid = solids[0]
+    for other in solids[1:]:
+        solid = solid + other
+    mesh = solid.to_mesh64()
+    vv, tt = np.asarray(mesh.vert_properties)[:, :3], np.asarray(mesh.tri_verts)
+    assert len(np.unique(vv, axis=0)) < len(vv)
+    source = _combine_payloads(*boxes)
+    st = np.asarray([f["v"] for f in source["faces"]])
+    out, triangles, labels, _ = subdivide_shell(vv, tt, source["verts"], st,
+                                                np.repeat(np.arange(4), 12), [None]*len(st))
+    np.testing.assert_array_equal(out[:len(vv)], vv)
+    assert set(_edge_counts(triangles).values()) == {2}
+
+
+def test_exact_cell_triangulation_retains_collinear_boundary_nodes_without_zero_faces():
+    from fractions import Fraction
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import _VertexPool, _triangulate_cells
+    outer = [(Fraction(-1), Fraction(-1)), (Fraction(4), Fraction(-1)), (Fraction(-1), Fraction(4))]
+    ring = [(Fraction(0), Fraction(0)), (Fraction(2), Fraction(0)), (Fraction(2), Fraction(1)),
+            (Fraction(0), Fraction(1)), (Fraction(0), Fraction(1, 2))]
+    pool = _VertexPool([[float(x), float(y), 0.] for x, y in outer + ring])
+    points = dict(enumerate(outer + ring))
+    patch = {"cells": [{"tri": np.array([0, 1, 2]), "polygon": outer, "points": points,
+                        "rings": [(list(zip(range(3, 8), ring)), 7)]}]}
+    triangles, labels = _triangulate_cells(patch, pool)
+    p = np.asarray(pool.points)[triangles]
+    doubled_area = np.linalg.norm(np.cross(p[:, 1]-p[:, 0], p[:, 2]-p[:, 0]), axis=1)
+    assert np.all(doubled_area > 0)
+    assert doubled_area.sum() == 4
+    assert {i for tri in triangles for i in tri} == set(range(3, 8))
+    assert set(labels) == {7}
+
+
+def test_zero_length_new_edge_collapse_does_not_create_duplicate_faces():
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import _VertexPool, _collapse_zero_length_new_edges
+    pool = _VertexPool([[0., 0., 0.], [0., 0., 0.], [1., 0., 0.], [0., 1., 0.]])
+    triangles = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]
+    out, labels = _collapse_zero_length_new_edges(pool, triangles, range(4), 0)
+    assert len({tuple(sorted(tri)) for tri in out}) == len(out)
+    assert len(out) == 4
+
+
+def test_chart_splits_propagate_across_removed_zero_area_shell_cells():
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import subdivide_shell, _edge_counts, _plane
+    source = _box_payload(0, 0, 0, .2, .2, .2, ["wall"])
+    base = np.asarray(source["verts"])
+    tt = np.asarray([f["v"] for f in source["faces"]])
+    a, b, c = tt[0]
+    vv = np.vstack((base, (base[a]+base[b])/2))
+    shell = np.vstack((tt[1:], [[a,b,8],[b,c,8],[c,a,8]]))
+    sv, st, mats = base.tolist(), [], []
+    for tri in tt:
+        if not (np.all(base[tri, 2] == 0) or np.all(base[tri, 0] == 0)):
+            st.append(tri.tolist()); mats.append(0)
+    for side, split in ((False, .08), (True, .12)):
+        for y0, y1, material in ((0., split, 1), (split, .2, 2)):
+            points = ([[0.,y0,0.],[0.,y0,.2],[0.,y1,.2],[0.,y1,0.]] if side else
+                      [[0.,y0,0.],[0.,y1,0.],[.2,y1,0.],[.2,y0,0.]])
+            offset = len(sv); sv.extend(points)
+            st.extend([[offset,offset+1,offset+2],[offset,offset+2,offset+3]])
+            mats.extend([material,material])
+    out, triangles, labels, _ = subdivide_shell(vv, shell, sv, st, mats, [None]*len(st))
+    assert set(_edge_counts(triangles).values()) == {2}
+    np.testing.assert_array_equal(out[:len(vv)], vv)
+    for p in out[triangles]:
+        _plane(p)
