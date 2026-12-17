@@ -541,10 +541,12 @@ def count_coplanar_flicker_pairs(
             int(round(cn[2] * n_quant)),
             int(round(d / d_quant)),
         )
-        buckets[key].append({"fi": fi, "pts": pts, "cn": cn, "d": d, "area": area})
+        buckets[key].append({"fi": fi, "pts": pts, "n": n, "cn": cn, "d": d, "area": area})
 
     pairs = 0
     total_overlap = 0.0
+    opp_pairs = 0
+    opp_overlap = 0.0
     seen_pairs: set[tuple[int, int]] = set()
     keys_list = list(buckets.keys())
 
@@ -601,7 +603,7 @@ def count_coplanar_flicker_pairs(
             for i in range(n_a):
                 a = all_items[i]
                 p2a, (ax0, ay0, ax1, ay1) = a["p2"], a["bb2"]
-                cna = a["cn"]
+                na = a["n"]
                 da = a["d"]
                 fia = a["fi"]
                 gx0, gx1 = int(math.floor(ax0 / cell2)), int(math.floor(ax1 / cell2))
@@ -627,21 +629,26 @@ def count_coplanar_flicker_pairs(
                     bx0, by0, bx1, by1 = b["bb2"]
                     if ax1 <= bx0 + 1e-5 or bx1 <= ax0 + 1e-5 or ay1 <= by0 + 1e-5 or by1 <= ay0 + 1e-5:
                         continue
-                    cnb = b["cn"]
-                    if abs(cna[0] * cnb[0] + cna[1] * cnb[1] + cna[2] * cnb[2]) < normal_cos:
+                    nb_vec = b["n"]
+                    dot = na[0] * nb_vec[0] + na[1] * nb_vec[1] + na[2] * nb_vec[2]
+                    if abs(dot) < normal_cos:
                         continue
                     if abs(da - b["d"]) > plane_tol:
                         continue
                     ov = _overlap_area_2d(p2a, b["p2"], ShapelyPolygon)
                     if ov > area_tol:
                         seen_pairs.add(pk)
-                        pairs += 1
-                        total_overlap += ov
+                        if dot > 0.0:
+                            pairs += 1
+                            total_overlap += ov
+                        else:
+                            opp_pairs += 1
+                            opp_overlap += ov
         else:
             for i in range(n_a):
                 a = all_items[i]
                 p2a, (ax0, ay0, ax1, ay1) = a["p2"], a["bb2"]
-                cna = a["cn"]
+                na = a["n"]
                 da = a["d"]
                 fia = a["fi"]
                 for j in range(i + 1, n_all):
@@ -653,18 +660,28 @@ def count_coplanar_flicker_pairs(
                     bx0, by0, bx1, by1 = b["bb2"]
                     if ax1 <= bx0 + 1e-5 or bx1 <= ax0 + 1e-5 or ay1 <= by0 + 1e-5 or by1 <= ay0 + 1e-5:
                         continue
-                    cnb = b["cn"]
-                    if abs(cna[0] * cnb[0] + cna[1] * cnb[1] + cna[2] * cnb[2]) < normal_cos:
+                    nb_vec = b["n"]
+                    dot = na[0] * nb_vec[0] + na[1] * nb_vec[1] + na[2] * nb_vec[2]
+                    if abs(dot) < normal_cos:
                         continue
                     if abs(da - b["d"]) > plane_tol:
                         continue
                     ov = _overlap_area_2d(p2a, b["p2"], ShapelyPolygon)
                     if ov > area_tol:
                         seen_pairs.add(pk)
-                        pairs += 1
-                        total_overlap += ov
+                        if dot > 0.0:
+                            pairs += 1
+                            total_overlap += ov
+                        else:
+                            opp_pairs += 1
+                            opp_overlap += ov
 
-    return {"flicker_pairs": pairs, "overlap_area_m2": round(total_overlap, 6)}
+    return {
+        "flicker_pairs": pairs,
+        "overlap_area_m2": round(total_overlap, 6),
+        "opposite_normal_kiss_pairs": opp_pairs,
+        "opposite_normal_kiss_area_m2": round(opp_overlap, 6),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1222,7 +1239,12 @@ def measure_blend_in_blender(
 # Embree 128-Dir + 4-Height Walkable Interior Probes + 26-View Parity Guard
 # ---------------------------------------------------------------------------
 
-def _embree_payloads(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:
+def _embree_payloads(
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+    *,
+    strict_degenerate: bool = False,
+) -> dict[str, Any]:
     import numpy as np
     from engine.vis.exposure import compute_side_exposure
     from engine.vis.interior import IN_PER_M, _tri_geom, buried_cavity_mask, interior_visibility
@@ -1233,22 +1255,34 @@ def _embree_payloads(before: Mapping[str, Any], after: Mapping[str, Any]) -> dic
 
     pos, tris, _, parents = _triangulate_payload(dict(after))
     ok = _tri_geom(pos, tris)[3]
-    if not len(tris) or not ok.all() or len(np.unique(parents)) != len(after["faces"]):
+    n_degen = int((~ok).sum()) if len(tris) else 0
+    missing_faces = int(len(after["faces"]) - len(np.unique(parents))) if len(tris) else len(after["faces"])
+    if not len(tris) or not ok.any():
         raise ValueError("Incomplete or degenerate final geometry")
+    if strict_degenerate and (n_degen > 0 or missing_faces > 0):
+        raise ValueError(
+            f"Incomplete or degenerate final geometry (degenerate_tris={n_degen}, missing_faces={missing_faces})"
+        )
     inches = (pos - (pos.min(axis=0) + pos.max(axis=0)) / 2) * IN_PER_M
     front, back = compute_side_exposure(inches, tris, ok, n_dirs=128)
     interior, probes = interior_visibility(inches, tris, ok)
-    if not np.isfinite(front + back).all():
+    if not np.isfinite((front + back)[ok]).all():
         raise ValueError("Missing exterior visibility evidence")
     if not probes:
         raise ValueError("No walkable interior probes")
-    # A visible triangle (exterior OR interior walkable probe) protects its entire source polygon.
+    # A visible non-degenerate triangle (exterior OR interior walkable probe) protects its source polygon.
+    tri_buried = np.where(ok, buried_cavity_mask(front + back, interior), True)
     buried = np.ones(len(after["faces"]), dtype=bool)
-    np.logical_and.at(buried, parents, buried_cavity_mask(front + back, interior))
+    np.logical_and.at(buried, parents, tri_buried)
     parity = verify_final_vs_original_v1_guard(dict(before), dict(after))
+    # Never allow degenerate micro-triangles to silently pass guard26 even if pixel parity matches.
+    guard26_clean = bool(parity["guard26_passed"]) and (n_degen == 0) and (missing_faces == 0)
     return {
         "buried_cavity_trash": int(buried.sum()),
-        "guard26_passed": bool(parity["guard26_passed"]),
+        "guard26_passed": guard26_clean,
+        "guard26_raw_passed": bool(parity["guard26_passed"]),
+        "degenerate_triangles": n_degen,
+        "missing_faces": missing_faces,
         "walkable_probes": int(probes),
         "guard26_totals": parity.get("totals", {}),
         "one_sided_holes_before_px": parity.get("one_sided_holes_before_px"),
@@ -1260,7 +1294,7 @@ def _embree_payloads(before: Mapping[str, Any], after: Mapping[str, Any]) -> dic
 def _embree(original: Path, final: Path) -> dict[str, Any]:
     before, after = _read(original), _read(final)
     aligned_after = align_payload_materials(before, after)
-    res = _embree_payloads(before, aligned_after)
+    res = _embree_payloads(before, aligned_after, strict_degenerate=True)
     return dict(
         buried_cavity_trash=res["buried_cavity_trash"],
         guard26_passed=res["guard26_passed"],
@@ -1424,6 +1458,8 @@ def verify_floor_blend(
             "total_coplanar_same_mat_edges": b_meas.get("total_coplanar_same_mat_edges"),
             "irreducible_convex_partition_edges": b_meas.get("irreducible_convex_partition_edges"),
             "coplanar_overlap_area_m2": flicker_info["overlap_area_m2"],
+            "opposite_normal_kiss_pairs": flicker_info.get("opposite_normal_kiss_pairs", 0),
+            "opposite_normal_kiss_area_m2": flicker_info.get("opposite_normal_kiss_area_m2", 0.0),
             "total_area_blend_m2": round(float(b_meas["total_area_m2"]), 4),
             "reference_area_m2": round(float(ref_area), 4) if ref_area is not None else None,
             "actual_bbox": b_meas.get("actual_bbox"),

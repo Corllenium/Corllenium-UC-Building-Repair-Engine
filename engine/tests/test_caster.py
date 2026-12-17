@@ -293,3 +293,21 @@ def test_the_bystander_is_reported_once_it_does_contain_the_hit_point():
         assert sorted(hit_tri.tolist()) == [0, 1, 2], f"{Caster.__name__} reported {hit_tri.tolist()}"
         assert ray.tolist() == [0, 0, 0]
         assert max(t) - min(t) < 1e-3
+
+
+def test_large_mesh_ckdtree_coincident_index_matches_direct_scan():
+    """Verify >2048-face Chebyshev cKDTree prefilter finds the exact same coincident pair as direct scan."""
+    P, F, origins, directions = _coincident_pair_sharing_no_vertex()
+    # Pad with >2048 distant small triangles so the cKDTree spatial index path activates
+    slab = grid_slab(33, 33)  # 2178 triangles
+    P_far = slab.positions + np.array([5000.0, 5000.0, 5000.0])
+    P_all = np.vstack([P, P_far])
+    F_all = np.vstack([F, slab.face_v + len(P)])
+    assert len(F_all) > 2048
+
+    caster = EmbreeCaster(P_all, F_all)
+    assert caster._get_coincident_index() is not False
+    ray, tri, t = _sorted_hits(caster, origins, directions)
+    assert sorted(tri.tolist()) == [0, 1]
+    assert ray.tolist() == [0, 0]
+    assert abs(t[0] - t[1]) < 1e-3
