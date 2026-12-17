@@ -129,7 +129,21 @@ def _parse_mtl(mtl_path: pathlib.Path) -> dict[str, dict[str, Any]]:
                     except ValueError:
                         pass
                 elif key == "map_kd" and val:
-                    defs[cur]["texture_path"] = val.replace("\\", "/")
+                    # Strip Wavefront MTL option flags (-s sx sy sz, -o ox oy oz, -mm base gain, etc.)
+                    toks = val.split()
+                    ti = 0
+                    while ti < len(toks) and toks[ti].startswith("-"):
+                        flag = toks[ti].lower()
+                        if flag in ("-s", "-o", "-t"):
+                            ti += 4
+                        elif flag in ("-mm",):
+                            ti += 3
+                        elif flag in ("-blendu", "-blendv", "-cc", "-clamp", "-imfchan", "-bm", "-texres"):
+                            ti += 2
+                        else:
+                            ti += 1
+                    tex_val = " ".join(toks[ti:]) if ti < len(toks) else toks[-1]
+                    defs[cur]["texture_path"] = tex_val.replace("\\", "/")
     return defs
 
 
@@ -193,14 +207,40 @@ def _load_obj(obj_path: pathlib.Path) -> dict[str, Any]:
     }
 
 
-def load_reference_mesh(mesh_path: str | pathlib.Path) -> dict[str, Any]:
-    """Load `.obj` or `.glb`/`.gltf`/`.stl` strictly read-only into normalized payload."""
+def _normalize_up_axis(payload: dict[str, Any], up_axis: str = "auto") -> dict[str, Any]:
+    """Normalize Unity/Minecraft Y-up floor exports to Blender Z-up via (x, y, z) -> (x, -z, y).
+
+    Returns a new payload dict (never mutates input in place).
+    """
+    verts = payload.get("verts") or []
+    if not verts or up_axis == "z":
+        return {**payload, "axis_normalized": "z_up_native"}
+    arr = np.asarray(verts, dtype=np.float64)
+    spans = arr.max(axis=0) - arr.min(axis=0)
+    sx, sy, sz = float(spans[0]), float(spans[1]), float(spans[2])
+    is_y_up = (
+        up_axis == "y"
+        or (
+            up_axis == "auto"
+            and 0.5 <= sy <= 15.0
+            and sx >= sy * 1.8
+            and sz >= sy * 1.8
+        )
+    )
+    if not is_y_up:
+        return {**payload, "axis_normalized": "z_up_native"}
+    rotated = np.column_stack([arr[:, 0], -arr[:, 2], arr[:, 1]]).tolist()
+    return {**payload, "verts": rotated, "axis_normalized": "y_up_to_z_up"}
+
+
+def load_reference_mesh(mesh_path: str | pathlib.Path, *, up_axis: str = "auto") -> dict[str, Any]:
+    """Load `.obj` or `.glb`/`.gltf`/`.stl` strictly read-only into normalized Z-up payload."""
     p = pathlib.Path(mesh_path).resolve()
     if not p.exists():
         raise FileNotFoundError(f"Reference mesh not found: {p}")
     ext = p.suffix.lower()
     if ext == ".obj":
-        return _load_obj(p)
+        return _normalize_up_axis(_load_obj(p), up_axis=up_axis)
 
     # Generic fallback via trimesh for .glb/.gltf/.stl
     import trimesh
@@ -233,13 +273,16 @@ def load_reference_mesh(mesh_path: str | pathlib.Path) -> dict[str, Any]:
             faces_all.append(
                 {"v": [int(tri[0]) + base_v, int(tri[1]) + base_v, int(tri[2]) + base_v], "m": mi}
             )
-    return {
-        "source_path": str(p),
-        "verts": verts_all,
-        "faces": faces_all,
-        "materials": materials,
-        "mtl_defs": {},
-    }
+    return _normalize_up_axis(
+        {
+            "source_path": str(p),
+            "verts": verts_all,
+            "faces": faces_all,
+            "materials": materials,
+            "mtl_defs": {},
+        },
+        up_axis=up_axis,
+    )
 
 
 def _iter_polygons(geom: Any) -> list[Polygon]:
@@ -2073,10 +2116,11 @@ def extract_blueprint(
     out_json: str | pathlib.Path | None = None,
     use_sculta: bool = True,
     jitter_tol_m: float = 0.015,
+    up_axis: str = "auto",
 ) -> dict[str, Any]:
     """Extract a deterministic blueprint from a read-only mesh file and optionally write JSON."""
     p = pathlib.Path(mesh_path).resolve()
-    payload = load_reference_mesh(p)
+    payload = load_reference_mesh(p, up_axis=up_axis)
     fid = floor_id or p.stem.split(".")[0]
     bp = extract_blueprint_from_payload(
         payload,
@@ -2085,9 +2129,15 @@ def extract_blueprint(
         use_sculta=use_sculta,
         jitter_tol_m=jitter_tol_m,
     )
+    bp["axis_normalized"] = payload.get("axis_normalized", "z_up_native")
     if out_json:
         out_p = pathlib.Path(out_json).resolve()
-        if out_p.parent == p.parent:
+        out_norm = str(out_p).replace("\\", "/").lower()
+        if (
+            out_p.parent == p.parent
+            or "04-corllenium-building-model-repair" in out_norm
+            or "01_deployed_production" in out_norm
+        ):
             raise ValueError(
                 f"Refusing to write output inside read-only reference mesh directory: {p.parent}"
             )

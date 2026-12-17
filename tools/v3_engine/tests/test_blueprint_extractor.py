@@ -400,3 +400,59 @@ def test_pilot_archi_floor_2f_strict_oblique_and_jitter(tmp_path: pathlib.Path):
         assert res["watertight"] is True
         assert res["non_manifold"] == 0
         assert res["boundary_edges"] == 0
+
+
+PILOT_CHTM_4F_ORIG_MINECRAFT = pathlib.Path(
+    r"D:\PROJECTS\04-Corllenium-Building-Model-Repair\Exports\Unity-Buildings-20261014\ByBuilding\CHTM\Floor_4F\CHTM_5ft_floor_obj.obj"
+)
+
+
+def test_normalize_up_axis_rotates_yup_floor_to_zup_and_blocks_protected_writes(tmp_path: pathlib.Path):
+    from tools.v3_engine.solid_rebuilder.blueprint_extractor import _normalize_up_axis, extract_blueprint
+
+    # Synthetic Y-up floor: X=0..20, Y=55.2..60.2 (5m height), Z=580..600 (20m depth)
+    payload = {
+        "verts": [
+            [0.0, 55.2, 580.0],
+            [20.0, 55.2, 580.0],
+            [20.0, 60.2, 600.0],
+            [0.0, 60.2, 600.0],
+        ],
+        "faces": [],
+        "materials": [],
+        "mtl_defs": {},
+    }
+    norm = _normalize_up_axis(payload, up_axis="auto")
+    assert norm["axis_normalized"] == "y_up_to_z_up"
+    zs = [v[2] for v in norm["verts"]]
+    ys = [v[1] for v in norm["verts"]]
+    assert min(zs) == pytest.approx(55.2)
+    assert max(zs) == pytest.approx(60.2)
+    assert min(ys) == pytest.approx(-600.0)
+    assert max(ys) == pytest.approx(-580.0)
+    # Original input dict not mutated
+    assert payload["verts"][0] == [0.0, 55.2, 580.0]
+
+    # Protected 04 archive write guard (including nested subdirs)
+    src_dir = tmp_path / "04-Corllenium-Building-Model-Repair" / "Floor_4F"
+    src_dir.mkdir(parents=True)
+    mini_obj = src_dir / "mini.obj"
+    mini_obj.write_text("v 0 0 0\nv 4 0 0\nv 4 4 0\nv 0 4 0\nf 1 2 3 4\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Refusing to write"):
+        extract_blueprint(mini_obj, out_json=src_dir / "nested" / "out.json", use_sculta=False)
+
+
+@pytest.mark.skipif(
+    not PILOT_CHTM_4F_ORIG_MINECRAFT.exists(),
+    reason="Original Minecraft CHTM_5ft_floor_obj.obj not mounted",
+)
+def test_pilot_chtm_4f_original_minecraft_yup_auto_normalizes_to_zup():
+    from tools.v3_engine.solid_rebuilder.blueprint_extractor import extract_blueprint
+
+    bp = extract_blueprint(PILOT_CHTM_4F_ORIG_MINECRAFT, floor_id="CHTM_Floor_4F", use_sculta=False)
+    assert bp["axis_normalized"] == "y_up_to_z_up"
+    assert bp["z_bands"]["z_bottom"] == pytest.approx(55.2, abs=0.05)
+    assert bp["z_bands"]["z_top"] == pytest.approx(60.2, abs=0.05)
+    assert len(bp["slabs"]) >= 1
+    assert len(bp["walls"]) >= 50
+    assert len(bp["material_slots"]) >= 20

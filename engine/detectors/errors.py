@@ -26,7 +26,7 @@ from engine.guard.views import VIEWS_26
 from engine.model import MeshData
 from engine.pipeline import analyse_topology
 from engine.topo.edges import EDGE_OPEN
-from engine.vis.interior import buried_cavity_mask, interior_visibility
+from engine.vis.interior import buried_cavity_mask, interior_visibility, navigable_interior_mask
 from engine.vis.exposure import EXP_HIDDEN, EXP_OUTSIDE, classify_exposure, compute_side_exposure
 
 #: The file's schema version, written as its `"version"`. Bumped whenever what the file MEANS
@@ -76,12 +76,15 @@ def find_errors(mesh: MeshData, profile: FixProfile = FixProfile(),
     # hidden and reversed: the pipeline's own exposure and orientation verdicts
     t_start = time.perf_counter()
     front, back = compute_side_exposure(positions_c, faces, ok, n_dirs=profile.n_dirs)
-    exposure_class = classify_exposure(front + back, ok, profile.slit_threshold)
+    ext_vis = front + back
+    exposure_class = classify_exposure(ext_vis, ok, profile.slit_threshold)
     exterior_hidden = (exposure_class == EXP_HIDDEN) & ok
     hidden = np.flatnonzero(exterior_hidden)
+    navigable_interior = np.zeros(0, dtype=np.int64)
     if hidden.size:
         int_vis, _ = interior_visibility(positions_c, faces, ok)
-        hidden = np.flatnonzero(ok & buried_cavity_mask(front + back, int_vis))
+        hidden = np.flatnonzero(ok & buried_cavity_mask(ext_vis, int_vis))
+        navigable_interior = np.flatnonzero(ok & navigable_interior_mask(ext_vis, int_vis))
     facade = np.nonzero((exposure_class == EXP_OUTSIDE) & ok)[0]
     reversed_ = np.nonzero((classify_orientation(front, back, ok) == ORIENT_FLIP) & ok)[0]
     if timings is not None:
@@ -152,10 +155,21 @@ def find_errors(mesh: MeshData, profile: FixProfile = FixProfile(),
     return {"version": ERRORS_VERSION, "n_faces": int(mesh.n_faces),
             "counts": {k: counts[k] for k in KINDS},
             "exterior_hidden_raw": np.flatnonzero(exterior_hidden).tolist(),
+            "hidden_breakdown": {
+                "buried_cavity_trash": int(len(hidden)),
+                "navigable_interior": int(len(navigable_interior)),
+                "exterior_hidden_raw": int(exterior_hidden.sum()),
+            },
             "loose_parts": loose_parts,
             "faces": {k: [int(f) for f in face_lists[k]] for k in face_lists},
-            "layers": {"facade": [int(f) for f in facade]},
-            "layer_counts": {"facade": int(len(facade))},
+            "layers": {
+                "facade": [int(f) for f in facade],
+                "navigable_interior": [int(f) for f in navigable_interior],
+            },
+            "layer_counts": {
+                "facade": int(len(facade)),
+                "navigable_interior": int(len(navigable_interior)),
+            },
             "open_edges": [[round(float(v), 3) for v in row] for row in open_edges],
             "cracks": [[round(float(v), 3) for v in row] for row in cracks],
             "flicker_pairs": dl["pair_list"],

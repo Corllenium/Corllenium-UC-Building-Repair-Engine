@@ -21,6 +21,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -163,7 +164,11 @@ def _newell_normal_and_area(pts: Sequence[Sequence[float]]) -> tuple[tuple[float
     return (nx / length, ny / length, nz / length), 0.5 * length
 
 
-def load_obj_payload(obj_path: str | Path) -> dict[str, Any]:
+def load_obj_payload(
+    obj_path: str | Path,
+    *,
+    axis_normalized: str | None = None,
+) -> dict[str, Any]:
     """Strictly read-only Wavefront OBJ parser returning payload + bbox + total_area_m2."""
     path = Path(obj_path)
     verts: list[list[float]] = []
@@ -173,6 +178,7 @@ def load_obj_payload(obj_path: str | Path) -> dict[str, Any]:
     cur_mat = 0
     bmin = [math.inf, math.inf, math.inf]
     bmax = [-math.inf, -math.inf, -math.inf]
+    rotate_yup = axis_normalized == "y_up_to_z_up"
 
     with path.open("r", encoding="utf-8", errors="replace") as fh:
         for raw in fh:
@@ -183,6 +189,9 @@ def load_obj_payload(obj_path: str | Path) -> dict[str, Any]:
                 parts = line.split()
                 if len(parts) >= 4:
                     x, y, z = float(parts[1]), float(parts[2]), float(parts[3])
+                    if rotate_yup:
+                        # Right-handed Y-UP -> Z-UP matching blueprint_extractor._normalize_up_axis
+                        x, y, z = x, -z, y
                     verts.append([x, y, z])
                     if x < bmin[0]: bmin[0] = x
                     if y < bmin[1]: bmin[1] = y
@@ -586,36 +595,96 @@ def count_coplanar_flicker_pairs(
 
         n_a = len(group_a)
         n_all = len(all_items)
-        for i in range(n_a):
-            a = all_items[i]
-            p2a, (ax0, ay0, ax1, ay1) = a["p2"], a["bb2"]
-            na = a["n"]
-            da = a["d"]
-            fia = a["fi"]
-            for j in range(i + 1, n_all):
-                b = all_items[j]
-                fib = b["fi"]
-                pk = (fia, fib) if fia < fib else (fib, fia)
-                if pk in seen_pairs:
-                    continue
-                bx0, by0, bx1, by1 = b["bb2"]
-                if ax1 <= bx0 + 1e-5 or bx1 <= ax0 + 1e-5 or ay1 <= by0 + 1e-5 or by1 <= ay0 + 1e-5:
-                    continue
-                nb_vec = b["n"]
-                dot = na[0] * nb_vec[0] + na[1] * nb_vec[1] + na[2] * nb_vec[2]
-                if abs(dot) < normal_cos:
-                    continue
-                if abs(da - b["d"]) > plane_tol:
-                    continue
-                ov = _overlap_area_2d(p2a, b["p2"], ShapelyPolygon)
-                if ov > area_tol:
-                    seen_pairs.add(pk)
-                    if dot > 0.0:
-                        pairs += 1
-                        total_overlap += ov
-                    else:
-                        opp_pairs += 1
-                        opp_overlap += ov
+        if n_all > 48:
+            # 2D spatial grid acceleration for large coplanar buckets (avoids O(N^2) on 10k+ faces)
+            cell2 = 1.0
+            grid2: dict[tuple[int, int], list[int]] = defaultdict(list)
+            for idx_it, it in enumerate(all_items):
+                ix0, iy0, ix1, iy1 = it["bb2"]
+                gx0, gx1 = int(math.floor(ix0 / cell2)), int(math.floor(ix1 / cell2))
+                gy0, gy1 = int(math.floor(iy0 / cell2)), int(math.floor(iy1 / cell2))
+                if (gx1 - gx0 + 1) * (gy1 - gy0 + 1) > 256:
+                    grid2[(-999999, -999999)].append(idx_it)
+                else:
+                    for gx in range(gx0, gx1 + 1):
+                        for gy in range(gy0, gy1 + 1):
+                            grid2[(gx, gy)].append(idx_it)
+            huge_list = grid2.get((-999999, -999999), [])
+            for i in range(n_a):
+                a = all_items[i]
+                p2a, (ax0, ay0, ax1, ay1) = a["p2"], a["bb2"]
+                na = a["n"]
+                da = a["d"]
+                fia = a["fi"]
+                gx0, gx1 = int(math.floor(ax0 / cell2)), int(math.floor(ax1 / cell2))
+                gy0, gy1 = int(math.floor(ay0 / cell2)), int(math.floor(ay1 / cell2))
+                if (gx1 - gx0 + 1) * (gy1 - gy0 + 1) > 256:
+                    cands = range(i + 1, n_all)
+                else:
+                    cand_set: set[int] = set(huge_list)
+                    for gx in range(gx0, gx1 + 1):
+                        for gy in range(gy0, gy1 + 1):
+                            for jj in grid2.get((gx, gy), ()):
+                                if jj > i:
+                                    cand_set.add(jj)
+                    cands = cand_set
+                for j in cands:
+                    if j <= i:
+                        continue
+                    b = all_items[j]
+                    fib = b["fi"]
+                    pk = (fia, fib) if fia < fib else (fib, fia)
+                    if pk in seen_pairs:
+                        continue
+                    bx0, by0, bx1, by1 = b["bb2"]
+                    if ax1 <= bx0 + 1e-5 or bx1 <= ax0 + 1e-5 or ay1 <= by0 + 1e-5 or by1 <= ay0 + 1e-5:
+                        continue
+                    nb_vec = b["n"]
+                    dot = na[0] * nb_vec[0] + na[1] * nb_vec[1] + na[2] * nb_vec[2]
+                    if abs(dot) < normal_cos:
+                        continue
+                    if abs(da - b["d"]) > plane_tol:
+                        continue
+                    ov = _overlap_area_2d(p2a, b["p2"], ShapelyPolygon)
+                    if ov > area_tol:
+                        seen_pairs.add(pk)
+                        if dot > 0.0:
+                            pairs += 1
+                            total_overlap += ov
+                        else:
+                            opp_pairs += 1
+                            opp_overlap += ov
+        else:
+            for i in range(n_a):
+                a = all_items[i]
+                p2a, (ax0, ay0, ax1, ay1) = a["p2"], a["bb2"]
+                na = a["n"]
+                da = a["d"]
+                fia = a["fi"]
+                for j in range(i + 1, n_all):
+                    b = all_items[j]
+                    fib = b["fi"]
+                    pk = (fia, fib) if fia < fib else (fib, fia)
+                    if pk in seen_pairs:
+                        continue
+                    bx0, by0, bx1, by1 = b["bb2"]
+                    if ax1 <= bx0 + 1e-5 or bx1 <= ax0 + 1e-5 or ay1 <= by0 + 1e-5 or by1 <= ay0 + 1e-5:
+                        continue
+                    nb_vec = b["n"]
+                    dot = na[0] * nb_vec[0] + na[1] * nb_vec[1] + na[2] * nb_vec[2]
+                    if abs(dot) < normal_cos:
+                        continue
+                    if abs(da - b["d"]) > plane_tol:
+                        continue
+                    ov = _overlap_area_2d(p2a, b["p2"], ShapelyPolygon)
+                    if ov > area_tol:
+                        seen_pairs.add(pk)
+                        if dot > 0.0:
+                            pairs += 1
+                            total_overlap += ov
+                        else:
+                            opp_pairs += 1
+                            opp_overlap += ov
 
     return {
         "flicker_pairs": pairs,
@@ -779,7 +848,105 @@ open_edges = 0
 non_manifold_edges = 0
 non_manifold_verts = 0
 coplanar_same_mat_edges = 0
+total_coplanar_same_mat_edges = 0
 concave_faces = 0
+
+def _is_dissolvable_coplanar_edge(e):
+    """True iff dissolving coplanar same-mat edge e merges f0 U f1 into a valid strictly convex
+    non-sliver 3..4-gon without detaching any neighbor face (distinguishes true redundant flat
+    gridlines from mathematically irreducible L-corner/doorway convex partition seams)."""
+    if len(e.link_faces) != 2:
+        return False
+    f0, f1 = e.link_faces[0], e.link_faces[1]
+    if len(set(f0.edges) & set(f1.edges)) != 1:
+        return False
+    v0, v1 = e.verts[0], e.verts[1]
+    l0 = list(f0.verts)
+    l1 = list(f1.verts)
+    nv0, nv1 = len(l0), len(l1)
+    i0 = l0.index(v0)
+    if l0[(i0 + 1) % nv0] == v1:
+        j1 = l1.index(v1)
+        if l1[(j1 + 1) % nv1] != v0:
+            return False
+        seq0 = [l0[(i0 + 1 + k) % nv0] for k in range(nv0)]
+        j0 = l1.index(v0)
+        seq1 = [l1[(j0 + 1 + k) % nv1] for k in range(nv1 - 2)]
+        comb = seq0 + seq1
+    else:
+        i1 = l0.index(v1)
+        if l0[(i1 + 1) % nv0] != v0:
+            return False
+        j0 = l1.index(v0)
+        if l1[(j0 + 1) % nv1] != v1:
+            return False
+        seq0 = [l0[(i1 + 1 + k) % nv0] for k in range(nv0)]
+        j1 = l1.index(v1)
+        seq1 = [l1[(j1 + 1 + k) % nv1] for k in range(nv1 - 2)]
+        comb = seq0 + seq1
+    if len(comb) != len(set(comb)):
+        return False
+    nn = f0.normal.normalized()
+    ref = Vector((1.0, 0.0, 0.0)) if abs(nn.x) < 0.9 else Vector((0.0, 1.0, 0.0))
+    u = (ref - nn * ref.dot(nn)).normalized()
+    v_ax = nn.cross(u)
+    o = comb[0].co
+    pts2 = [((vt.co - o).dot(u), (vt.co - o).dot(v_ax)) for vt in comb]
+    kept = []
+    kept_pts = []
+    m = len(comb)
+    for k in range(m):
+        p_prev = pts2[(k - 1) % m]
+        p_cur = pts2[k]
+        p_next = pts2[(k + 1) % m]
+        dx1, dy1 = p_cur[0] - p_prev[0], p_cur[1] - p_prev[1]
+        dx2, dy2 = p_next[0] - p_cur[0], p_next[1] - p_cur[1]
+        l1_l, l2_l = math.hypot(dx1, dy1), math.hypot(dx2, dy2)
+        collinear = (
+            l1_l > 1e-6
+            and l2_l > 1e-6
+            and abs(dx1 * dy2 - dy1 * dx2) / (l1_l * l2_l) < 1e-4
+            and (dx1 * dx2 + dy1 * dy2) > 0
+        )
+        vt = comb[k]
+        if collinear and set(vt.link_faces) == {f0, f1} and len(vt.link_edges) == 3:
+            continue
+        kept.append(vt)
+        kept_pts.append(p_cur)
+    if not (3 <= len(kept) <= 4):
+        return False
+    # Strict convexity check matching Stage 2/4 concave check
+    sign = 0.0
+    kn = len(kept_pts)
+    area2 = 0.0
+    perim = 0.0
+    max_e = 0.0
+    for k in range(kn):
+        ax, ay = kept_pts[k]
+        bx, by = kept_pts[(k + 1) % kn]
+        cx, cy = kept_pts[(k + 2) % kn]
+        area2 += ax * by - ay * bx
+        el = math.hypot(bx - ax, by - ay)
+        perim += el
+        if el > max_e:
+            max_e = el
+        dx1, dy1 = bx - ax, by - ay
+        dx2, dy2 = cx - bx, cy - by
+        l1_l, l2_l = math.hypot(dx1, dy1), math.hypot(dx2, dy2)
+        if l1_l <= 1e-7 or l2_l <= 1e-7:
+            return False
+        cr = dx1 * dy2 - dy1 * dx2
+        if abs(cr) <= 1e-5 * l1_l * l2_l:
+            return False
+        if sign == 0.0:
+            sign = cr
+        elif sign * cr < 0.0:
+            return False
+    area = 0.5 * abs(area2)
+    q = (4.0 * math.pi * area / (perim * perim)) if perim > 1e-12 else 0.0
+    if area < 1e-7 or (max_e > 0.5 and q < 0.055):
+        return False
+    return sign != 0.0
 max_fv = 0
 needle_slivers = 0
 reversed_normals = 0
@@ -847,7 +1014,9 @@ for obj in mesh_objs:
             m1 = obj_mats[f1.material_index] if f1.material_index < len(obj_mats) else "default"
             if m0 == m1 and f0.normal.length > 1e-9 and f1.normal.length > 1e-9:
                 if f0.normal.normalized().dot(f1.normal.normalized()) > 0.9999:
-                    coplanar_same_mat_edges += 1
+                    total_coplanar_same_mat_edges += 1
+                    if _is_dissolvable_coplanar_edge(e):
+                        coplanar_same_mat_edges += 1
 
     for f in bm.faces:
         fv = len(f.verts)
@@ -989,6 +1158,8 @@ out_metrics.write_text(
             "non_manifold_verts": non_manifold_verts,
             "non_manifold": non_manifold_edges + non_manifold_verts,
             "coplanar_same_mat_edges": coplanar_same_mat_edges,
+            "total_coplanar_same_mat_edges": total_coplanar_same_mat_edges,
+            "irreducible_convex_partition_edges": total_coplanar_same_mat_edges - coplanar_same_mat_edges,
             "concave_faces": concave_faces,
             "max_fv": max_fv,
             "needle_slivers": needle_slivers,
@@ -1114,6 +1285,7 @@ def _embree_payloads(
     buried = np.ones(len(after["faces"]), dtype=bool)
     np.logical_and.at(buried, parents, tri_buried)
     parity = verify_final_vs_original_v1_guard(dict(before), dict(after))
+    # Never allow degenerate micro-triangles to silently pass guard26 even if pixel parity matches.
     guard26_clean = bool(parity["guard26_passed"]) and (n_degen == 0) and (missing_faces == 0)
     return {
         "buried_cavity_trash": int(buried.sum()),
@@ -1197,9 +1369,12 @@ def verify_floor_blend(
     if report_out is not None:
         check_protected_output_path(report_out)
     blueprint = _read(Path(blueprint_json)) if blueprint_json else None
-    before_payload = load_obj_payload(source_obj) if source_obj else None
+    axis_norm = str(blueprint.get("axis_normalized") or "") if blueprint else None
+    before_payload = load_obj_payload(source_obj, axis_normalized=axis_norm) if source_obj else None
 
-    with tempfile.TemporaryDirectory(prefix="mre5_payload_") as td:
+    d_temp_root = Path(os.environ.get("V3_TEMP_ROOT", r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\temp"))
+    temp_dir_arg = str(d_temp_root) if d_temp_root.exists() else None
+    with tempfile.TemporaryDirectory(prefix="mre5_payload_", dir=temp_dir_arg) as td:
         after_payload_path = Path(td) / "after.payload.json"
         b_meas = measure_blend_in_blender(
             blend_path,
@@ -1290,9 +1465,11 @@ def verify_floor_blend(
             "shell_count": b_meas.get("shell_count"),
             "non_manifold_edges": b_meas.get("non_manifold_edges"),
             "non_manifold_verts": b_meas.get("non_manifold_verts"),
+            "total_coplanar_same_mat_edges": b_meas.get("total_coplanar_same_mat_edges"),
+            "irreducible_convex_partition_edges": b_meas.get("irreducible_convex_partition_edges"),
             "coplanar_overlap_area_m2": flicker_info["overlap_area_m2"],
-            "opposite_normal_kiss_pairs": flicker_info["opposite_normal_kiss_pairs"],
-            "opposite_normal_kiss_area_m2": flicker_info["opposite_normal_kiss_area_m2"],
+            "opposite_normal_kiss_pairs": flicker_info.get("opposite_normal_kiss_pairs", 0),
+            "opposite_normal_kiss_area_m2": flicker_info.get("opposite_normal_kiss_area_m2", 0.0),
             "total_area_blend_m2": round(float(b_meas["total_area_m2"]), 4),
             "reference_area_m2": round(float(ref_area), 4) if ref_area is not None else None,
             "actual_bbox": b_meas.get("actual_bbox"),
