@@ -43,10 +43,29 @@ _PRESERVE_EXPORTS = {
 
 _GATE_EXPORTS = {
     "enforce_exterior_preservation_rule",
+    "enforce_solid_zero_error_hard_gate",
     "build_dashboard_12_error_summary",
 }
 
-__all__ = sorted(_STAGE1_EXPORTS | _STAGE2_EXPORTS | _RUNNER_EXPORTS | _PRESERVE_EXPORTS | _GATE_EXPORTS)
+_SOLID_CELL_EXPORTS = {
+    "SOLID_CELL_VERSION",
+    "build_oriented_plane_tables_from_payload",
+    "build_planar_material_and_uv_tables",
+    "compute_views26_air_visibility",
+    "extract_clean_planar_seams",
+    "merge_coplanar_planar_regions",
+    "rebuild_solid_cell_boundary",
+    "run_solid_cell_step1",
+}
+
+__all__ = sorted(
+    _STAGE1_EXPORTS
+    | _STAGE2_EXPORTS
+    | _RUNNER_EXPORTS
+    | _PRESERVE_EXPORTS
+    | _GATE_EXPORTS
+    | _SOLID_CELL_EXPORTS
+)
 
 
 def __getattr__(name: str):
@@ -70,4 +89,8 @@ def __getattr__(name: str):
         from . import verify_zero_error
 
         return getattr(verify_zero_error, name)
+    if name in _SOLID_CELL_EXPORTS:
+        from . import solid_cell_rebuild
+
+        return getattr(solid_cell_rebuild, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
