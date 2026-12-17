@@ -49,8 +49,10 @@ _GATE_EXPORTS = {
 
 _SOLID_CELL_EXPORTS = {
     "SOLID_CELL_VERSION",
+    "build_oriented_plane_tables_from_payload",
     "build_planar_material_and_uv_tables",
     "compute_views26_air_visibility",
+    "extract_clean_planar_seams",
     "merge_coplanar_planar_regions",
     "rebuild_solid_cell_boundary",
     "run_solid_cell_step1",

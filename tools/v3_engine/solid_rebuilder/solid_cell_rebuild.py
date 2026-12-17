@@ -39,7 +39,7 @@ import numpy as np
 from scipy.ndimage import label as ndimage_label
 from scipy.spatial import cKDTree
 from shapely.geometry import Polygon as ShapelyPolygon
-from shapely.ops import unary_union
+from shapely.ops import linemerge, unary_union
 
 from engine.guard.views import VIEWS_26, ortho_first_hit
 from engine.rays.caster import EmbreeCaster, ReusableCaster
@@ -57,7 +57,7 @@ from . import blender_solid_gen as bsg
 from . import direct_preserve_v3 as dp
 from . import verify_zero_error as vze
 
-SOLID_CELL_VERSION = "v3.5.0-solid-cell-milestone-c-cdt-uv"
+SOLID_CELL_VERSION = "v3.6.0-solid-cell-milestone-d1-seams-topo"
 SOLID_CELL_SENTINEL = "V3_SOLID_CELL_JSON:"
 
 
@@ -1048,7 +1048,7 @@ def rebuild_solid_cell_boundary(
         "verts_local": uv.tolist(),
         "verts": (uv + center).tolist(),
         "faces": out_faces,
-        "plane_tables": build_planar_material_and_uv_tables(r_loc, r_tris, r_mats, r_norms, raw_planes),
+        "plane_tables": build_oriented_plane_tables_from_payload(cleaned, raw, center),
     }
     stats = {
         "version": SOLID_CELL_VERSION,
@@ -1108,6 +1108,81 @@ def _extract_lines_from_geom(geom: Any) -> list[list[float]]:
     return segs
 
 
+def extract_clean_planar_seams(tri_entries: Sequence[Mapping[str, Any]]) -> list[list[float]]:
+    """Extract clean, deduplicated, linemerged interior material-seam segments (`ma < mb`)
+    from 2D raw source triangles on a single plane (flat-cap mitre buffer -> zero 5mm end stubs
+    and zero parallel double lines)."""
+    mat_polys: dict[int, list[Any]] = collections.defaultdict(list)
+    for tr in tri_entries:
+        p2 = tr.get("p")
+        if not p2 or len(p2) < 3:
+            continue
+        try:
+            pg = ShapelyPolygon(p2)
+            if not pg.is_valid:
+                pg = pg.buffer(0)
+            if not pg.is_empty and pg.area > 1e-8:
+                mat_polys[int(tr["m"])].append(pg)
+        except Exception:
+            continue
+    if len(mat_polys) < 2:
+        return []
+
+    merged_by_mat: dict[int, Any] = {}
+    bounds_by_mat: dict[int, tuple[float, float, float, float]] = {}
+    for mi, plist in mat_polys.items():
+        try:
+            g = unary_union(plist)
+            if not g.is_valid:
+                g = g.buffer(0)
+            # Close sub-mm hairline triangulation cracks within same material without growing outward
+            g = g.buffer(0.0004, cap_style=2, join_style=2).buffer(-0.0004, cap_style=2, join_style=2)
+            g = g.simplify(0.0005, preserve_topology=True)
+            if not g.is_empty and g.area > 1e-8:
+                merged_by_mat[mi] = g
+                bounds_by_mat[mi] = g.bounds
+        except Exception:
+            continue
+    if len(merged_by_mat) < 2:
+        return []
+
+    mat_keys = sorted(merged_by_mat.keys())
+    seen_seg: set[tuple[int, int, int, int]] = set()
+    seams: list[list[float]] = []
+    for idx_a, ma in enumerate(mat_keys):
+        ga = merged_by_mat[ma]
+        ax0, ay0, ax1, ay1 = bounds_by_mat[ma]
+        for mb in mat_keys[idx_a + 1 :]:
+            bx0, by0, bx1, by1 = bounds_by_mat[mb]
+            if ax1 + 0.004 < bx0 or bx1 + 0.004 < ax0 or ay1 + 0.004 < by0 or by1 + 0.004 < ay0:
+                continue
+            gb = merged_by_mat[mb]
+            try:
+                gb_buf = gb.buffer(0.0015, cap_style=2, join_style=2)
+                seam_geom = ga.boundary.intersection(gb_buf)
+                if seam_geom.is_empty:
+                    continue
+                if seam_geom.geom_type in ("MultiLineString", "GeometryCollection"):
+                    try:
+                        seam_geom = linemerge(seam_geom)
+                    except Exception:
+                        pass
+                seam_geom = seam_geom.simplify(0.0005, preserve_topology=True)
+                for seg in _extract_lines_from_geom(seam_geom):
+                    x0, y0, x1, y1 = seg
+                    if math.hypot(x1 - x0, y1 - y0) < 0.003:
+                        continue
+                    k1 = (int(round(x0 * 1000)), int(round(y0 * 1000)), int(round(x1 * 1000)), int(round(y1 * 1000)))
+                    k2 = (k1[2], k1[3], k1[0], k1[1])
+                    k_c = k1 if k1 < k2 else k2
+                    if k_c not in seen_seg:
+                        seen_seg.add(k_c)
+                        seams.append(seg)
+            except Exception:
+                continue
+    return seams
+
+
 def build_planar_material_and_uv_tables(
     r_loc: np.ndarray,
     r_tris: np.ndarray,
@@ -1117,47 +1192,46 @@ def build_planar_material_and_uv_tables(
     *,
     plane_tol: float = 0.004,
 ) -> dict[str, dict[str, Any]]:
-    """Build per-unoriented-plane lookup tables containing:
+    """Build per-ORIENTED-plane lookup tables (`O:kx,ky,kz,kd`) containing:
       - Canonical plane basis `(o, u, v, n)` in centered local coordinates
-      - Compact 2D raw source triangles with exact `(mat_id, affine_uv_in_plane_basis)`
+      - Compact 2D source triangles with exact `(mat_id, affine_uv_in_plane_basis)`
       - Clean interior material-seam line segments (`mat_a <-> mat_b`) for Step 2 2D CDT.
+    Oriented bucketing prevents opposite-facing surfaces (e.g. +Z floor vs -Z ceiling within 4mm)
+    from contaminating each other's materials or seams.
     """
     buckets: dict[tuple[int, int, int, int], list[int]] = collections.defaultdict(list)
     rp0 = r_loc[r_tris[:, 0]]
     for i in range(len(r_tris)):
-        cn = _canon_unoriented_normal(r_norms[i])
-        d = float(np.dot(rp0[i], cn))
+        on = r_norms[i]
+        d = float(np.dot(rp0[i], on))
         key = (
-            int(round(float(cn[0]) * 100.0)),
-            int(round(float(cn[1]) * 100.0)),
-            int(round(float(cn[2]) * 100.0)),
+            int(round(float(on[0]) * 100.0)),
+            int(round(float(on[1]) * 100.0)),
+            int(round(float(on[2]) * 100.0)),
             int(round(d / max(plane_tol, 1e-4))),
         )
         buckets[key].append(i)
 
     tables: dict[str, dict[str, Any]] = {}
     for key, idxs in buckets.items():
-        # Area-weighted unoriented normal + median offset
         n_sum = np.zeros(3, dtype=np.float64)
         for si in idxs:
-            n_sum += _canon_unoriented_normal(r_norms[si])
+            n_sum += r_norms[si]
         nl = float(np.linalg.norm(n_sum))
         if nl < 1e-9:
             continue
-        cn = n_sum / nl
-        d_med = float(np.median([float(np.dot(rp0[si], cn)) for si in idxs]))
-        origin_p = cn * d_med
-        u_p, v_p = _plane_basis_np(cn)
+        on = n_sum / nl
+        d_med = float(np.median([float(np.dot(rp0[si], on)) for si in idxs]))
+        origin_p = on * d_med
+        u_p, v_p = _plane_basis_np(on)
 
         tri_entries: list[dict[str, Any]] = []
-        mat_polys: dict[int, list[Any]] = collections.defaultdict(list)
         for si in idxs:
             pts3 = r_loc[r_tris[si]]
             p2 = [
                 [float(np.dot(pt - origin_p, u_p)), float(np.dot(pt - origin_p, v_p))]
                 for pt in pts3
             ]
-            # Refit exact affine UV directly in plane P's canonical 2D basis `(origin_p, u_p, v_p)`
             o_s, u_s, v_s, _n_s, mat_s, aff_s = raw_planes[si]
             aff_p: list[float] | None = None
             if aff_s is not None:
@@ -1193,50 +1267,11 @@ def build_planar_material_and_uv_tables(
                         v0 - av * x0 - bv * y0,
                     ]
             tri_entries.append({"p": p2, "m": int(mat_s), "a": aff_p})
-            try:
-                pg = ShapelyPolygon(p2)
-                if not pg.is_valid:
-                    pg = pg.buffer(0)
-                if not pg.is_empty and pg.area > 1e-8:
-                    mat_polys[int(mat_s)].append(pg)
-            except Exception:
-                continue
 
-        # Extract true interior material-seam segments ONLY when plane has >= 2 distinct materials!
-        seams: list[list[float]] = []
-        if len(mat_polys) >= 2:
-            merged_by_mat: dict[int, Any] = {}
-            for mi, plist in mat_polys.items():
-                try:
-                    g = unary_union(plist).simplify(0.0005, preserve_topology=True)
-                    if not g.is_empty:
-                        merged_by_mat[mi] = g
-                except Exception:
-                    continue
-            mat_keys = sorted(merged_by_mat.keys())
-            seen_seg: set[tuple[int, int, int, int]] = set()
-            for idx_a, ma in enumerate(mat_keys):
-                ga = merged_by_mat[ma]
-                others = [merged_by_mat[mb] for idx_b, mb in enumerate(mat_keys) if idx_b != idx_a]
-                if not others:
-                    continue
-                try:
-                    other_buf = unary_union(others).buffer(0.005)
-                    seam_geom = ga.boundary.intersection(other_buf)
-                    for seg in _extract_lines_from_geom(seam_geom):
-                        x0, y0, x1, y1 = seg
-                        k1 = (int(round(x0 * 1000)), int(round(y0 * 1000)), int(round(x1 * 1000)), int(round(y1 * 1000)))
-                        k2 = (k1[2], k1[3], k1[0], k1[1])
-                        k_c = k1 if k1 < k2 else k2
-                        if k_c not in seen_seg:
-                            seen_seg.add(k_c)
-                            seams.append(seg)
-                except Exception:
-                    continue
-
-        key_str = f"{key[0]},{key[1]},{key[2]},{key[3]}"
+        seams = extract_clean_planar_seams(tri_entries)
+        key_str = f"O:{key[0]},{key[1]},{key[2]},{key[3]}"
         tables[key_str] = {
-            "n": cn.tolist(),
+            "n": on.tolist(),
             "o": origin_p.tolist(),
             "u": u_p.tolist(),
             "v": v_p.tolist(),
@@ -1244,6 +1279,57 @@ def build_planar_material_and_uv_tables(
             "seams": seams,
         }
     return tables
+
+
+def build_oriented_plane_tables_from_payload(
+    cleaned_payload: Mapping[str, Any],
+    raw_payload: Mapping[str, Any],
+    center: np.ndarray,
+    *,
+    plane_tol: float = 0.004,
+) -> dict[str, dict[str, Any]]:
+    """Build oriented `plane_tables` directly from Embree-cleaned & oriented visible triangles
+    (excluding buried cavity trash and properly separating +N vs -N surfaces), with material
+    indices remapped cleanly to `raw_payload["materials"]`."""
+    center_arr = np.asarray(center, dtype=np.float64)
+    c_loc, c_tris, c_mats, c_uvs_v, c_norms, _, _ = _payload_to_tris(cleaned_payload, center_arr)
+    if len(c_tris) == 0:
+        return {}
+    raw_mats = list(raw_payload.get("materials") or [])
+    c_mat_names = list(cleaned_payload.get("materials") or raw_mats)
+    raw_idx_map = {name: idx for idx, name in enumerate(raw_mats)}
+    c_to_raw = np.array(
+        [raw_idx_map.get(c_mat_names[m], m) if 0 <= m < len(c_mat_names) else m for m in c_mats],
+        dtype=np.int64,
+    )
+    cp0, cp1, cp2 = c_loc[c_tris[:, 0]], c_loc[c_tris[:, 1]], c_loc[c_tris[:, 2]]
+
+    c_planes: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, tuple[float, ...] | None]] = []
+    for i in range(len(c_tris)):
+        n = c_norms[i]
+        u_ax, v_ax = _plane_basis_np(n)
+        o = cp0[i]
+        q1 = (float(np.dot(cp1[i] - o, u_ax)), float(np.dot(cp1[i] - o, v_ax)))
+        q2 = (float(np.dot(cp2[i] - o, u_ax)), float(np.dot(cp2[i] - o, v_ax)))
+        aff = None
+        uvt = c_uvs_v[i]
+        if uvt is not None:
+            det = q1[0] * q2[1] - q2[0] * q1[1]
+            if abs(det) > 1e-10:
+                inv = 1.0 / det
+                u0, v0 = float(uvt[0][0]), float(uvt[0][1])
+                du1, dv1 = float(uvt[1][0]) - u0, float(uvt[1][1]) - v0
+                du2, dv2 = float(uvt[2][0]) - u0, float(uvt[2][1]) - v0
+                aff = (
+                    (du1 * q2[1] - du2 * q1[1]) * inv,
+                    (-du1 * q2[0] + du2 * q1[0]) * inv,
+                    u0,
+                    (dv1 * q2[1] - dv2 * q1[1]) * inv,
+                    (-dv1 * q2[0] + dv2 * q1[0]) * inv,
+                    v0,
+                )
+        c_planes.append((o, u_ax, v_ax, n, int(c_to_raw[i]), aff))
+    return build_planar_material_and_uv_tables(c_loc, c_tris, c_to_raw, c_norms, c_planes, plane_tol=plane_tol)
 
 
 def _blender_step2_cdt_uv_worker_source() -> str:
@@ -1262,12 +1348,28 @@ import hashlib
 import json
 import math
 import pathlib
+import struct
 import sys
+import time
 
 argv = sys.argv[sys.argv.index("--") + 1:]
 cfg = json.loads(pathlib.Path(argv[0]).read_text(encoding="utf-8"))
 payload = json.loads(pathlib.Path(cfg["payload_json"]).read_text(encoding="utf-8"))
 out_blend = pathlib.Path(cfg["out_blend"])
+_t_start = time.perf_counter()
+_log_p = out_blend.with_suffix(".step2.log")
+def _plog(msg):
+    try:
+        with _log_p.open("a", encoding="utf-8") as _lf:
+            _lf.write(f"[{time.perf_counter()-_t_start:6.2f}s] {msg}\n")
+    except Exception:
+        pass
+try:
+    _log_p.parent.mkdir(parents=True, exist_ok=True)
+    _log_p.write_text("", encoding="utf-8")
+except Exception:
+    pass
+_plog("start worker")
 floor_id = str(cfg["floor_id"])
 tex_dirs = [pathlib.Path(d) for d in (cfg.get("texture_search_dirs") or [])]
 texture_map = dict(cfg.get("texture_map") or {})
@@ -1367,7 +1469,22 @@ def _canon_n(n: Vector) -> Vector:
     return n
 
 def _lookup_plane_table(n: Vector, p0: Vector):
-    cn = _canon_n(n.normalized())
+    nn = n.normalized()
+    # 1. Exact ORIENTED plane lookup first (separates +Z floor from -Z ceiling!)
+    d_o = nn.dot(p0)
+    ox, oy, oz = int(round(nn.x * 100.0)), int(round(nn.y * 100.0)), int(round(nn.z * 100.0))
+    od_i = int(round(d_o / 0.004))
+    for dd in (0, -1, 1, -2, 2):
+        entry = plane_tables.get(f"O:{ox},{oy},{oz},{od_i + dd}")
+        if entry is not None:
+            return entry
+    # 2. Opposite-normal oriented fallback (for newly generated back-cap faces only)
+    for dd in (0, -1, 1, -2, 2):
+        entry = plane_tables.get(f"O:{-ox},{-oy},{-oz},{-od_i + dd}")
+        if entry is not None:
+            return entry
+    # 3. Legacy unoriented key fallback
+    cn = _canon_n(nn)
     d = cn.dot(p0)
     kx, ky, kz = int(round(cn.x * 100.0)), int(round(cn.y * 100.0)), int(round(cn.z * 100.0))
     kd_i = int(round(d / 0.004))
@@ -1478,14 +1595,710 @@ def _pt_on_seg_t(px, py, ax, ay, bx, by, tol=2e-3):
         return t
     return None
 
+def _f32(x):
+    return struct.unpack("f", struct.pack("f", float(x)))[0]
+
+def _seg_dist_sq_2d(px, py, ax, ay, bx, by):
+    rx, ry = bx - ax, by - ay
+    l2 = rx * rx + ry * ry
+    if l2 < 1e-14:
+        dx, dy = px - ax, py - ay
+        return dx * dx + dy * dy, 0.0, ax, ay
+    t = ((px - ax) * rx + (py - ay) * ry) / l2
+    tc = 0.0 if t < 0.0 else (1.0 if t > 1.0 else t)
+    qx, qy = ax + tc * rx, ay + tc * ry
+    dx, dy = px - qx, py - qy
+    return dx * dx + dy * dy, tc, qx, qy
+
+def _seg_seg_intersect_t_ext(ax, ay, bx, by, cx, cy, dx, dy, ext=2e-3):
+    rx, ry = bx - ax, by - ay
+    sx, sy = dx - cx, dy - cy
+    den = rx * sy - ry * sx
+    if abs(den) < 1e-12:
+        return None
+    l_r = math.hypot(rx, ry)
+    l_s = math.hypot(sx, sy)
+    if l_r < 1e-9 or l_s < 1e-9:
+        return None
+    t = ((cx - ax) * sy - (cy - ay) * sx) / den
+    u = ((cx - ax) * ry - (cy - ay) * rx) / den
+    tr = ext / l_r
+    ur = ext / l_s
+    if -tr <= t <= 1.0 + tr and -ur <= u <= 1.0 + ur:
+        return max(0.0, min(1.0, t))
+    return None
+
+def _tri_ok_pts(p0, p1, p2):
+    e0 = p1 - p0
+    e1 = p2 - p1
+    e2 = p0 - p2
+    cr = e0.cross(p2 - p0)
+    area = 0.5 * cr.length
+    longest = max(e0.length, e1.length, e2.length)
+    return (area > 1e-8) and (area > 1e-7 * max(longest * longest, 1e-12))
+
+def _is_face_concave_exact(face):
+    if len(face.verts) < 4:
+        return False
+    n = face.normal
+    if n.length < 1e-9:
+        return True
+    n = n.normalized()
+    ref = Vector((1.0, 0.0, 0.0)) if abs(n.x) < 0.9 else Vector((0.0, 1.0, 0.0))
+    u = (ref - n * ref.dot(n)).normalized()
+    v = n.cross(u)
+    origin = face.verts[0].co
+    pts2 = [((vt.co - origin).dot(u), (vt.co - origin).dot(v)) for vt in face.verts]
+    k = len(pts2)
+    sign = 0.0
+    for i in range(k):
+        ax, ay = pts2[i]
+        bx, by = pts2[(i + 1) % k]
+        cx, cy = pts2[(i + 2) % k]
+        cross = (bx - ax) * (cy - by) - (by - ay) * (cx - bx)
+        if abs(cross) > 1e-7:
+            if sign == 0.0:
+                sign = cross
+            elif sign * cross < 0.0:
+                return True
+        else:
+            # Collinear or near-zero vertex angle fails strict quad convexity too
+            return True
+    return sign == 0.0
+
+def _quad_fan_ok(face):
+    if len(face.verts) != 4:
+        return True
+    p0, p1, p2, p3 = face.verts[0].co, face.verts[1].co, face.verts[2].co, face.verts[3].co
+    return _tri_ok_pts(p0, p1, p2) and _tri_ok_pts(p0, p2, p3)
+
+def _bm_health(bm):
+    oe = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+    nme = sum(1 for e in bm.edges if len(e.link_faces) > 2)
+    nmv = sum(1 for v in bm.verts if not v.is_manifold and not v.is_boundary)
+    return oe, nme, nmv
+
+def _triangulate_nonconvex_or_ngon_strict(bm, faces_subset=None, world_check=False):
+    """Split any fv>4 polygon or concave/collinear/degenerate 4-gon with ZERO collinear chords,
+    ZERO T-junction chords, ZERO non-manifold edges, and ZERO open edges:
+      - 4-gons: best non-degenerate diagonal `(0,2)` or `(1,3)`, else corner-centroid fan.
+      - fv>4 split polygons: if 3 corners and 1 split edge, fan from opposite corner; otherwise
+        fan from the strict interior centroid of the non-collinear corners (guaranteed watertight!).
+    """
+    rem_ngons = []
+    rem_quads = []
+    pool = list(faces_subset) if faces_subset is not None else list(bm.faces)
+    for f in pool:
+        if not f.is_valid:
+            continue
+        fv = len(f.verts)
+        if fv > 4:
+            rem_ngons.append(f)
+        elif fv == 4:
+            if _is_face_concave_exact(f) or (world_check and not _quad_fan_ok(f)):
+                rem_quads.append(f)
+    total_bad = len(rem_quads) + len(rem_ngons)
+    if total_bad == 0:
+        return 0
+
+    for f in rem_quads:
+        if not f.is_valid:
+            continue
+        saved_vs = list(f.verts)
+        mi = f.material_index
+        p0, p1, p2, p3 = saved_vs[0].co, saved_vs[1].co, saved_vs[2].co, saved_vs[3].co
+        diag_02_ok = _tri_ok_pts(p0, p1, p2) and _tri_ok_pts(p0, p2, p3) and bm.edges.get((saved_vs[0], saved_vs[2])) is None
+        diag_13_ok = _tri_ok_pts(p1, p2, p3) and _tri_ok_pts(p1, p3, p0) and bm.edges.get((saved_vs[1], saved_vs[3])) is None
+        chosen = None
+        if diag_02_ok and diag_13_ok:
+            a02 = min(0.5 * (p1 - p0).cross(p2 - p0).length, 0.5 * (p2 - p0).cross(p3 - p0).length)
+            a13 = min(0.5 * (p2 - p1).cross(p3 - p1).length, 0.5 * (p3 - p1).cross(p0 - p1).length)
+            chosen = ((0, 1, 2), (0, 2, 3)) if a02 >= a13 else ((1, 2, 3), (1, 3, 0))
+        elif diag_02_ok:
+            chosen = ((0, 1, 2), (0, 2, 3))
+        elif diag_13_ok:
+            chosen = ((1, 2, 3), (1, 3, 0))
+        if chosen is not None:
+            bm.faces.remove(f)
+            created_q = []
+            ok_q = True
+            for t_idx in chosen:
+                try:
+                    nf = bm.faces.new([saved_vs[i] for i in t_idx])
+                    nf.material_index = mi
+                    created_q.append(nf)
+                except ValueError:
+                    ok_q = False
+                    break
+            if ok_q and all(len(e.link_faces) == 2 for nf in created_q for e in nf.edges):
+                continue
+            for nf in created_q:
+                if nf.is_valid:
+                    bm.faces.remove(nf)
+            try:
+                f = bm.faces.new(saved_vs)
+                f.material_index = mi
+            except ValueError:
+                continue
+        rem_ngons.append(f)
+
+    # Collinear-safe fan for every remaining fv>=4 polygon (ZERO collinear tris, ZERO NM chords!)
+    for f in rem_ngons:
+        if not f.is_valid:
+            continue
+        fvs = list(f.verts)
+        k = len(fvs)
+        if k < 4:
+            continue
+        mi = f.material_index
+        fn = f.normal.copy()
+        # Identify true non-collinear corner indices
+        corners = []
+        for i in range(k):
+            p_prev = fvs[(i - 1) % k].co
+            p_cur = fvs[i].co
+            p_next = fvs[(i + 1) % k].co
+            e1 = p_cur - p_prev
+            e2 = p_next - p_cur
+            l1, l2 = e1.length, e2.length
+            if l1 > 1e-8 and l2 > 1e-8:
+                if e1.cross(e2).length > 1e-5 * l1 * l2:
+                    corners.append(i)
+        # Case 1: Triangle with split vertices along ONE edge only -> fan from opposite corner (0 new verts!)
+        fan_from = None
+        if len(corners) == 3:
+            c0, c1, c2 = corners
+            d01 = (c1 - c0) % k
+            d12 = (c2 - c1) % k
+            d20 = (c0 - c2) % k
+            if d01 > 1 and d12 == 1 and d20 == 1:
+                fan_from = c2
+            elif d12 > 1 and d20 == 1 and d01 == 1:
+                fan_from = c0
+            elif d20 > 1 and d01 == 1 and d12 == 1:
+                fan_from = c1
+        if fan_from is not None:
+            v_hub = fvs[fan_from]
+            # Verify no existing interior chord collides with spokes (v_hub, fvs[j])
+            chord_free = True
+            for step in range(2, k - 1):
+                vj = fvs[(fan_from + step) % k]
+                if bm.edges.get((v_hub, vj)) is not None:
+                    chord_free = False
+                    break
+            if chord_free:
+                bm.faces.remove(f)
+                created_f = []
+                ok_f = True
+                for step in range(1, k - 1):
+                    v1 = fvs[(fan_from + step) % k]
+                    v2 = fvs[(fan_from + step + 1) % k]
+                    try:
+                        nf = bm.faces.new([v_hub, v1, v2])
+                        nf.material_index = mi
+                        created_f.append(nf)
+                    except ValueError:
+                        ok_f = False
+                        break
+                if ok_f and all(len(e.link_faces) == 2 for nf in created_f for e in nf.edges):
+                    continue
+                for nf in created_f:
+                    if nf.is_valid:
+                        bm.faces.remove(nf)
+                try:
+                    f = bm.faces.new(fvs)
+                    f.material_index = mi
+                except ValueError:
+                    continue
+
+        # Case 2: Exact 2D delaunay_2d_cdt on this single face's boundary loop (0 interior verts,
+        # handles BOTH convex & non-convex faces cleanly, 0 collinear tris, 0 folded flicker!)
+        cdt_f_ok = False
+        if fn.length >= 1e-9:
+            fn_u = fn.normalized()
+            _, u_f, v_f = mpr._plane_basis(fn_u)
+            o_f = fvs[0].co
+            pts2_f = [Vector(((vt.co - o_f).dot(u_f), (vt.co - o_f).dot(v_f))) for vt in fvs]
+            c_e_f = [(i, (i + 1) % k) for i in range(k)]
+            for eps_f in (1e-5, 1e-7):
+                try:
+                    ov_f, _oe_f, of_f, orig_v_f, orig_e_f, _ = delaunay_2d_cdt(pts2_f, c_e_f, [], 0, eps_f, True)
+                except Exception:
+                    continue
+                omap_f = {}
+                ok_mf = True
+                for oi, ol in enumerate(orig_v_f):
+                    if len(ol) == 1:
+                        omap_f[oi] = fvs[ol[0]]
+                    elif len(ol) > 1:
+                        ok_mf = False
+                        break
+                if not ok_mf or len(omap_f) != k:
+                    continue
+                ec_f = collections.Counter()
+                for oel in orig_e_f:
+                    for ei in oel:
+                        if ei < k:
+                            ec_f[ei] += 1
+                if any(ec_f[ei] != 1 for ei in range(k)):
+                    continue
+                lp2_f = [(p.x, p.y) for p in pts2_f]
+                kept_f = []
+                for tri in of_f:
+                    if len(tri) != 3:
+                        continue
+                    a, b, c = tri[0], tri[1], tri[2]
+                    if a not in omap_f or b not in omap_f or c not in omap_f:
+                        continue
+                    pa, pb, pc = ov_f[a], ov_f[b], ov_f[c]
+                    cr2 = (pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x)
+                    if abs(cr2) < 1e-12:
+                        continue
+                    cx2 = (pa.x + pb.x + pc.x) / 3.0
+                    cy2 = (pa.y + pb.y + pc.y) / 3.0
+                    if not mpr._pt_in_loops(cx2, cy2, [lp2_f]):
+                        continue
+                    if cr2 < 0.0:
+                        a, b, c = a, c, b
+                    kept_f.append((omap_f[a], omap_f[b], omap_f[c]))
+                if not kept_f:
+                    continue
+                bm.faces.remove(f)
+                created_f = []
+                ok_cf = True
+                for va_t, vb_t, vc_t in kept_f:
+                    try:
+                        nf = bm.faces.new([va_t, vb_t, vc_t])
+                        nf.material_index = mi
+                        created_f.append(nf)
+                    except ValueError:
+                        ok_cf = False
+                        break
+                if ok_cf and all(len(ee.link_faces) == 2 for nf in created_f for ee in nf.edges):
+                    cdt_f_ok = True
+                    break
+                for nf in created_f:
+                    if nf.is_valid:
+                        bm.faces.remove(nf)
+                try:
+                    f = bm.faces.new(fvs)
+                    f.material_index = mi
+                except ValueError:
+                    break
+        if cdt_f_ok:
+            continue
+        # Last-resort fallback: Blender ear-clipping triangulate (with NM rollback to poke)
+        if f.is_valid:
+            res_t = bmesh.ops.triangulate(bm, faces=[f], quad_method="BEAUTY", ngon_method="EAR_CLIP")
+            nfs = [nf for nf in res_t.get("faces", []) if nf.is_valid]
+            if any(len(ee.link_faces) > 2 for nf in nfs for ee in nf.edges):
+                for nf in nfs:
+                    if nf.is_valid:
+                        bm.faces.remove(nf)
+                try:
+                    rf = bm.faces.new(fvs)
+                    rf.material_index = mi
+                    bmesh.ops.poke(bm, faces=[rf])
+                except ValueError:
+                    pass
+    mpr._clean_orphans(bm)
+    bm.normal_update()
+    return total_bad
+
+def _split_tjunctions_manifold_safe(bm, tol=1.5e-3, t_margin=1e-3, quant_f32=False, max_passes=4):
+    """Per-edge manifold-safe conformal T-junction splitter (ZERO dissolve_degenerate!)."""
+    total_splits = 0
+    for _pass in range(max_passes):
+        bm.verts.index_update()
+        bm.verts.ensure_lookup_table()
+        bm.edges.ensure_lookup_table()
+        cell = 0.25
+        tol2 = tol * tol
+        vgrid = collections.defaultdict(list)
+        vcoords = [(float(v.co.x), float(v.co.y), float(v.co.z)) for v in bm.verts]
+        for vi, (x, y, z) in enumerate(vcoords):
+            vgrid[(int(math.floor(x / cell)), int(math.floor(y / cell)), int(math.floor(z / cell)))].append(vi)
+
+        edge_splits = []
+        for e in list(bm.edges):
+            if not e.is_valid or len(e.link_faces) != 2:
+                continue
+            if any(lf.normal.length < 1e-7 or lf.calc_area() < 1e-6 for lf in e.link_faces):
+                continue
+            va, vb = e.verts[0], e.verts[1]
+            a, b = va.index, vb.index
+            ax, ay, az = vcoords[a]
+            bx, by, bz = vcoords[b]
+            dx, dy, dz = bx - ax, by - ay, bz - az
+            l2 = dx * dx + dy * dy + dz * dz
+            if l2 <= tol2:
+                continue
+            gx0 = int(math.floor((min(ax, bx) - tol) / cell))
+            gx1 = int(math.floor((max(ax, bx) + tol) / cell))
+            gy0 = int(math.floor((min(ay, by) - tol) / cell))
+            gy1 = int(math.floor((max(ay, by) + tol) / cell))
+            gz0 = int(math.floor((min(az, bz) - tol) / cell))
+            gz1 = int(math.floor((max(az, bz) + tol) / cell))
+            cands = set()
+            if (gx1 - gx0 + 1) * (gy1 - gy0 + 1) * (gz1 - gz0 + 1) <= 512:
+                for gx in range(gx0, gx1 + 1):
+                    for gy in range(gy0, gy1 + 1):
+                        for gz in range(gz0, gz1 + 1):
+                            for vi in vgrid.get((gx, gy, gz), ()):
+                                cands.add(vi)
+            else:
+                steps = max(2, int(math.sqrt(l2) / (cell * 0.5)) + 1)
+                for s in range(steps + 1):
+                    u = s / steps
+                    cx = int(math.floor((ax + u * dx) / cell))
+                    cy = int(math.floor((ay + u * dy) / cell))
+                    cz = int(math.floor((az + u * dz) / cell))
+                    for ox_ in (-1, 0, 1):
+                        for oy_ in (-1, 0, 1):
+                            for oz_ in (-1, 0, 1):
+                                for vi in vgrid.get((cx + ox_, cy + oy_, cz + oz_), ()):
+                                    cands.add(vi)
+            hits = []
+            e_face_vids = {v.index for lf in e.link_faces for v in lf.verts}
+            for vi in cands:
+                if vi in e_face_vids:
+                    continue
+                vx, vy, vz = vcoords[vi]
+                rx, ry, rz = vx - ax, vy - ay, vz - az
+                t = (rx * dx + ry * dy + rz * dz) / l2
+                if t <= t_margin or t >= 1.0 - t_margin:
+                    continue
+                px, py, pz = ax + t * dx, ay + t * dy, az + t * dz
+                if (vx - px) ** 2 + (vy - py) ** 2 + (vz - pz) ** 2 < tol2:
+                    if (rx * rx + ry * ry + rz * rz) > tol2 and (
+                        (vx - bx) ** 2 + (vy - by) ** 2 + (vz - bz) ** 2
+                    ) > tol2:
+                        hits.append((t, Vector((vx, vy, vz))))
+            if hits:
+                hits.sort(key=lambda x: x[0])
+                dedup = []
+                for t_val, co in hits:
+                    if not dedup or (co - dedup[-1][1]).length > tol:
+                        dedup.append((t_val, co))
+                edge_splits.append((e, va, dedup))
+
+        if not edge_splits:
+            break
+        pass_splits = 0
+        touched_faces = set()
+        for e, va, hits in edge_splits:
+            if pass_splits >= 3000:
+                break
+            if not e.is_valid or len(e.link_faces) != 2:
+                continue
+            cur_e = e
+            cur_va = va
+            for _t, target_co in hits:
+                if not cur_e.is_valid or len(cur_e.link_faces) != 2:
+                    break
+                other_v = cur_e.other_vert(cur_va)
+                seg = other_v.co - cur_va.co
+                l2 = seg.length_squared
+                if l2 < 4e-6:
+                    break
+                if (target_co - cur_va.co).length <= tol or (target_co - other_v.co).length <= tol:
+                    continue
+                fac = max(1e-4, min(1.0 - 1e-4, (target_co - cur_va.co).dot(seg) / l2))
+                proj_co = cur_va.co + seg * fac
+                if (proj_co - cur_va.co).length <= tol or (proj_co - other_v.co).length <= tol:
+                    continue
+                _ne, new_v = bmesh.utils.edge_split(cur_e, cur_va, fac)
+                if quant_f32:
+                    new_v.co = Vector((_f32(proj_co.x), _f32(proj_co.y), _f32(proj_co.z)))
+                else:
+                    new_v.co = proj_co
+                pass_splits += 1
+                for lf in new_v.link_faces:
+                    touched_faces.add(lf)
+                cur_e = bm.edges.get((new_v, other_v))
+                cur_va = new_v
+                if cur_e is None:
+                    break
+        total_splits += pass_splits
+        if pass_splits == 0:
+            break
+        bm.normal_update()
+        _triangulate_nonconvex_or_ngon_strict(bm, faces_subset=touched_faces, world_check=quant_f32)
+    return total_splits
+
+def _is_needle_sliver_strict(f, max_e_thresh=0.5, q_thresh=0.055):
+    area = f.calc_area()
+    if area <= 0.0:
+        return False
+    elens = [e.calc_length() for e in f.edges]
+    max_e = max(elens, default=0.0)
+    if max_e <= max_e_thresh:
+        return False
+    perim = sum(elens)
+    q = (4.0 * math.pi * area) / (perim * perim) if perim > 1e-9 else 0.0
+    return q < q_thresh
+
+def _eliminate_needle_slivers_safe(bm, quant_f32=False, max_len=0.45, max_iters=3, max_total_splits=5000):
+    """Manifold-safe edge subdivision on needle slivers (max_e > 0.5 & q < 0.05) down to <= max_len
+    in one pass using collinear-safe opposite-corner/centroid fanning (0.0m surface shift, 0 TJ chords)."""
+    total_splits = 0
+    for _it in range(max_iters):
+        if total_splits >= max_total_splits:
+            break
+        edges_to_split = set()
+        for f in bm.faces:
+            if not f.is_valid or not _is_needle_sliver_strict(f):
+                continue
+            for e in f.edges:
+                if e.is_valid and len(e.link_faces) == 2 and e.calc_length() > max_len:
+                    edges_to_split.add(e)
+        if not edges_to_split:
+            break
+        touched_faces = set()
+        pass_sp = 0
+        for e in sorted(edges_to_split, key=lambda ee: ee.calc_length(), reverse=True):
+            if total_splits + pass_sp >= max_total_splits:
+                break
+            if not e.is_valid or len(e.link_faces) != 2:
+                continue
+            L = e.calc_length()
+            if L <= max_len:
+                continue
+            nseg = min(16, max(2, int(math.ceil(L / max_len))))
+            va, vb = e.verts[0], e.verts[1]
+            pa, pb = va.co.copy(), vb.co.copy()
+            cur_e = e
+            cur_va = va
+            for k in range(1, nseg):
+                if not cur_e.is_valid or len(cur_e.link_faces) != 2:
+                    break
+                other_v = cur_e.other_vert(cur_va)
+                target = pa.lerp(pb, k / nseg)
+                seg = other_v.co - cur_va.co
+                l2 = seg.length_squared
+                if l2 < 1e-10:
+                    break
+                fac = max(1e-4, min(1.0 - 1e-4, (target - cur_va.co).dot(seg) / l2))
+                _ne, nv = bmesh.utils.edge_split(cur_e, cur_va, fac)
+                if quant_f32:
+                    nv.co = Vector((_f32(target.x), _f32(target.y), _f32(target.z)))
+                else:
+                    nv.co = target
+                pass_sp += 1
+                for lf in nv.link_faces:
+                    touched_faces.add(lf)
+                cur_e = bm.edges.get((nv, other_v))
+                cur_va = nv
+                if cur_e is None:
+                    break
+        total_splits += pass_sp
+        if pass_sp == 0:
+            break
+        bm.normal_update()
+        _triangulate_nonconvex_or_ngon_strict(bm, faces_subset=touched_faces, world_check=quant_f32)
+    return total_splits
+
+def _collapse_micro_edges_manifold_safe(bm, min_len=5e-4, quant_f32=True):
+    """Batched vertex-disjoint manifold-safe link-condition edge collapse for zero/micro edges (<0.5mm)."""
+    collapsed = 0
+    for _pass in range(4):
+        batch = []
+        used_vs = set()
+        for e in bm.edges:
+            if not e.is_valid or len(e.link_faces) != 2:
+                continue
+            if e.calc_length() >= min_len:
+                continue
+            v0, v1 = e.verts[0], e.verts[1]
+            if v0 in used_vs or v1 in used_vs:
+                continue
+            if (not v0.is_manifold) or (not v1.is_manifold):
+                continue
+            n0 = {ee.other_vert(v0) for ee in v0.link_edges if ee is not e}
+            n1 = {ee.other_vert(v1) for ee in v1.link_edges if ee is not e}
+            tri_opp = set()
+            quad_ok = True
+            for lf in e.link_faces:
+                if len(lf.verts) == 3:
+                    for v in lf.verts:
+                        if v is not v0 and v is not v1:
+                            tri_opp.add(v)
+                elif len(lf.verts) == 4:
+                    continue
+                else:
+                    quad_ok = False
+                    break
+            if not quad_ok or (n0 & n1) != tri_opp:
+                continue
+            used_vs.add(v0); used_vs.add(v1)
+            batch.append(e)
+        if not batch:
+            break
+        try:
+            bmesh.ops.collapse(bm, edges=batch)
+            collapsed += len(batch)
+        except Exception:
+            break
+        if quant_f32:
+            for v in bm.verts:
+                if v.is_valid:
+                    v.co = Vector((_f32(v.co.x), _f32(v.co.y), _f32(v.co.z)))
+        mpr._clean_orphans(bm)
+        bm.normal_update()
+    return collapsed
+
+def _flip_degenerate_coplanar_tris(bm):
+    """Flip longest edge of any zero-area/obtuse degenerate triangle against a coplanar neighbor triangle."""
+    flipped = 0
+    for _pass in range(3):
+        pass_f = 0
+        for f in list(bm.faces):
+            if not f.is_valid or len(f.verts) != 3:
+                continue
+            p0, p1, p2 = f.verts[0].co, f.verts[1].co, f.verts[2].co
+            if _tri_ok_pts(p0, p1, p2):
+                continue
+            # Pick longest edge of degenerate triangle
+            e_max = max(f.edges, key=lambda ee: ee.calc_length())
+            if len(e_max.link_faces) != 2:
+                continue
+            nb = e_max.link_faces[0] if e_max.link_faces[1] is f else e_max.link_faces[1]
+            if not nb.is_valid or len(nb.verts) != 3 or nb.material_index != f.material_index:
+                continue
+            if nb.normal.length < 1e-9:
+                continue
+            va, vb = e_max.verts[0], e_max.verts[1]
+            # Find opposite vertices vc (in f) and vd (in nb)
+            vc = next((v for v in f.verts if v is not va and v is not vb), None)
+            vd = next((v for v in nb.verts if v is not va and v is not vb), None)
+            if vc is None or vd is None or vc is vd:
+                continue
+            if bm.edges.get((vc, vd)) is not None:
+                continue
+            # Check coplanarity of vc with nb's plane
+            nb_n = nb.normal.normalized()
+            if abs((vc.co - vd.co).dot(nb_n)) > 1e-3:
+                continue
+            # Determine winding matching nb
+            nb_vs = list(nb.verts)
+            ia = nb_vs.index(va)
+            if nb_vs[(ia + 1) % 3] is vb:
+                # nb is (va, vb, vd), so f is (vb, va, vc); flipped tris are (vd, va, vc) and (vd, vc, vb)
+                t1 = [vd, va, vc]
+                t2 = [vd, vc, vb]
+            else:
+                # nb is (vb, va, vd), so f is (va, vb, vc); flipped tris are (vd, vb, vc) and (vd, vc, va)
+                t1 = [vd, vb, vc]
+                t2 = [vd, vc, va]
+            if not (_tri_ok_pts(t1[0].co, t1[1].co, t1[2].co) and _tri_ok_pts(t2[0].co, t2[1].co, t2[2].co)):
+                continue
+            # Check normals align with nb_n
+            n1 = (t1[1].co - t1[0].co).cross(t1[2].co - t1[0].co)
+            n2 = (t2[1].co - t2[0].co).cross(t2[2].co - t2[0].co)
+            if n1.dot(nb_n) <= 0.0 or n2.dot(nb_n) <= 0.0:
+                continue
+            mi = nb.material_index
+            saved_f = list(f.verts)
+            saved_nb = list(nb.verts)
+            bm.faces.remove(f)
+            bm.faces.remove(nb)
+            try:
+                nf1 = bm.faces.new(t1); nf1.material_index = mi
+                nf2 = bm.faces.new(t2); nf2.material_index = mi
+                if all(len(ee.link_faces) == 2 for nf in (nf1, nf2) for ee in nf.edges):
+                    pass_f += 1
+                    continue
+                bm.faces.remove(nf1); bm.faces.remove(nf2)
+            except ValueError:
+                pass
+            try:
+                bm.faces.new(saved_f).material_index = mi
+                bm.faces.new(saved_nb).material_index = mi
+            except ValueError:
+                pass
+        flipped += pass_f
+        if pass_f == 0:
+            break
+        mpr._clean_orphans(bm)
+        bm.normal_update()
+    return flipped
+
+def _greedy_convex_quad_merge_world(bm):
+    """World-space strict greedy merge: merges dissolvable coplanar same-mat edges ONLY when resulting
+    3..4-gon passes exact world-float32 convexity, non-degenerate fan tris, and non-sliver checks."""
+    merged = 0
+    for _pass in range(12):
+        cands = []
+        for e in bm.edges:
+            ring = mpr.can_dissolve_coplanar_edge(e)
+            if ring is not None:
+                cands.append((e.calc_length(), e))
+        if not cands:
+            break
+        cands.sort(key=lambda x: x[0], reverse=True)
+        pass_m = 0
+        for _l, e in cands:
+            if not e.is_valid or len(e.link_faces) != 2:
+                continue
+            ring = mpr.can_dissolve_coplanar_edge(e)
+            if ring is None:
+                continue
+            # Extra world-float32 fan-tri & strict concavity check for quads
+            if len(ring) == 4:
+                p0, p1, p2, p3 = ring[0].co, ring[1].co, ring[2].co, ring[3].co
+                if not (_tri_ok_pts(p0, p1, p2) and _tri_ok_pts(p0, p2, p3)):
+                    continue
+            f0, f1 = e.link_faces[0], e.link_faces[1]
+            mi = f0.material_index
+            s0, s1 = list(f0.verts), list(f1.verts)
+            bm.faces.remove(f0)
+            bm.faces.remove(f1)
+            try:
+                nf = bm.faces.new(ring)
+                nf.material_index = mi
+                nf.normal_update()
+                if (
+                    (len(nf.verts) == 4 and (_is_face_concave_exact(nf) or not _quad_fan_ok(nf)))
+                    or _is_needle_sliver_strict(nf)
+                    or any(len(ee.link_faces) != 2 for ee in nf.edges)
+                ):
+                    bm.faces.remove(nf)
+                    bm.faces.new(s0).material_index = mi
+                    bm.faces.new(s1).material_index = mi
+                else:
+                    pass_m += 1
+            except ValueError:
+                try:
+                    bm.faces.new(s0).material_index = mi
+                    bm.faces.new(s1).material_index = mi
+                except ValueError:
+                    pass
+        merged += pass_m
+        if pass_m == 0:
+            break
+        mpr._clean_orphans(bm)
+        bm.normal_update()
+    return merged
+
 step2_stats = {
     "seam_regions_remeshed": 0,
     "seam_regions_skipped": 0,
+    "seam_skip_pinch": 0,
+    "seam_skip_cdt_err": 0,
+    "seam_skip_bvert": 0,
+    "seam_skip_bedge_lost": 0,
+    "seam_skip_rollback": 0,
+    "seam_bedge_conformal_splits": 0,
     "boundary_edges_presplit": 0,
+    "single_mat_refreshed": 0,
     "planar_cdt_ok": 0,
     "planar_cdt_skip": 0,
     "sliver_crease_splits": 0,
+    "sliver_bisect_splits": 0,
     "tj_splits": 0,
+    "world_micro_collapses": 0,
+    "world_degen_flips": 0,
+    "world_concave_splits": 0,
     "greedy_merged": 0,
     "uv_affine_locked": 0,
     "uv_planar_fallback": 0,
@@ -1502,8 +2315,29 @@ if enable_step2 and plane_tables:
             continue
         ref_n = f.normal.normalized()
         reg = []
+        reg_verts = set()
+        reg_vhash = collections.defaultdict(list)
+        def _v_collides(vt):
+            if vt in reg_verts:
+                return False
+            c = vt.co
+            gx, gy, gz = int(round(c.x * 2000)), int(round(c.y * 2000)), int(round(c.z * 2000))
+            for ox in (-1, 0, 1):
+                for oy in (-1, 0, 1):
+                    for oz in (-1, 0, 1):
+                        for u in reg_vhash.get((gx + ox, gy + oy, gz + oz), ()):
+                            if (u.co - c).length_squared < 4e-8:
+                                return True
+            return False
+        def _add_f_verts(face_x):
+            for vt in face_x.verts:
+                if vt not in reg_verts:
+                    reg_verts.add(vt)
+                    c = vt.co
+                    reg_vhash[(int(round(c.x * 2000)), int(round(c.y * 2000)), int(round(c.z * 2000)))].append(vt)
         st = [f]
         visited.add(f.index)
+        _add_f_verts(f)
         while st:
             cur = st.pop()
             reg.append(cur)
@@ -1514,7 +2348,10 @@ if enable_step2 and plane_tables:
                 if nb.index in visited or nb.normal.length < 1e-9:
                     continue
                 if nb.normal.normalized().dot(ref_n) > 0.9999:
+                    if any(_v_collides(vt) for vt in nb.verts):
+                        continue
                     visited.add(nb.index)
+                    _add_f_verts(nb)
                     st.append(nb)
         coplanar_regions.append((ref_n, reg))
 
@@ -1523,7 +2360,7 @@ if enable_step2 and plane_tables:
         if not reg:
             continue
         ptable = _lookup_plane_table(ref_n, reg[0].verts[0].co)
-        if ptable is None or not ptable["seams"]:
+        if ptable is None:
             continue
 
         o_p = Vector(ptable["o"])
@@ -1531,11 +2368,7 @@ if enable_step2 and plane_tables:
         v_p = Vector(ptable["v"])
         n_p = Vector(ptable["n"])
         flip_uv_sign = n_p.dot(ref_n) < 0.0
-        if flip_uv_sign:
-            # Keep right-handed 2D basis matching ref_n so CCW loops align with ref_n
-            v_p_r = -v_p
-        else:
-            v_p_r = v_p
+        v_p_r = (-v_p) if flip_uv_sign else v_p
 
         def _proj(co: Vector):
             d = co - o_p
@@ -1547,7 +2380,21 @@ if enable_step2 and plane_tables:
         def _from_ptable_xy(px, py):
             return (px, -py if flip_uv_sign else py)
 
-        # Collect directed boundary edges of region
+        if not ptable["seams"]:
+            # Single-material plane: still ensure face materials match exact raw source plane material
+            for f in reg:
+                if not f.is_valid:
+                    continue
+                fc = f.calc_center_median()
+                x2, y2 = _proj(fc)
+                px_t, py_t = _to_ptable_xy(x2, y2)
+                mi_t, _aff_t = _query_raw_mat_and_uv(ptable, px_t, py_t)
+                if 0 <= mi_t < len(bl_mats) and f.material_index != mi_t:
+                    f.material_index = mi_t
+                    step2_stats["single_mat_refreshed"] += 1
+            continue
+
+        # Collect directed boundary edges of region (handles pinch vertices natively!)
         reg_set = set(reg)
         b_edges = []
         for f in reg:
@@ -1561,13 +2408,12 @@ if enable_step2 and plane_tables:
         if not b_edges:
             continue
 
-        bpts = [_proj(va.co) for va, _vb, _e in b_edges]
-        xmin = min(p[0] for p in bpts) - 0.01
-        xmax = max(p[0] for p in bpts) + 0.01
-        ymin = min(p[1] for p in bpts) - 0.01
-        ymax = max(p[1] for p in bpts) + 0.01
+        b_segs_raw = [(_proj(va.co), _proj(vb.co), va, vb, e) for va, vb, e in b_edges]
+        xmin = min(min(pa[0], pb[0]) for pa, pb, _, _, _ in b_segs_raw) - 0.01
+        xmax = max(max(pa[0], pb[0]) for pa, pb, _, _, _ in b_segs_raw) + 0.01
+        ymin = min(min(pa[1], pb[1]) for pa, pb, _, _, _ in b_segs_raw) - 0.01
+        ymax = max(max(pa[1], pb[1]) for pa, pb, _, _, _ in b_segs_raw) + 0.01
 
-        # Filter plane seams overlapping this region's 2D bbox
         cand_seams = []
         for sx0, sy0, sx1, sy1 in ptable["seams"]:
             a0 = _from_ptable_xy(sx0, sy0)
@@ -1580,45 +2426,130 @@ if enable_step2 and plane_tables:
         if not cand_seams:
             continue
 
-        # Pre-split any boundary edge touched/crossed by a material seam (spatially indexed!)
+        # Build Y-binned point-in-region test AND 1m spatial grid over boundary segments
+        y_bin_h = 0.5
+        y_bins = collections.defaultdict(list)
+        b_cell = 1.0
+        b_grid = collections.defaultdict(list)
+        for bi_idx, (pa, pb, _va, _vb, _e) in enumerate(b_segs_raw):
+            b0 = int(math.floor(min(pa[1], pb[1]) / y_bin_h))
+            b1 = int(math.floor(max(pa[1], pb[1]) / y_bin_h))
+            for b_i in range(b0, b1 + 1):
+                y_bins[b_i].append((pa[0], pa[1], pb[0], pb[1]))
+            gx0 = int(math.floor((min(pa[0], pb[0]) - 0.01) / b_cell))
+            gx1 = int(math.floor((max(pa[0], pb[0]) + 0.01) / b_cell))
+            gy0 = int(math.floor((min(pa[1], pb[1]) - 0.01) / b_cell))
+            gy1 = int(math.floor((max(pa[1], pb[1]) + 0.01) / b_cell))
+            for gx in range(gx0, gx1 + 1):
+                for gy in range(gy0, gy1 + 1):
+                    b_grid[(gx, gy)].append(bi_idx)
+
+        def _fast_pt_in_region(px, py):
+            inside = False
+            for x1, y1, x2, y2 in y_bins.get(int(math.floor(py / y_bin_h)), ()):
+                if (y1 > py) != (y2 > py):
+                    if px < (x2 - x1) * (py - y1) / (y2 - y1) + x1:
+                        inside = not inside
+            return inside
+
+        def _near_b_indices(x0, y0, x1, y1, pad=0.01):
+            gx0 = int(math.floor((min(x0, x1) - pad) / b_cell))
+            gx1 = int(math.floor((max(x0, x1) + pad) / b_cell))
+            gy0 = int(math.floor((min(y0, y1) - pad) / b_cell))
+            gy1 = int(math.floor((max(y0, y1) + pad) / b_cell))
+            seen_bi = set()
+            for gx in range(gx0, gx1 + 1):
+                for gy in range(gy0, gy1 + 1):
+                    for bi_i in b_grid.get((gx, gy), ()):
+                        if bi_i not in seen_bi:
+                            seen_bi.add(bi_i)
+                            yield bi_i
+
+        # Clip every candidate seam strictly to the region interior & snap endpoints onto boundary edges/verts!
         edge_splits_map = collections.defaultdict(list)
-        seam_cell = 1.0
-        seam_grid = collections.defaultdict(list)
-        for s_idx, (s0, s1) in enumerate(cand_seams):
-            gx0 = int(math.floor((min(s0[0], s1[0]) - 0.01) / seam_cell))
-            gx1 = int(math.floor((max(s0[0], s1[0]) + 0.01) / seam_cell))
-            gy0 = int(math.floor((min(s0[1], s1[1]) - 0.01) / seam_cell))
-            gy1 = int(math.floor((max(s0[1], s1[1]) + 0.01) / seam_cell))
-            for gx in range(gx0, gx1 + 1):
-                for gy in range(gy0, gy1 + 1):
-                    seam_grid[(gx, gy)].append(s_idx)
+        clipped_seams = []
+        for s0, s1 in cand_seams:
+            ts = [0.0, 1.0]
+            near_bis = list(_near_b_indices(s0[0], s0[1], s1[0], s1[1], pad=0.01))
+            for bi_i in near_bis:
+                pa, pb, _va, _vb, _e = b_segs_raw[bi_i]
+                t_int = _seg_seg_intersect_t_ext(s0[0], s0[1], s1[0], s1[1], pa[0], pa[1], pb[0], pb[1], ext=3e-3)
+                if t_int is not None:
+                    ts.append(t_int)
+            ts.sort()
+            uniq_ts = []
+            for tv in ts:
+                if not uniq_ts or tv - uniq_ts[-1] > 1e-4:
+                    uniq_ts.append(tv)
+            for ti in range(len(uniq_ts) - 1):
+                t0, t1 = uniq_ts[ti], uniq_ts[ti + 1]
+                p0x = s0[0] + t0 * (s1[0] - s0[0]); p0y = s0[1] + t0 * (s1[1] - s0[1])
+                p1x = s0[0] + t1 * (s1[0] - s0[0]); p1y = s0[1] + t1 * (s1[1] - s0[1])
+                if math.hypot(p1x - p0x, p1y - p0y) < 3e-3:
+                    continue
+                pmx, pmy = 0.5 * (p0x + p1x), 0.5 * (p0y + p1y)
+                if not _fast_pt_in_region(pmx, pmy):
+                    continue
+                # Reject sub-segments running collinearly along a boundary edge (< 2mm from boundary)
+                min_d2_m = 1e30
+                for bi_i in _near_b_indices(pmx, pmy, pmx, pmy, pad=0.01):
+                    pa, pb, _, _, _ = b_segs_raw[bi_i]
+                    d2_m, _, _, _ = _seg_dist_sq_2d(pmx, pmy, pa[0], pa[1], pb[0], pb[1])
+                    if d2_m < min_d2_m:
+                        min_d2_m = d2_m
+                if min_d2_m < 4e-6:
+                    continue
+                # Snap endpoints to boundary verts/edges within 3mm and schedule exact edge_split!
+                snapped = []
+                for epx, epy in ((p0x, p0y), (p1x, p1y)):
+                    best_d2 = 9e-6  # (3mm)^2
+                    best_snap = None
+                    best_split = None
+                    for bi_i in _near_b_indices(epx, epy, epx, epy, pad=0.01):
+                        pa, pb, va, vb, e_bm = b_segs_raw[bi_i]
+                        # Check exact endpoints first
+                        d2a = (epx - pa[0]) ** 2 + (epy - pa[1]) ** 2
+                        if d2a < best_d2:
+                            best_d2 = d2a; best_snap = pa; best_split = None
+                        d2b = (epx - pb[0]) ** 2 + (epy - pb[1]) ** 2
+                        if d2b < best_d2:
+                            best_d2 = d2b; best_snap = pb; best_split = None
+                        d2e, tc, qx, qy = _seg_dist_sq_2d(epx, epy, pa[0], pa[1], pb[0], pb[1])
+                        if d2e < best_d2 and 1e-3 < tc < 1.0 - 1e-3:
+                            # Make sure snapped point is > 2mm from both endpoints of e_bm
+                            if (qx - pa[0]) ** 2 + (qy - pa[1]) ** 2 > 4e-6 and (qx - pb[0]) ** 2 + (qy - pb[1]) ** 2 > 4e-6:
+                                best_d2 = d2e
+                                best_snap = (qx, qy)
+                                # Convert tc (along va -> vb) into parameter along e_bm.verts[0] -> e_bm.verts[1]
+                                t_bm = tc if e_bm.verts[0] is va else (1.0 - tc)
+                                best_split = (e_bm, t_bm)
+                    if best_snap is not None:
+                        snapped.append(best_snap)
+                        if best_split is not None:
+                            edge_splits_map[best_split[0]].append(best_split[1])
+                    else:
+                        snapped.append((epx, epy))
+                if math.hypot(snapped[1][0] - snapped[0][0], snapped[1][1] - snapped[0][1]) > 3e-3:
+                    clipped_seams.append((snapped[0], snapped[1]))
 
-        for va, vb, e in b_edges:
-            pa = _proj(va.co); pb = _proj(vb.co)
-            gx0 = int(math.floor((min(pa[0], pb[0]) - 0.01) / seam_cell))
-            gx1 = int(math.floor((max(pa[0], pb[0]) + 0.01) / seam_cell))
-            gy0 = int(math.floor((min(pa[1], pb[1]) - 0.01) / seam_cell))
-            gy1 = int(math.floor((max(pa[1], pb[1]) + 0.01) / seam_cell))
-            checked_s = set()
-            for gx in range(gx0, gx1 + 1):
-                for gy in range(gy0, gy1 + 1):
-                    for s_idx in seam_grid.get((gx, gy), ()):
-                        if s_idx in checked_s:
-                            continue
-                        checked_s.add(s_idx)
-                        s0, s1 = cand_seams[s_idx]
-                        t_int = _seg_seg_intersect_t(pa[0], pa[1], pb[0], pb[1], s0[0], s0[1], s1[0], s1[1])
-                        if t_int is not None:
-                            edge_splits_map[e].append(t_int)
-                        for sp in (s0, s1):
-                            t_on = _pt_on_seg_t(sp[0], sp[1], pa[0], pa[1], pb[0], pb[1], tol=2e-3)
-                            if t_on is not None:
-                                edge_splits_map[e].append(t_on)
+        if not clipped_seams:
+            # No interior seam splits this region; still sync face materials with raw plane table
+            for f in reg:
+                if not f.is_valid:
+                    continue
+                fc = f.calc_center_median()
+                x2, y2 = _proj(fc)
+                px_t, py_t = _to_ptable_xy(x2, y2)
+                mi_t, _aff_t = _query_raw_mat_and_uv(ptable, px_t, py_t)
+                if 0 <= mi_t < len(bl_mats) and f.material_index != mi_t:
+                    f.material_index = mi_t
+                    step2_stats["single_mat_refreshed"] += 1
+            continue
 
+        # Execute exact boundary pre-splits on live BMesh (preserves manifold valence on both sides!)
         for e, ts in edge_splits_map.items():
-            if not e.is_valid:
+            if not e.is_valid or len(e.link_faces) != 2:
                 continue
-            # Deduplicate split fractions and split along e from e.verts[0] -> e.verts[1]
             ts_sorted = sorted(ts)
             uniq_ts = []
             for t in ts_sorted:
@@ -1648,7 +2579,7 @@ if enable_step2 and plane_tables:
                 if cur_e is None:
                     break
 
-        # Refresh region faces & boundary loops after pre-splits
+        # Refresh region faces & directed boundary edges after pre-splits (supports pinch verts!)
         reg = [f for f in reg if f.is_valid]
         reg_set = set(reg)
         b_dir = []
@@ -1660,61 +2591,43 @@ if enable_step2 and plane_tables:
                 e = bm.edges.get((va, vb))
                 if e is not None and any(nf not in reg_set for nf in e.link_faces):
                     b_dir.append((va, vb))
-        out_map = collections.defaultdict(list)
+        out_cnt = collections.Counter()
         in_cnt = collections.Counter()
         for va, vb in b_dir:
-            out_map[va].append(vb)
+            out_cnt[va] += 1
             in_cnt[vb] += 1
-        if not b_dir or any(len(v) != 1 or in_cnt[k] != 1 for k, v in out_map.items()):
+        if not b_dir or any(out_cnt[v] != in_cnt[v] for v in set(out_cnt) | set(in_cnt)):
             step2_stats["seam_regions_skipped"] += 1
+            step2_stats["seam_skip_pinch"] += 1
             continue
 
-        loops_v = []
-        used_v = set()
-        for start in out_map:
-            if start in used_v:
-                continue
-            lp = []
-            cur = start
-            while cur not in used_v:
-                used_v.add(cur)
-                lp.append(cur)
-                cur = out_map[cur][0]
-            if len(lp) >= 3:
-                loops_v.append(lp)
-        if not loops_v or sum(len(lp) for lp in loops_v) != len(b_dir):
-            step2_stats["seam_regions_skipped"] += 1
-            continue
-
-        loops_2d = [[_proj(v.co) for v in lp] for lp in loops_v]
+        # Build unique boundary vertex table + boundary constraint edges (pinch-vertex safe!)
         b_v_list = []
+        bv_to_idx = {}
         v_coords = []
         c_edges = []
-        expected_dir = set()
-        for lp, lp2 in zip(loops_v, loops_2d):
-            s_i = len(b_v_list)
-            for bv, p2 in zip(lp, lp2):
-                b_v_list.append(bv)
-                v_coords.append(Vector(p2))
-            n_l = len(lp)
-            for i in range(n_l):
-                u_i = s_i + i
-                v_i = s_i + (i + 1) % n_l
-                c_edges.append((u_i, v_i))
-                expected_dir.add((u_i, v_i))
+        b_edge_set = set()
+        for va, vb in b_dir:
+            for bv in (va, vb):
+                if bv not in bv_to_idx:
+                    bv_to_idx[bv] = len(b_v_list)
+                    b_v_list.append(bv)
+                    v_coords.append(Vector(_proj(bv.co)))
+            ui, vi = bv_to_idx[va], bv_to_idx[vb]
+            c_edges.append((ui, vi))
+            b_edge_set.add((min(ui, vi), max(ui, vi)))
         n_b = len(b_v_list)
+        n_b_edges = len(b_dir)
 
-        # Fast Y-binned point-in-loops accelerator (100x faster on large floor slabs!)
-        y_bin_h = 0.5
+        # Rebuild Y-bins on refreshed boundary edges
         y_bins = collections.defaultdict(list)
-        for lp2 in loops_2d:
-            nl = len(lp2)
-            for ii in range(nl):
-                x1, y1 = lp2[ii]; x2, y2 = lp2[(ii + 1) % nl]
-                b0 = int(math.floor(min(y1, y2) / y_bin_h))
-                b1 = int(math.floor(max(y1, y2) / y_bin_h))
-                for b_i in range(b0, b1 + 1):
-                    y_bins[b_i].append((x1, y1, x2, y2))
+        for ui, vi in c_edges:
+            x1, y1 = v_coords[ui].x, v_coords[ui].y
+            x2, y2 = v_coords[vi].x, v_coords[vi].y
+            b0 = int(math.floor(min(y1, y2) / y_bin_h))
+            b1 = int(math.floor(max(y1, y2) / y_bin_h))
+            for b_i in range(b0, b1 + 1):
+                y_bins[b_i].append((x1, y1, x2, y2))
 
         def _fast_pt_in_loops(px, py):
             inside = False
@@ -1724,68 +2637,164 @@ if enable_step2 and plane_tables:
                         inside = not inside
             return inside
 
-        # Append constrained interior material-seam edges (hashed 2mm vertex dedup!)
+        # Vertex spatial hash (snap to boundary verts within 3mm first, else dedup interior within 1.5mm)
         v_hash = collections.defaultdict(list)
         for idx_v, vc in enumerate(v_coords):
-            v_hash[(int(round(vc.x * 500)), int(round(vc.y * 500)))].append(idx_v)
+            v_hash[(int(round(vc.x * 333)), int(round(vc.y * 333)))].append(idx_v)
 
         def _find_or_add_v(px, py):
-            kx = int(round(px * 500)); ky = int(round(py * 500))
+            kx = int(round(px * 333)); ky = int(round(py * 333))
+            best_b = None; best_b_d2 = 9e-6  # 3mm snap to existing boundary vert
+            best_i = None; best_i_d2 = 2.25e-6  # 1.5mm dedup for interior vert
             for ox in (-1, 0, 1):
                 for oy in (-1, 0, 1):
                     for idx_v in v_hash.get((kx + ox, ky + oy), ()):
                         vc = v_coords[idx_v]
-                        if (vc.x - px) ** 2 + (vc.y - py) ** 2 < 4e-6:
-                            return idx_v
+                        d2 = (vc.x - px) ** 2 + (vc.y - py) ** 2
+                        if idx_v < n_b:
+                            if d2 < best_b_d2:
+                                best_b_d2 = d2; best_b = idx_v
+                        else:
+                            if d2 < best_i_d2:
+                                best_i_d2 = d2; best_i = idx_v
+            if best_b is not None:
+                return best_b
+            if best_i is not None:
+                return best_i
             idx_new = len(v_coords)
             v_coords.append(Vector((px, py)))
             v_hash[(kx, ky)].append(idx_new)
             return idx_new
 
         n_seam_added = 0
-        for s0, s1 in cand_seams:
-            mid = (0.5 * (s0[0] + s1[0]), 0.5 * (s0[1] + s1[1]))
-            if not (_fast_pt_in_loops(mid[0], mid[1]) or _fast_pt_in_loops(s0[0], s0[1]) or _fast_pt_in_loops(s1[0], s1[1])):
-                continue
+        seen_c_edges = set(b_edge_set)
+        for s0, s1 in clipped_seams:
             ia = _find_or_add_v(s0[0], s0[1])
             ib = _find_or_add_v(s1[0], s1[1])
-            if ia != ib:
-                c_edges.append((ia, ib))
-                n_seam_added += 1
+            if ia == ib:
+                continue
+            ek = (min(ia, ib), max(ia, ib))
+            if ek in seen_c_edges:
+                continue
+            seen_c_edges.add(ek)
+            c_edges.append((ia, ib))
+            n_seam_added += 1
         if n_seam_added == 0:
             continue
 
-        try:
-            ov, oe, of, orig_v, orig_e, _orig_f = delaunay_2d_cdt(v_coords, c_edges, [], 0, 1e-4, True)
-        except Exception:
-            step2_stats["seam_regions_skipped"] += 1
-            continue
-
-        # Map output CDT verts back to boundary BMVerts (require all n_b boundary verts intact & unsplit)
-        out_to_bmv = {}
-        ok_map = True
-        for oi, olist in enumerate(orig_v):
-            b_hits = [idx_in for idx_in in olist if idx_in < n_b]
-            if len(b_hits) == 1:
-                out_to_bmv[oi] = b_v_list[b_hits[0]]
-            elif len(b_hits) > 1:
-                ok_map = False
+        # Run 2D CDT (try 5e-5 first; retry 1e-6 if two close boundary verts merged)
+        cdt_res = None
+        for eps_cdt in (5e-5, 1e-6):
+            try:
+                ov, oe, of, orig_v, orig_e, _orig_f = delaunay_2d_cdt(v_coords, c_edges, [], 0, eps_cdt, True)
+            except Exception:
+                continue
+            out_to_bmv = {}
+            ok_map = True
+            for oi, olist in enumerate(orig_v):
+                b_hits = [idx_in for idx_in in olist if idx_in < n_b]
+                if len(b_hits) == 1:
+                    out_to_bmv[oi] = b_v_list[b_hits[0]]
+                elif len(b_hits) > 1:
+                    ok_map = False
+                    break
+            if ok_map and len(out_to_bmv) == n_b:
+                cdt_res = (ov, oe, of, orig_v, orig_e, out_to_bmv)
                 break
-        if not ok_map or len(out_to_bmv) != n_b:
+        if cdt_res is None:
             step2_stats["seam_regions_skipped"] += 1
+            step2_stats["seam_skip_bvert"] += 1
             continue
+        ov, oe, of, orig_v, orig_e, out_to_bmv = cdt_res
 
-        # Verify no boundary edge was split into multiple sub-edges by CDT (else skip safely -> zero open edges!)
-        b_edge_counts = collections.Counter()
-        for oel in orig_e:
+        # Check boundary edge multiplicity in CDT output:
+        #   - 0 -> boundary edge lost (skip safely)
+        #   - >1 -> CONFORMALLY split the live BMesh boundary edge at CDT's intermediate verts!
+        b_edge_out_edges = collections.defaultdict(list)
+        for oe_i, oel in enumerate(orig_e):
             for e_in in oel:
-                if e_in < len(expected_dir):
-                    b_edge_counts[e_in] += 1
-        if any(b_edge_counts[ei] != 1 for ei in range(len(expected_dir))):
+                if e_in < n_b_edges:
+                    b_edge_out_edges[e_in].append(oe[oe_i])
+        if any(len(b_edge_out_edges[ei]) == 0 for ei in range(n_b_edges)):
             step2_stats["seam_regions_skipped"] += 1
+            step2_stats["seam_skip_bedge_lost"] += 1
             continue
 
-        # Filter kept interior triangles
+        # Map each boundary BMVert -> its CDT output vertex index
+        bmv_to_oi = {bv: oi for oi, bv in out_to_bmv.items()}
+        b_pairs_check = []
+        conformal_ok = True
+        for ei in range(n_b_edges):
+            va, vb = b_dir[ei]
+            o_edges_ei = b_edge_out_edges[ei]
+            if len(o_edges_ei) == 1:
+                b_pairs_check.append((va, vb))
+                continue
+            # CDT subdivided boundary edge (va, vb) -> conformally split live BMesh edge!
+            eb = bm.edges.get((va, vb))
+            if eb is None or len(eb.link_faces) != 2:
+                conformal_ok = False
+                break
+            oa_end = bmv_to_oi.get(va)
+            ob_end = bmv_to_oi.get(vb)
+            inter_ois = set()
+            for u_o, v_o in o_edges_ei:
+                if u_o != oa_end and u_o != ob_end:
+                    inter_ois.add(u_o)
+                if v_o != oa_end and v_o != ob_end:
+                    inter_ois.add(v_o)
+            pa2 = _proj(va.co); pb2 = _proj(vb.co)
+            dx2, dy2 = pb2[0] - pa2[0], pb2[1] - pa2[1]
+            l2_2 = dx2 * dx2 + dy2 * dy2
+            if l2_2 < 1e-12:
+                conformal_ok = False
+                break
+            inter_sorted = sorted(
+                inter_ois,
+                key=lambda oi: ((ov[oi].x - pa2[0]) * dx2 + (ov[oi].y - pa2[1]) * dy2) / l2_2,
+            )
+            cur_e = eb
+            cur_va = va
+            chain_vs = [va]
+            for oi in inter_sorted:
+                if oi in out_to_bmv:
+                    # Already mapped to an existing boundary vert -> cannot split cleanly
+                    conformal_ok = False
+                    break
+                if not cur_e.is_valid:
+                    conformal_ok = False
+                    break
+                other_v = cur_e.other_vert(cur_va)
+                target3 = o_p + u_p * ov[oi].x + v_p_r * ov[oi].y
+                seg3 = other_v.co - cur_va.co
+                sl2 = seg3.length_squared
+                if sl2 < 1e-10:
+                    conformal_ok = False
+                    break
+                fac = max(1e-4, min(1.0 - 1e-4, (target3 - cur_va.co).dot(seg3) / sl2))
+                _ne, nv = bmesh.utils.edge_split(cur_e, cur_va, fac)
+                nv.co = target3
+                out_to_bmv[oi] = nv
+                bmv_to_oi[nv] = oi
+                chain_vs.append(nv)
+                step2_stats["seam_bedge_conformal_splits"] += 1
+                cur_e = bm.edges.get((nv, other_v))
+                cur_va = nv
+            if not conformal_ok:
+                break
+            chain_vs.append(vb)
+            for ci in range(len(chain_vs) - 1):
+                b_pairs_check.append((chain_vs[ci], chain_vs[ci + 1]))
+
+        if not conformal_ok:
+            step2_stats["seam_regions_skipped"] += 1
+            step2_stats["seam_skip_bedge_lost"] += 1
+            continue
+
+        # Refresh region faces after any conformal boundary splits
+        reg = [f for f in reg if f.is_valid]
+
+        # Filter kept interior triangles (keep all > 1e-14 so zero boundary holes!)
         kept_tris = []
         for tri in of:
             if len(tri) != 3:
@@ -1797,7 +2806,7 @@ if enable_step2 and plane_tables:
             if not _fast_pt_in_loops(cx2, cy2):
                 continue
             cr2 = (pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x)
-            if abs(cr2) < 1e-10:
+            if abs(cr2) < 1e-14:
                 continue
             if cr2 < 0.0:
                 a, b, c = a, c, b
@@ -1806,12 +2815,11 @@ if enable_step2 and plane_tables:
             kept_tris.append((a, b, c, mi_t))
         if not kept_tris:
             step2_stats["seam_regions_skipped"] += 1
+            step2_stats["seam_skip_rollback"] += 1
             continue
 
         # Atomic region replacement with full rollback on ANY open or non-manifold edge
-        # (checking BOTH created edges AND every original boundary edge of the region!).
         saved = [(list(f.verts), f.material_index) for f in reg]
-        b_pairs_check = [(va, vb) for va, vb in b_dir]
         for f in reg:
             if f.is_valid:
                 bm.faces.remove(f)
@@ -1859,87 +2867,137 @@ if enable_step2 and plane_tables:
                 except ValueError:
                     pass
             step2_stats["seam_regions_skipped"] += 1
+            step2_stats["seam_skip_rollback"] += 1
         else:
             step2_stats["seam_regions_remeshed"] += 1
 
     mpr._clean_orphans(bm)
     bm.normal_update()
+    _plog(f"done 2A: faces={len(bm.faces)} verts={len(bm.verts)} stats={step2_stats}")
 
-    # Step 2B: Per-same-material-region 2D CDT + strict convex-quad merge + conformal T-junction check
+    # Step 2B-1: Per-same-material-region 2D CDT + initial quad merge
+    _t0 = time.perf_counter()
     def _is_strict_quad(p0, p1, p2, p3):
         return mpr._is_convex_2d([p0, p1, p2, p3])
 
     ok0, skip0 = mpr._remesh_planar_regions(bm, _is_strict_quad, max_steiner_passes=1)
     step2_stats["planar_cdt_ok"] += ok0
     step2_stats["planar_cdt_skip"] += skip0
-
-    mpr._triangulate_nonconvex_or_ngon(bm)
+    _triangulate_nonconvex_or_ngon_strict(bm)
     step2_stats["greedy_merged"] += mpr.greedy_convex_quad_merge(bm)
+    step2_stats["t_2b_remesh_s"] = round(time.perf_counter() - _t0, 2)
+    _plog(f"done 2B-1: faces={len(bm.faces)} ok={ok0} skip={skip0}")
 
-    # Guarded conformal T-junction resolve + strict convex-quad polish (rollback if any open/NM edge introduced!)
-    bm_tj = bm.copy()
-    sp_t = mpr.split_tjunction_edges(bm_tj, tol=1.5e-3)
-    if sp_t > 0:
-        mpr._triangulate_nonconvex_or_ngon(bm_tj)
-        m_tj = mpr.greedy_convex_quad_merge(bm_tj)
-        if (
-            sum(1 for e in bm_tj.edges if len(e.link_faces) == 1) == 0
-            and sum(1 for e in bm_tj.edges if len(e.link_faces) > 2) == 0
-        ):
-            bm.free()
-            bm = bm_tj
-            step2_stats["tj_splits"] += sp_t
-            step2_stats["greedy_merged"] += m_tj
-        else:
-            bm_tj.free()
-    else:
-        bm_tj.free()
+    # Step 2B-2: Per-edge manifold-safe conformal T-junction splitter (2D CDT face triangulator -> 0 flicker!)
+    _t1 = time.perf_counter()
+    step2_stats["tj_splits"] += _split_tjunctions_manifold_safe(bm, tol=1.02e-3, t_margin=1e-3, quant_f32=False, max_passes=2)
+    step2_stats["greedy_merged"] += mpr.greedy_convex_quad_merge(bm)
+    step2_stats["t_2b_tj_s"] = round(time.perf_counter() - _t1, 2)
+    _plog(f"done 2B-2 tj: faces={len(bm.faces)} tj={step2_stats['tj_splits']} health={_bm_health(bm)}")
+
+    # Step 2B-3: Steiner-point sliver cleanup ONLY on compact sliver regions (<= 120 faces -> 0 boundary TJs!)
+    _t2 = time.perf_counter()
+    bm.faces.index_update()
+    bm.faces.ensure_lookup_table()
+    sl_vis = set()
+    compact_sliv_seeds = set()
+    for sf in bm.faces:
+        if not sf.is_valid or sf.index in sl_vis or not _is_needle_sliver_strict(sf) or sf.normal.length < 1e-9:
+            continue
+        rn = sf.normal.normalized()
+        rm = sf.material_index
+        comp_s = []
+        stk = [sf]
+        sl_vis.add(sf.index)
+        while stk:
+            cur = stk.pop()
+            comp_s.append(cur)
+            for ee in cur.edges:
+                if len(ee.link_faces) != 2:
+                    continue
+                nb = ee.link_faces[0] if ee.link_faces[1] is cur else ee.link_faces[1]
+                if nb.index in sl_vis or nb.normal.length < 1e-9:
+                    continue
+                if nb.material_index == rm and nb.normal.normalized().dot(rn) > 0.9999:
+                    sl_vis.add(nb.index)
+                    stk.append(nb)
+        if len(comp_s) <= 120:
+            compact_sliv_seeds.update(comp_s)
+    if compact_sliv_seeds:
+        ok_s, skip_s = mpr._remesh_planar_regions(bm, _is_strict_quad, seed_faces=compact_sliv_seeds, max_steiner_passes=4)
+        step2_stats["planar_cdt_ok"] += ok_s
+        step2_stats["planar_cdt_skip"] += skip_s
+    step2_stats["t_2b_sliver_s"] = round(time.perf_counter() - _t2, 2)
+    _plog(f"done 2B-3 steiner: faces={len(bm.faces)} compact_seeds={len(compact_sliv_seeds)} health={_bm_health(bm)}")
 
     mpr._purge_nested_void_shells(bm)
-    mpr._triangulate_nonconvex_or_ngon(bm)
+    _triangulate_nonconvex_or_ngon_strict(bm)
     step2_stats["greedy_merged"] += mpr.greedy_convex_quad_merge(bm)
     mpr._clean_orphans(bm)
     bm.normal_update()
     mpr._ensure_outward_shells(bm)
+    _plog(f"done 2B-4: faces={len(bm.faces)} health={_bm_health(bm)}")
 
-# Guarded zero-area degenerate micro-edge collapse (ONLY if watertightness is preserved!)
-open_pre = sum(1 for e in bm.edges if len(e.link_faces) == 1)
-nm_pre = sum(1 for e in bm.edges if len(e.link_faces) > 2)
-if open_pre == 0 and nm_pre == 0:
-    bm_try = bm.copy()
-    bmesh.ops.dissolve_degenerate(bm_try, dist=1e-4, edges=list(bm_try.edges))
-    mpr._clean_orphans(bm_try)
-    mpr._triangulate_nonconvex_or_ngon(bm_try)
-    bm_try.normal_update()
-    open_post = sum(1 for e in bm_try.edges if len(e.link_faces) == 1)
-    nm_post = sum(1 for e in bm_try.edges if len(e.link_faces) > 2)
-    nm_v_post = sum(1 for v in bm_try.verts if not v.is_manifold and not v.is_boundary)
-    if open_post == 0 and nm_post == 0 and nm_v_post == 0:
-        bm.free()
-        bm = bm_try
-    else:
-        bm_try.free()
+# Step 2D: Translate to exact IEEE-754 float32 WORLD coords & zero-out world-space topology defects!
+_t3 = time.perf_counter()
+for v in bm.verts:
+    v.co = Vector((_f32(v.co.x + center_vec.x), _f32(v.co.y + center_vec.y), _f32(v.co.z + center_vec.z)))
+bm.normal_update()
 
-# Step 2C: Exact Source Affine UV Lock (A @ xy + b) on EVERY final quad/tri in local coords!
+if enable_step2:
+    # 1. Strictly guarded dissolve_degenerate (ONLY commit if open=0, nm_e=0, nm_v=0!)
+    if _bm_health(bm) == (0, 0, 0):
+        bm_try = bm.copy()
+        bmesh.ops.dissolve_degenerate(bm_try, dist=1e-4, edges=list(bm_try.edges))
+        mpr._clean_orphans(bm_try)
+        _triangulate_nonconvex_or_ngon_strict(bm_try, world_check=True)
+        bm_try.normal_update()
+        if _bm_health(bm_try) == (0, 0, 0):
+            step2_stats["world_micro_collapses"] += max(0, len(bm.verts) - len(bm_try.verts))
+            bm.free()
+            bm = bm_try
+        else:
+            bm_try.free()
+    _plog(f"done 2D-1 micro_collapses={step2_stats['world_micro_collapses']} health={_bm_health(bm)}")
+    # 2. Split any quad failing exact world-float32 convexity or fan-tri non-degeneracy
+    step2_stats["world_concave_splits"] += _triangulate_nonconvex_or_ngon_strict(bm, world_check=True)
+    # 3. Flip longest edge of degenerate obtuse triangles across coplanar neighbors
+    step2_stats["world_degen_flips"] += _flip_degenerate_coplanar_tris(bm)
+    _plog(f"done 2D-2/3 concave={step2_stats['world_concave_splits']} flips={step2_stats['world_degen_flips']} health={_bm_health(bm)}")
+    # 4. World-space conformal T-junction check (2 passes) + strict greedy merge (LAST step -> 0 dissolvable coplanar edges!)
+    step2_stats["tj_splits"] += _split_tjunctions_manifold_safe(bm, tol=1.02e-3, t_margin=1e-3, quant_f32=True, max_passes=2)
+    _plog(f"done 2D-4a world tj={step2_stats['tj_splits']} faces={len(bm.faces)} health={_bm_health(bm)}")
+    step2_stats["world_concave_splits"] += _triangulate_nonconvex_or_ngon_strict(bm, world_check=True)
+    step2_stats["world_degen_flips"] += _flip_degenerate_coplanar_tris(bm)
+    step2_stats["greedy_merged"] += _greedy_convex_quad_merge_world(bm)
+    _plog(f"done 2D-4b greedy={step2_stats['greedy_merged']} faces={len(bm.faces)} health={_bm_health(bm)}")
+    mpr._clean_orphans(bm)
+    bm.normal_update()
+    mpr._ensure_outward_shells(bm)
+step2_stats["t_2d_world_s"] = round(time.perf_counter() - _t3, 2)
+_plog(f"done 2D: faces={len(bm.faces)} health={_bm_health(bm)}")
+
+# Step 2C: Exact Source Affine UV Lock (A @ xy + b) on EVERY final quad/tri using local coords!
 uv_l = bm.loops.layers.uv.active or bm.loops.layers.uv.new("UVMap")
 for f in bm.faces:
     if f.normal.length < 1e-9:
         continue
     nn = f.normal.normalized()
-    ptable = _lookup_plane_table(nn, f.verts[0].co) if plane_tables else None
+    v0_loc = f.verts[0].co - center_vec
+    ptable = _lookup_plane_table(nn, v0_loc) if plane_tables else None
     aff_hit = None
     if ptable is not None:
         o_p = Vector(ptable["o"])
         u_p = Vector(ptable["u"])
         v_p = Vector(ptable["v"])
-        fc = f.calc_center_median()
-        cx2 = (fc - o_p).dot(u_p)
-        cy2 = (fc - o_p).dot(v_p)
-        m_matched, aff_hit = _query_raw_mat_and_uv(ptable, cx2, cy2, preferred_mat=f.material_index)
+        fc_loc = f.calc_center_median() - center_vec
+        cx2 = (fc_loc - o_p).dot(u_p)
+        cy2 = (fc_loc - o_p).dot(v_p)
+        _m_matched, aff_hit = _query_raw_mat_and_uv(ptable, cx2, cy2, preferred_mat=f.material_index)
         if aff_hit is not None:
             au, bu, cu, av, bv, cv = aff_hit
             for lp in f.loops:
-                d_v = lp.vert.co - o_p
+                d_v = (lp.vert.co - center_vec) - o_p
                 x2 = d_v.dot(u_p)
                 y2 = d_v.dot(v_p)
                 lp[uv_l].uv = (au * x2 + bu * y2 + cu, av * x2 + bv * y2 + cv)
@@ -1948,13 +3006,9 @@ for f in bm.faces:
     # Planar world-scale fallback if no raw source triangle existed on this plane (e.g. newly capped edge)
     _, u_ax, v_ax = mpr._plane_basis(nn)
     for lp in f.loops:
-        lp[uv_l].uv = (lp.vert.co.dot(u_ax), lp.vert.co.dot(v_ax))
+        loc_p = lp.vert.co - center_vec
+        lp[uv_l].uv = (loc_p.dot(u_ax), loc_p.dot(v_ax))
     step2_stats["uv_planar_fallback"] += 1
-
-# Translate cleanly from local centered coords back to exact UC world coordinates!
-for v in bm.verts:
-    v.co += center_vec
-bm.normal_update()
 
 sharp_rad = math.radians(30.0)
 for e in bm.edges:
@@ -2076,6 +3130,11 @@ def run_solid_cell_step1(
     s1_cache_p = pathlib.Path(step1_cache_json) if step1_cache_json else (out_p / f"{fid}.solid_step1_cache.json")
     if step1_cache_json and s1_cache_p.is_file():
         rebuilt = json.loads(s1_cache_p.read_text(encoding="utf-8"))
+        # Rebuild oriented clean plane_tables directly from Embree-cleaned visible triangles
+        # so +Z floors & -Z ceilings never contaminate each other and buried trash is excluded!
+        pay_c = rebuilt.get("payload") or {}
+        ctr_c = np.asarray(pay_c.get("center") or [0.0, 0.0, 0.0], dtype=np.float64)
+        pay_c["plane_tables"] = build_oriented_plane_tables_from_payload(cleaned, raw, ctr_c)
     else:
         rebuilt = rebuild_solid_cell_boundary(raw, cleaned)
         s1_cache_p.write_text(json.dumps(rebuilt), encoding="utf-8")

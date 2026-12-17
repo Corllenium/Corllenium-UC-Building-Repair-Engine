@@ -187,3 +187,59 @@ def test_step2_planar_cdt_material_seam_and_affine_uv_lock_live_blender(tmp_path
     assert br["mesh_validate_clean"] is True
     assert br["step2_stats"]["uv_affine_locked"] > 0
     assert Path(res["out_blend"]).is_file()
+
+
+def test_extract_clean_planar_seams_flat_cap_linemerge():
+    """Milestone D1 unit test: adjacent baseboard/wall material strips merge into one clean
+    deduplicated seam line with zero parallel double lines and zero 5mm end-stub protrusions."""
+    # Bottom strip (mat 0): x in [0, 4], y in [0, 0.5], split into 2 rectangles
+    # Top strip (mat 1): x in [0, 4], y in [0.5, 2.0], split into 2 rectangles
+    tri_entries = [
+        {"p": [[0.0, 0.0], [2.0, 0.0], [2.0, 0.5]], "m": 0},
+        {"p": [[0.0, 0.0], [2.0, 0.5], [0.0, 0.5]], "m": 0},
+        {"p": [[2.0, 0.0], [4.0, 0.0], [4.0, 0.5]], "m": 0},
+        {"p": [[2.0, 0.0], [4.0, 0.5], [2.0, 0.5]], "m": 0},
+        {"p": [[0.0, 0.5], [2.0, 0.5], [2.0, 2.0]], "m": 1},
+        {"p": [[0.0, 0.5], [2.0, 2.0], [0.0, 2.0]], "m": 1},
+        {"p": [[2.0, 0.5], [4.0, 0.5], [4.0, 2.0]], "m": 1},
+        {"p": [[2.0, 0.5], [4.0, 2.0], [2.0, 2.0]], "m": 1},
+    ]
+    seams = scr.extract_clean_planar_seams(tri_entries)
+    assert len(seams) == 1
+    x0, y0, x1, y1 = seams[0]
+    assert abs(y0 - 0.5) < 1e-4 and abs(y1 - 0.5) < 1e-4
+    assert abs(min(x0, x1) - 0.0) < 1e-4 and abs(max(x0, x1) - 4.0) < 1e-4
+
+
+def test_build_oriented_plane_tables_separates_opposite_normals():
+    """Milestone D1 unit test: +Z floor and -Z ceiling within 2mm must land in separate
+    oriented plane buckets (`O:0,0,100,*` vs `O:0,0,-100,*`) without cross-contaminating."""
+    import numpy as np
+
+    payload = {
+        "materials": ["FloorMat", "CeilMat"],
+        "verts": [
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 2.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [0.0, 0.0, 0.001],
+            [2.0, 0.0, 0.001],
+            [2.0, 2.0, 0.001],
+            [0.0, 2.0, 0.001],
+        ],
+        "faces": [
+            # +Z floor (FloorMat = 0)
+            {"v": [4, 5, 6], "m": 0},
+            {"v": [4, 6, 7], "m": 0},
+            # -Z ceiling 1mm below (CeilMat = 1)
+            {"v": [0, 2, 1], "m": 1},
+            {"v": [0, 3, 2], "m": 1},
+        ],
+    }
+    tables = scr.build_oriented_plane_tables_from_payload(payload, payload, np.zeros(3))
+    pos_keys = [k for k in tables if k.startswith("O:0,0,100,")]
+    neg_keys = [k for k in tables if k.startswith("O:0,0,-100,")]
+    assert len(pos_keys) == 1 and len(neg_keys) == 1
+    assert {tr["m"] for tr in tables[pos_keys[0]]["tris"]} == {0}
+    assert {tr["m"] for tr in tables[neg_keys[0]]["tris"]} == {1}
