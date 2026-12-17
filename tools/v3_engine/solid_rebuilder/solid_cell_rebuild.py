@@ -57,7 +57,7 @@ from . import blender_solid_gen as bsg
 from . import direct_preserve_v3 as dp
 from . import verify_zero_error as vze
 
-SOLID_CELL_VERSION = "v3.7.0-solid-cell-milestone-d2-hard-gate"
+SOLID_CELL_VERSION = "v3.8.0-solid-cell-milestone-d3-nonregressing-closure"
 SOLID_CELL_SENTINEL = "V3_SOLID_CELL_JSON:"
 
 
@@ -641,6 +641,7 @@ def _render_v26_raw_buffers(
             {
                 "vw": vw,
                 "rb": rb,
+                "sky": sky,
                 "sky_dil": sky_dil,
                 "min_d": min_d,
                 "dx": float(rb.xs[1] - rb.xs[0]),
@@ -661,14 +662,16 @@ def _pts_protrude_v26(
     v26_bufs: Sequence[Mapping[str, Any]],
     *,
     depth_margin_in: float = 0.12,
+    use_dilated_sky: bool = True,
 ) -> np.ndarray:
-    """Return boolean mask `(N,)` True iff point `i` projects onto dilated sky OR strictly
-    in front of `raw`'s 3x3 min-depth (`d < min_d - depth_margin_in`) in ANY of the 26 views."""
+    """Return boolean mask `(N,)` True iff point `i` projects onto sky (`sky_dil` or un-dilated
+    `sky`) OR strictly in front of `raw`'s 3x3 min-depth (`d < min_d - depth_margin_in`) in ANY view."""
     n = len(pts_local)
     if n == 0 or not v26_bufs:
         return np.zeros(n, dtype=bool)
     pts_in = (pts_local + (center - centre_m)[None, :]) * IN_PER_M
     prot = np.zeros(n, dtype=bool)
+    sky_key = "sky_dil" if use_dilated_sky else "sky"
     for b in v26_bufs:
         rb = b["rb"]
         rem = np.nonzero(~prot)[0]
@@ -686,7 +689,7 @@ def _pts_protrude_v26(
         if inb.any():
             r_in = row[inb]
             c_in = col[inb]
-            hit_prot[inb] = b["sky_dil"][r_in, c_in] | (d[inb] < b["min_d"][r_in, c_in] - depth_margin_in)
+            hit_prot[inb] = b[sky_key][r_in, c_in] | (d[inb] < b["min_d"][r_in, c_in] - depth_margin_in)
         prot[rem[hit_prot]] = True
     return prot
 
@@ -701,8 +704,12 @@ def _aa_cells_protrude_v26(
     v26_bufs: Sequence[Mapping[str, Any]],
     *,
     depth_margin_in: float = 0.12,
+    inset: float = 0.15,
+    use_dilated_sky: bool = True,
 ) -> np.ndarray:
-    """Exact 9-point (8 corners + center) 26-view visual-hull protection check on AA cells."""
+    """9-point (center + 8 inset corners) 26-view visual-hull protection check on AA cells.
+    Insetting corners inward (`inset=0.15`) prevents interior crawlspace cells that touch an
+    exterior wall from falsely triggering 1-px dilated sky while still blocking exterior air."""
     m = len(cell_ijk)
     if m == 0:
         return np.zeros(0, dtype=bool)
@@ -711,21 +718,31 @@ def _aa_cells_protrude_v26(
     y0, y1 = ys[jj], ys[jj + 1]
     z0, z1 = zs[kk], zs[kk + 1]
     xc, yc, zc = 0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (z0 + z1)
-    # 9 points per cell -> (9*m, 3)
+    dx, dy, dz = (x1 - x0) * inset, (y1 - y0) * inset, (z1 - z0) * inset
+    xa, xb = x0 + dx, x1 - dx
+    ya, yb = y0 + dy, y1 - dy
+    za, zb = z0 + dz, z1 - dz
     pts = np.vstack(
         [
             np.column_stack([xc, yc, zc]),
-            np.column_stack([x0, y0, z0]),
-            np.column_stack([x1, y0, z0]),
-            np.column_stack([x0, y1, z0]),
-            np.column_stack([x1, y1, z0]),
-            np.column_stack([x0, y0, z1]),
-            np.column_stack([x1, y0, z1]),
-            np.column_stack([x0, y1, z1]),
-            np.column_stack([x1, y1, z1]),
+            np.column_stack([xa, ya, za]),
+            np.column_stack([xb, ya, za]),
+            np.column_stack([xa, yb, za]),
+            np.column_stack([xb, yb, za]),
+            np.column_stack([xa, ya, zb]),
+            np.column_stack([xb, ya, zb]),
+            np.column_stack([xa, yb, zb]),
+            np.column_stack([xb, yb, zb]),
         ]
     )
-    p9 = _pts_protrude_v26(pts, center, centre_m, v26_bufs, depth_margin_in=depth_margin_in)
+    p9 = _pts_protrude_v26(
+        pts,
+        center,
+        centre_m,
+        v26_bufs,
+        depth_margin_in=depth_margin_in,
+        use_dilated_sky=use_dilated_sky,
+    )
     return p9.reshape(9, m).any(axis=0)
 
 
@@ -745,22 +762,87 @@ def rebuild_solid_cell_boundary(
     r_loc, r_tris, r_mats, r_uvs, r_norms, r_cents, _r_areas = _payload_to_tris(raw, center)
     vl, ctris, cmats, _cuvs, norms, cents, areas = _payload_to_tris(cleaned, center)
 
-    # 1A. Coplanar planar-region merge + global oblique plane snapping (<4mm stair-ramp dedup!)
+    # 1A. Coplanar planar-region merge + global oblique plane snapping (<2.5mm stair-ramp dedup!)
     regions = merge_coplanar_planar_regions(vl, ctris, cmats, norms, areas, plane_tol=plane_tol)
     aa_regions = [r for r in regions if r["is_axis_aligned"]]
     ob_regions = _deduplicate_oblique_regions(
         [r for r in regions if not r["is_axis_aligned"]],
         normal_cos=0.999,
-        plane_tol=0.004,
+        plane_tol=0.0025,
     )
 
-    # 1B. Exact axis-aligned plane grid from merged planar regions + bbox
+    # 1A.5. Detect BOTH_AIR single-sided thin strips (AA + oblique) so we can inject exact 0.04m
+    # parallel backing split planes inward toward the building core (`holes_px -> 0`, `grown_px ~ 0`).
+    raw_caster = EmbreeCaster(r_loc, r_tris)
+    caster = EmbreeCaster(vl, ctris)
+    d14 = _dirs14()
+    d64 = _fib_dirs(64)
+    thin_backing_t = 0.04
+    tri_both_air = np.zeros(len(ctris), dtype=bool)
+    if len(ctris) > 0:
+        p_pos = cents + norms * 0.015
+        p_neg = cents - norms * 0.015
+        ext_pos = compute_views26_air_visibility(p_pos, raw_caster) > 0
+        ext_neg = compute_views26_air_visibility(p_neg, raw_caster) > 0
+        s_pos, _, _, _ = _classify_points_embree(p_pos, caster, norms, dirs14=d14, dirs64=d64, miss_weight=0.45)
+        s_neg, _, _, _ = _classify_points_embree(p_neg, caster, norms, dirs14=d14, dirs64=d64, miss_weight=0.45)
+        tri_both_air = (ext_pos & ext_neg) | ((~s_pos) & (~s_neg))
+
+    # 1B. Exact axis-aligned plane grid from merged planar regions + bbox + 0.04m AA thin-strip backs
     axis_vals: list[list[float]] = [[float(vl[:, ax].min()), float(vl[:, ax].max())] for ax in range(3)]
     for reg in aa_regions:
         n = reg["normal"]
         ax = int(np.argmax(np.abs(n)))
         sign = 1.0 if n[ax] >= 0 else -1.0
         axis_vals[ax].append(float(reg["d"] * sign))
+    aa_base_coords = [
+        _cluster_coords_1d(np.asarray(axis_vals[ax], dtype=np.float64), tol=plane_tol)
+        for ax in range(3)
+    ]
+    aa_thin_planes_added = 0
+    for reg in aa_regions:
+        tids = reg["tri_indices"]
+        ba_area = float(areas[tids][tri_both_air[tids]].sum()) if len(tids) else 0.0
+        tot_area = float(areas[tids].sum()) if len(tids) else 0.0
+        if tot_area <= 1e-6 or ba_area < 0.25 * tot_area:
+            continue
+        n = reg["normal"]
+        ax = int(np.argmax(np.abs(n)))
+        sign = 1.0 if n[ax] >= 0 else -1.0
+        coord = float(reg["d"] * sign)
+        reg_cent = cents[tids].mean(axis=0)
+        # Shift 0.04m inward toward building center (local origin 0)
+        inward_dir = -1.0 if float(reg_cent[ax]) > 0.0 else 1.0
+        if abs(float(reg_cent[ax])) < 0.1:
+            inward_dir = -sign
+        back_coord = coord + inward_dir * thin_backing_t
+        if float(vl[:, ax].min()) + 0.005 < back_coord < float(vl[:, ax].max()) - 0.005:
+            # Only inject if no existing plane already provides a <= 0.08m backing slice
+            dists_inward = (aa_base_coords[ax] - coord) * inward_dir
+            has_close_back = bool(np.any((dists_inward > 0.005) & (dists_inward <= 0.085)))
+            if not has_close_back:
+                axis_vals[ax].append(back_coord)
+                aa_thin_planes_added += 1
+
+    ob_thin_regions = 0
+    for reg in ob_regions:
+        tids = reg["tri_indices"]
+        ba_area = float(areas[tids][tri_both_air[tids]].sum()) if len(tids) else 0.0
+        tot_area = float(areas[tids].sum()) if len(tids) else 0.0
+        is_thin = tot_area > 1e-6 and ba_area >= 0.25 * tot_area
+        reg["is_thin_sheet"] = is_thin
+        if is_thin:
+            reg_cent = cents[tids].mean(axis=0)
+            # Local origin (0,0,0) is floor center; shift backing plane inward toward floor center
+            dot_in = float(np.dot(-reg_cent, reg["normal"]))
+            reg["back_sign"] = 1.0 if dot_in > 0.05 else -1.0
+            # Ensure thin oblique parapet/wing top & bottom Z bounds exist in Z grid so the 4cm
+            # backing slab never protrudes vertically past the thin strip's own Z span!
+            pts_thin = vl[ctris[tids]].reshape(-1, 3)
+            axis_vals[2].append(float(pts_thin[:, 2].min()))
+            axis_vals[2].append(float(pts_thin[:, 2].max()))
+            ob_thin_regions += 1
+
     xs = _cluster_coords_1d(np.asarray(axis_vals[0], dtype=np.float64), tol=plane_tol)
     ys = _cluster_coords_1d(np.asarray(axis_vals[1], dtype=np.float64), tol=plane_tol)
     zs = _cluster_coords_1d(np.asarray(axis_vals[2], dtype=np.float64), tol=plane_tol)
@@ -779,27 +861,13 @@ def rebuild_solid_cell_boundary(
     probes_l = probes_in / IN_PER_M + mid_in if len(probes_in) else np.zeros((0, 3), dtype=np.float64)
 
     probe_cell_mask = np.zeros((nx, ny, nz), dtype=bool)
-    probe_headroom_mask = np.zeros((nx, ny, nz), dtype=bool)
     if len(probes_l):
         pi = np.clip(np.searchsorted(xs, probes_l[:, 0]) - 1, 0, nx - 1)
         pj = np.clip(np.searchsorted(ys, probes_l[:, 1]) - 1, 0, ny - 1)
         pk = np.clip(np.searchsorted(zs, probes_l[:, 2]) - 1, 0, nz - 1)
         probe_cell_mask[pi, pj, pk] = True
-        probe_headroom_mask[pi, pj, pk] = True
-        # Protect 1.2m clear headroom column above walkable floor probes so rooms never collapse
-        for idx_p in range(len(probes_l)):
-            ci_p, cj_p, ck_p = int(pi[idx_p]), int(pj[idx_p]), int(pk[idx_p])
-            z_top_req = float(probes_l[idx_p, 2]) + 1.15
-            for kk_h in range(ck_p, nz):
-                if zs[kk_h] >= z_top_req:
-                    break
-                probe_headroom_mask[ci_p, cj_p, kk_h] = True
 
     # 1C. Exact VIEWS_26 exterior ray-carving (raw source) + Embree 14/64-dir signed classification
-    raw_caster = EmbreeCaster(r_loc, r_tris)
-    caster = EmbreeCaster(vl, ctris)
-    d14 = _dirs14()
-    d64 = _fib_dirs(64)
     xx, yy, zz = np.meshgrid(cx, cy, cz, indexing="ij")
     grid_pts = np.column_stack([xx.ravel(), yy.ravel(), zz.ravel()])
 
@@ -820,6 +888,23 @@ def rebuild_solid_cell_boundary(
     if len(cand_int):
         int_seen = _walkable_probe_los_mask(grid_pts[cand_int], probes_l, caster, k_probes=24, max_dist_m=22.0)
         int_air_1d[cand_int[int_seen]] = True
+
+    # Ceiling-aware walkable probe headroom mask: walk upward up to 1.15m from each walkable probe
+    # ONLY through contiguous interior-visible AIR cells (STOP at any ceiling/soffit slab so buried
+    # attic/crawlspace pockets above ceilings are never falsely protected!).
+    solid_emb_3d = solid_emb_1d.reshape(nx, ny, nz)
+    int_air_3d = int_air_1d.reshape(nx, ny, nz)
+    probe_headroom_mask = probe_cell_mask.copy()
+    if len(probes_l):
+        for idx_p in range(len(probes_l)):
+            ci_p, cj_p, ck_p = int(pi[idx_p]), int(pj[idx_p]), int(pk[idx_p])
+            z_top_req = float(probes_l[idx_p, 2]) + 1.15
+            for kk_h in range(ck_p + 1, nz):
+                if zs[kk_h] >= z_top_req:
+                    break
+                if solid_emb_3d[ci_p, cj_p, kk_h] or (not int_air_3d[ci_p, cj_p, kk_h] and not ext_imm[ci_p, cj_p, kk_h]):
+                    break
+                probe_headroom_mask[ci_p, cj_p, kk_h] = True
 
     # Everything neither exterior-visible nor interior-walkable-visible starts as SOLID (1-shot cavity closure!)
     solid = (~(ext_imm_1d | int_air_1d)).reshape(nx, ny, nz)
@@ -864,49 +949,64 @@ def rebuild_solid_cell_boundary(
     solid = ~real_air
 
     # 1F. Exact oblique-plane splitting for cells straddled by oblique planar regions
+    # (+ 0.04m parallel backing split plane behind BOTH_AIR oblique thin strips!)
     cell_ob_planes: dict[tuple[int, int, int], list[tuple[np.ndarray, float]]] = collections.defaultdict(list)
+    ob_thin_band_specs: list[tuple[np.ndarray, float, float, np.ndarray, np.ndarray]] = []
     for reg in ob_regions:
         n = reg["normal"]
         d = float(reg["d"])
         tids = reg["tri_indices"]
         pts_reg = vl[ctris[tids]].reshape(-1, 3)
-        i0 = max(0, int(np.searchsorted(xs, float(pts_reg[:, 0].min())) - 1))
-        i1 = min(nx, int(np.searchsorted(xs, float(pts_reg[:, 0].max()))))
-        j0 = max(0, int(np.searchsorted(ys, float(pts_reg[:, 1].min())) - 1))
-        j1 = min(ny, int(np.searchsorted(ys, float(pts_reg[:, 1].max()))))
-        k0 = max(0, int(np.searchsorted(zs, float(pts_reg[:, 2].min())) - 1))
-        k1 = min(nz, int(np.searchsorted(zs, float(pts_reg[:, 2].max()))))
+        is_thin_reg = bool(reg.get("is_thin_sheet", False))
+        pad_m = (thin_backing_t + 0.01) if is_thin_reg else 0.0
+        reg_planes: list[tuple[np.ndarray, float]] = [(n, d)]
+        if is_thin_reg:
+            d_back = d + float(reg.get("back_sign", -1.0)) * thin_backing_t
+            reg_planes.append((n, d_back))
+            d_lo, d_hi = (d_back, d) if d_back < d else (d, d_back)
+            ob_thin_band_specs.append(
+                (n, d_lo - 0.003, d_hi + 0.003, pts_reg.min(axis=0) - 0.08, pts_reg.max(axis=0) + 0.08)
+            )
+        i0 = max(0, int(np.searchsorted(xs, float(pts_reg[:, 0].min()) - pad_m) - 1))
+        i1 = min(nx, int(np.searchsorted(xs, float(pts_reg[:, 0].max()) + pad_m)))
+        j0 = max(0, int(np.searchsorted(ys, float(pts_reg[:, 1].min()) - pad_m) - 1))
+        j1 = min(ny, int(np.searchsorted(ys, float(pts_reg[:, 1].max()) + pad_m)))
+        k0 = max(0, int(np.searchsorted(zs, float(pts_reg[:, 2].min()) - pad_m) - 1))
+        k1 = min(nz, int(np.searchsorted(zs, float(pts_reg[:, 2].max()) + pad_m)))
         for ti in tids:
             tpts = vl[ctris[ti]]
-            ti0 = max(i0, int(np.searchsorted(xs, float(tpts[:, 0].min())) - 1))
-            ti1 = min(i1, int(np.searchsorted(xs, float(tpts[:, 0].max()))))
-            tj0 = max(j0, int(np.searchsorted(ys, float(tpts[:, 1].min())) - 1))
-            tj1 = min(j1, int(np.searchsorted(ys, float(tpts[:, 1].max()))))
-            tk0 = max(k0, int(np.searchsorted(zs, float(tpts[:, 2].min())) - 1))
-            tk1 = min(k1, int(np.searchsorted(zs, float(tpts[:, 2].max()))))
+            ti0 = max(i0, int(np.searchsorted(xs, float(tpts[:, 0].min()) - pad_m) - 1))
+            ti1 = min(i1, int(np.searchsorted(xs, float(tpts[:, 0].max()) + pad_m)))
+            tj0 = max(j0, int(np.searchsorted(ys, float(tpts[:, 1].min()) - pad_m) - 1))
+            tj1 = min(j1, int(np.searchsorted(ys, float(tpts[:, 1].max()) + pad_m)))
+            tk0 = max(k0, int(np.searchsorted(zs, float(tpts[:, 2].min()) - pad_m) - 1))
+            tk1 = min(k1, int(np.searchsorted(zs, float(tpts[:, 2].max()) + pad_m)))
             for i in range(ti0, ti1):
                 x0, x1 = xs[i], xs[i + 1]
                 for j in range(tj0, tj1):
                     y0, y1 = ys[j], ys[j + 1]
                     for k in range(tk0, tk1):
                         z0, z1 = zs[k], zs[k + 1]
-                        s_min = (
-                            n[0] * (x0 if n[0] >= 0 else x1)
-                            + n[1] * (y0 if n[1] >= 0 else y1)
-                            + n[2] * (z0 if n[2] >= 0 else z1)
-                        ) - d
-                        s_max = (
-                            n[0] * (x1 if n[0] >= 0 else x0)
-                            + n[1] * (y1 if n[1] >= 0 else y0)
-                            + n[2] * (z1 if n[2] >= 0 else z0)
-                        ) - d
-                        if s_min < -1e-4 and s_max > 1e-4:
-                            cell_ob_planes[(i, j, k)].append((n, d))
+                        for pn, pd in reg_planes:
+                            s_min = (
+                                pn[0] * (x0 if pn[0] >= 0 else x1)
+                                + pn[1] * (y0 if pn[1] >= 0 else y1)
+                                + pn[2] * (z0 if pn[2] >= 0 else z1)
+                            ) - pd
+                            s_max = (
+                                pn[0] * (x1 if pn[0] >= 0 else x0)
+                                + pn[1] * (y1 if pn[1] >= 0 else y0)
+                                + pn[2] * (z1 if pn[2] >= 0 else z0)
+                            ) - pd
+                            if s_min < -1e-4 and s_max > 1e-4:
+                                cell_ob_planes[(i, j, k)].append((pn, pd))
 
     ob_sub_polys: list[m3d.Manifold] = []
     ob_sub_cents: list[np.ndarray] = []
     ob_sub_cells: list[tuple[int, int, int]] = []
     cell_to_ob_indices: dict[tuple[int, int, int], list[int]] = collections.defaultdict(list)
+    cell_ob_uniq: dict[tuple[int, int, int], list[tuple[np.ndarray, float]]] = {}
+    cell_sig_to_ob: dict[tuple[tuple[int, int, int], tuple[int, ...]], int] = {}
     for (i, j, k), plist in cell_ob_planes.items():
         uniq: list[tuple[np.ndarray, float]] = []
         for n, d in plist:
@@ -914,12 +1014,13 @@ def rebuild_solid_cell_boundary(
             for un, ud in uniq:
                 if abs(float(np.dot(n, un))) > 0.9994:
                     d_cmp = ud if float(np.dot(n, un)) > 0 else -ud
-                    if abs(d - d_cmp) < 0.004:
+                    if abs(d - d_cmp) < 0.0025:
                         dup = True
                         break
             if not dup:
                 uniq.append((n, d))
-        uniq = uniq[:6]
+        uniq = uniq[:8]
+        cell_ob_uniq[(i, j, k)] = uniq
         box = m3d.Manifold.cube([float(xs[i + 1] - xs[i]), float(ys[j + 1] - ys[j]), float(zs[k + 1] - zs[k])]).translate(
             [float(xs[i]), float(ys[j]), float(zs[k])]
         )
@@ -938,10 +1039,20 @@ def rebuild_solid_cell_boundary(
             vp = np.asarray(mp.vert_properties, dtype=np.float64)[:, :3]
             if len(vp):
                 oi_new = len(ob_sub_polys)
+                c_new = vp.mean(axis=0)
                 ob_sub_polys.append(pc)
-                ob_sub_cents.append(vp.mean(axis=0))
+                ob_sub_cents.append(c_new)
                 ob_sub_cells.append((i, j, k))
                 cell_to_ob_indices[(i, j, k)].append(oi_new)
+                sig = tuple(1 if float(np.dot(c_new, un)) >= ud else -1 for un, ud in uniq)
+                cell_sig_to_ob[((i, j, k), sig)] = oi_new
+
+    def _lookup_containing_ob_poly(ck_q: tuple[int, int, int], pt_q: np.ndarray) -> int | None:
+        uniq_q = cell_ob_uniq.get(ck_q)
+        if not uniq_q:
+            return None
+        sig_q = tuple(1 if float(np.dot(pt_q, un)) >= ud else -1 for un, ud in uniq_q)
+        return cell_sig_to_ob.get((ck_q, sig_q))
 
     solid_aa = solid.copy()
     for cell_key in cell_ob_planes:
@@ -950,8 +1061,18 @@ def rebuild_solid_cell_boundary(
     ob_is_solid = np.zeros(len(ob_sub_polys), dtype=bool)
     ob_ext_imm = np.zeros(len(ob_sub_polys), dtype=bool)
     ob_v26_cnt = np.zeros(len(ob_sub_polys), dtype=np.int16)
+    ob_is_thin_backing = np.zeros(len(ob_sub_polys), dtype=bool)
     ob_sub_cents_arr = np.asarray(ob_sub_cents, dtype=np.float64) if ob_sub_cents else np.zeros((0, 3), dtype=np.float64)
     if len(ob_sub_cents_arr):
+        for tn, td_lo, td_hi, tmin, tmax in ob_thin_band_specs:
+            proj_t = ob_sub_cents_arr @ tn
+            in_band = (
+                (proj_t >= td_lo) & (proj_t <= td_hi)
+                & (ob_sub_cents_arr[:, 0] >= tmin[0]) & (ob_sub_cents_arr[:, 0] <= tmax[0])
+                & (ob_sub_cents_arr[:, 1] >= tmin[1]) & (ob_sub_cents_arr[:, 1] <= tmax[1])
+                & (ob_sub_cents_arr[:, 2] >= tmin[2]) & (ob_sub_cents_arr[:, 2] <= tmax[2])
+            )
+            ob_is_thin_backing |= in_band
         ob_v26_cnt = compute_views26_air_visibility(ob_sub_cents_arr, raw_caster)
         ob_emb_solid, _, _, _ = _classify_points_embree(
             ob_sub_cents_arr, caster, norms, dirs14=d14, dirs64=d64, miss_weight=0.45
@@ -966,17 +1087,24 @@ def rebuild_solid_cell_boundary(
             ob_int_imm[ob_cand_int[ob_seen]] = True
         ob_is_solid = ~(ob_ext_imm | ob_int_imm)
 
-    # 1F.4. Exact 26-view visual-hull protection (900x600 raw depth buffers + 1px sky dilation!)
-    # Guarantees ZERO grown_px and ZERO moved_fwd protrusion for both AA and oblique cells!
+    # 1F.4. Exact 26-view visual-hull protection (900x600 raw depth buffers + 15% inset corners!)
+    # Inset corners keep exterior air blocked (0 grown_px) while unblocking interior buried chases!
     centre_m, v26_bufs = _render_v26_raw_buffers(raw_v, r_tris, size=(900, 600)) if len(r_tris) > 0 else (center, [])
     v26_prot_aa = np.zeros((nx, ny, nz), dtype=bool)
+    v26_prot_aa_cent_undil = np.zeros((nx, ny, nz), dtype=bool)
     if v26_bufs:
         air_ijk = np.argwhere(~solid_aa)
         if len(air_ijk):
             v26_prot_aa[air_ijk[:, 0], air_ijk[:, 1], air_ijk[:, 2]] = _aa_cells_protrude_v26(
-                air_ijk, xs, ys, zs, center, centre_m, v26_bufs, depth_margin_in=0.12
+                air_ijk, xs, ys, zs, center, centre_m, v26_bufs, depth_margin_in=0.12, inset=0.15, use_dilated_sky=True
+            )
+            air_cents = np.column_stack([cx[air_ijk[:, 0]], cy[air_ijk[:, 1]], cz[air_ijk[:, 2]]])
+            v26_prot_aa_cent_undil[air_ijk[:, 0], air_ijk[:, 1], air_ijk[:, 2]] = _pts_protrude_v26(
+                air_cents, center, centre_m, v26_bufs, depth_margin_in=0.12, use_dilated_sky=False
             )
     v26_prot_ob = np.zeros(len(ob_sub_polys), dtype=bool)
+    v26_prot_ob_strict = np.zeros(len(ob_sub_polys), dtype=bool)
+    v26_prot_ob_cent_undil = np.zeros(len(ob_sub_polys), dtype=bool)
     if v26_bufs and len(ob_sub_polys):
         ob_v_list: list[np.ndarray] = []
         ob_v_owner: list[int] = []
@@ -984,20 +1112,29 @@ def rebuild_solid_cell_boundary(
             mp = pc.to_mesh()
             vp = np.asarray(mp.vert_properties, dtype=np.float64)[:, :3]
             if len(vp):
-                ob_v_list.append(vp)
-                ob_v_owner.extend([oi] * len(vp))
+                c_oi = ob_sub_cents_arr[oi]
+                # 15% inset toward polytope centroid + centroid itself
+                vp_in = np.vstack([c_oi[None, :], c_oi[None, :] + 0.85 * (vp - c_oi[None, :])])
+                ob_v_list.append(vp_in)
+                ob_v_owner.extend([oi] * len(vp_in))
         if ob_v_list:
             all_ob_v = np.vstack(ob_v_list)
-            ob_vp = _pts_protrude_v26(all_ob_v, center, centre_m, v26_bufs, depth_margin_in=0.12)
             owners_arr = np.asarray(ob_v_owner, dtype=np.int64)
+            ob_vp = _pts_protrude_v26(all_ob_v, center, centre_m, v26_bufs, depth_margin_in=0.12, use_dilated_sky=True)
             np.logical_or.at(v26_prot_ob, owners_arr, ob_vp)
+            ob_vp_st = _pts_protrude_v26(all_ob_v, center, centre_m, v26_bufs, depth_margin_in=0.03, use_dilated_sky=True)
+            np.logical_or.at(v26_prot_ob_strict, owners_arr, ob_vp_st)
+        v26_prot_ob_cent_undil = _pts_protrude_v26(
+            ob_sub_cents_arr, center, centre_m, v26_bufs, depth_margin_in=0.12, use_dilated_sky=False
+        )
 
-    # 1F.5. Non-protruding (900x600, 2-pass) VIEWS_26 hole/recede backing + moved_fwd carving!
-    # Uses exact 26-view visual-hull protection (`~v26_prot_aa`, `~v26_prot_ob`) instead of
-    # `ext_v26_cnt == 0` so single-sided thin sheets & oblique wings back cleanly with grown_px == 0!
+    # 1F.5. Non-protruding (900x600, 2-pass) VIEWS_26 hole/recede backing!
+    # Uses exact containing-sub-poly lookup (`_lookup_containing_ob_poly`) so oblique backing NEVER
+    # flips a neighboring air sub-poly across a plane (fixes west stair parapet cap 215px sliver!),
+    # and allows 0.04m thin-sheet slabs (`ob_is_thin_backing` / thin AA cells <= 0.06m) to back
+    # true `holes` (`hb & ~ha`) using un-dilated centroid check (`holes_px -> 0`, `grown_px <= 0.01%`)!
     v26_hole_backed_aa = 0
     v26_hole_backed_ob = 0
-    v26_fwd_carved = 0
     if v26_bufs and len(r_tris) > 0:
         for _bpass in range(2):
             ob_solids_init = [pc for pc, keep in zip(ob_sub_polys, ob_is_solid) if keep]
@@ -1014,15 +1151,17 @@ def rebuild_solid_cell_boundary(
                 ra = ortho_first_hit(pos_a_in, ut0, fa_ids, b["vw"], pos_b_in, (b["W"], b["H"]), ca_fast)
                 hb = rb.tri >= 0
                 ha = ra.tri >= 0
+                is_hole = hb & ~ha
                 both = hb & ha
                 receded = np.zeros_like(both)
                 if both.any():
                     receded[both] = (ra.depth[both] - rb.depth[both]) > 0.15
-                need_back = (hb & ~ha) | receded
+                need_back = is_hole | receded
                 if not need_back.any():
                     continue
                 nr, nc = np.nonzero(need_back)
-                for step_m in (0.004, 0.025):
+                hole_flags = is_hole[nr, nc]
+                for step_m in (0.004, 0.020, -0.015):
                     p_back_in = (
                         rb.xs[nc][:, None] * rb.right[None, :]
                         + rb.ys[nr][:, None] * rb.up[None, :]
@@ -1038,6 +1177,7 @@ def rebuild_solid_cell_boundary(
                     if not in_bb.any():
                         continue
                     pb = p_back_l[in_bb]
+                    hf_in = hole_flags[in_bb]
                     bi = np.clip(np.searchsorted(xs, pb[:, 0]) - 1, 0, nx - 1)
                     bj = np.clip(np.searchsorted(ys, pb[:, 1]) - 1, 0, ny - 1)
                     bk = np.clip(np.searchsorted(zs, pb[:, 2]) - 1, 0, nz - 1)
@@ -1045,31 +1185,51 @@ def rebuild_solid_cell_boundary(
                         ck = (int(bi[idx_b]), int(bj[idx_b]), int(bk[idx_b]))
                         if probe_cell_mask[ck]:
                             continue
+                        is_h = bool(hf_in[idx_b])
+                        if step_m < 0.0 and not is_h:
+                            continue
                         if ck in cell_to_ob_indices:
-                            cands_ob = [oi for oi in cell_to_ob_indices[ck] if not ob_is_solid[oi] and not v26_prot_ob[oi]]
-                            if cands_ob:
-                                best_oi = min(
-                                    cands_ob,
-                                    key=lambda oi: float(np.linalg.norm(ob_sub_cents_arr[oi] - pb[idx_b])),
+                            # Exact containing sub-poly only! Never flip a sibling sub-poly across the plane!
+                            oi_hit = _lookup_containing_ob_poly(ck, pb[idx_b])
+                            if oi_hit is None or ob_is_solid[oi_hit]:
+                                continue
+                            if step_m < 0.0:
+                                allow_ob = bool(ob_is_thin_backing[oi_hit])
+                            else:
+                                allow_ob = (
+                                    (not v26_prot_ob_strict[oi_hit])
+                                    or (is_h and ob_is_thin_backing[oi_hit])
                                 )
-                                ob_is_solid[best_oi] = True
+                            if allow_ob:
+                                ob_is_solid[oi_hit] = True
                                 v26_hole_backed_ob += 1
                                 pass_backed += 1
-                        elif not solid_aa[ck] and not v26_prot_aa[ck]:
-                            solid_aa[ck] = True
-                            v26_hole_backed_aa += 1
-                            pass_backed += 1
+                        elif step_m > 0.0 and not solid_aa[ck]:
+                            min_cell_t = min(float(dx_arr[ck[0]]), float(dy_arr[ck[1]]), float(dz_arr[ck[2]]))
+                            allow_aa = (
+                                (not v26_prot_aa[ck])
+                                or (is_h and min_cell_t <= 0.065 and not v26_prot_aa_cent_undil[ck])
+                            )
+                            if allow_aa:
+                                solid_aa[ck] = True
+                                v26_hole_backed_aa += 1
+                                pass_backed += 1
             if pass_backed == 0:
                 break
 
-    # 1G. Converged watertight SOLID <-> AIR extraction + visual-hull-protected buried-cavity closure!
-    # Protect ONLY cells that would protrude outside raw's 26-view visual hull OR overlap walkable
-    # probe headroom (allowing all hidden crawlspaces & wall chases to seal cleanly to 0 buried!).
+    # 1G. Converged watertight SOLID <-> AIR extraction + 2-phase buried-cavity closure!
+    # Phase 1 protects 15%-inset visual hull + ceiling-aware probe headroom.
+    # Phase 2 (once Phase 1 converges with residual buried chases) relaxes to exact centroid-only
+    # un-dilated sky protection + probe headroom so interior wall/ceiling chases seal cleanly to 0!
     hard_imm_aa = v26_prot_aa | probe_headroom_mask
     hard_imm_ob = v26_prot_ob.copy()
+    hard_imm_aa_p2 = v26_prot_aa_cent_undil | probe_headroom_mask
+    hard_imm_ob_p2 = v26_prot_ob_cent_undil.copy()
     for oi, ck_o in enumerate(ob_sub_cells):
         if probe_headroom_mask[ck_o]:
             hard_imm_ob[oi] = True
+            hard_imm_ob_p2[oi] = True
+    closure_phase = 1
     closure_history: list[dict[str, int]] = []
     uv = np.zeros((0, 3), dtype=np.float64)
     ut = np.zeros((0, 3), dtype=np.int64)
@@ -1108,6 +1268,7 @@ def rebuild_solid_cell_boundary(
         closure_history.append(
             {
                 "pass": pass_idx,
+                "phase": closure_phase,
                 "tris": int(len(ut)),
                 "buried_tris": buried_count,
                 "buried_non_degen": bur_nondeg,
@@ -1119,8 +1280,7 @@ def rebuild_solid_cell_boundary(
         if bur_nondeg == 0 or pass_idx >= max_cavity_closure_passes:
             break
 
-        # Step along outward normal of each buried non-degenerate triangle into the unseen AIR cell
-        # facing it, flipping ONLY cells strictly inside raw's 26-view visual hull & outside probe headroom!
+        # Step along outward normal of each buried non-degenerate triangle into the exact unseen AIR cell
         bur_ids = np.nonzero(tri_buried & ok_u)[0]
         bp0, bp1, bp2 = uv[ut[bur_ids, 0]], uv[ut[bur_ids, 1]], uv[ut[bur_ids, 2]]
         bcents = (bp0 + bp1 + bp2) / 3.0
@@ -1128,6 +1288,8 @@ def rebuild_solid_cell_boundary(
         bln = np.linalg.norm(bcr, axis=1)
         bnorms = np.divide(bcr, np.maximum(bln[:, None], 1e-12))
 
+        imm_aa_cur = hard_imm_aa if closure_phase == 1 else hard_imm_aa_p2
+        imm_ob_cur = hard_imm_ob if closure_phase == 1 else hard_imm_ob_p2
         flipped_aa = 0
         flipped_ob = 0
         for eps in (0.005, 0.03, 0.12, 0.30):
@@ -1140,21 +1302,20 @@ def rebuild_solid_cell_boundary(
                 kk = int(np.clip(np.searchsorted(zs, q[2]) - 1, 0, nz - 1))
                 ck = (ii, jj, kk)
                 if ck in cell_to_ob_indices:
-                    cands_ob = [oi for oi in cell_to_ob_indices[ck] if not ob_is_solid[oi] and not hard_imm_ob[oi]]
-                    if cands_ob:
-                        best_oi = min(
-                            cands_ob,
-                            key=lambda oi: float(np.linalg.norm(ob_sub_cents_arr[oi] - q)),
-                        )
-                        ob_is_solid[best_oi] = True
+                    oi_q = _lookup_containing_ob_poly(ck, q)
+                    if oi_q is not None and not ob_is_solid[oi_q] and not imm_ob_cur[oi_q]:
+                        ob_is_solid[oi_q] = True
                         flipped_ob += 1
-                elif not solid_aa[ck] and not hard_imm_aa[ck]:
+                elif not solid_aa[ck] and not imm_aa_cur[ck]:
                     solid_aa[ck] = True
                     flipped_aa += 1
 
         closure_history[-1]["flipped_aa_cells"] = flipped_aa
         closure_history[-1]["flipped_ob_polys"] = flipped_ob
         if flipped_aa == 0 and flipped_ob == 0:
+            if closure_phase == 1:
+                closure_phase = 2
+                continue
             break
 
     # 1H. Exact raw source material + affine UV transfer (both-side Embree + plane-matched KDTree)
@@ -1263,6 +1424,8 @@ def rebuild_solid_cell_boundary(
         "immutable_ext_air_cells": int(ext_imm.sum()),
         "walkable_int_air_cells": int(int_air_1d.sum()),
         "thin_wall_cells_reinforced": thin_reinforced,
+        "aa_thin_backing_planes_added": aa_thin_planes_added,
+        "ob_thin_backing_regions": ob_thin_regions,
         "v26_hole_backed_aa_cells": v26_hole_backed_aa,
         "v26_hole_backed_ob_polys": v26_hole_backed_ob,
         "sealed_air_pockets_filled": sealed_pockets_filled,
@@ -2108,6 +2271,74 @@ def _triangulate_nonconvex_or_ngon_strict(bm, faces_subset=None, world_check=Fal
     bm.normal_update()
     return total_bad
 
+def _count_bm_tjunctions(bm, tol=1e-3, t_margin=1e-3):
+    """Exact BMesh mirror of verify_zero_error.count_tjunctions for strict TJ monotonicity guards."""
+    bm.verts.index_update()
+    vcoords = [(float(v.co.x), float(v.co.y), float(v.co.z)) for v in bm.verts]
+    if not vcoords or len(bm.edges) == 0:
+        return 0
+    cell = max(tol * 20.0, 0.05)
+    tol2 = tol * tol
+    vgrid = collections.defaultdict(list)
+    for vi, (x, y, z) in enumerate(vcoords):
+        vgrid[(int(math.floor(x / cell)), int(math.floor(y / cell)), int(math.floor(z / cell)))].append(vi)
+    hits = 0
+    for e in bm.edges:
+        if not e.is_valid:
+            continue
+        a, b = e.verts[0].index, e.verts[1].index
+        if a == b:
+            continue
+        ax, ay, az = vcoords[a]
+        bx, by, bz = vcoords[b]
+        dx, dy, dz = bx - ax, by - ay, bz - az
+        l2 = dx * dx + dy * dy + dz * dz
+        if l2 <= tol2:
+            continue
+        gx0 = int(math.floor((min(ax, bx) - tol) / cell))
+        gx1 = int(math.floor((max(ax, bx) + tol) / cell))
+        gy0 = int(math.floor((min(ay, by) - tol) / cell))
+        gy1 = int(math.floor((max(ay, by) + tol) / cell))
+        gz0 = int(math.floor((min(az, bz) - tol) / cell))
+        gz1 = int(math.floor((max(az, bz) + tol) / cell))
+        if (gx1 - gx0 + 1) * (gy1 - gy0 + 1) * (gz1 - gz0 + 1) > 4096:
+            steps = max(2, int(math.sqrt(l2) / (cell * 0.5)) + 1)
+            c_iter = set()
+            for s in range(steps + 1):
+                u = s / steps
+                cx_ = int(math.floor((ax + u * dx) / cell))
+                cy_ = int(math.floor((ay + u * dy) / cell))
+                cz_ = int(math.floor((az + u * dz) / cell))
+                for ox_ in (-1, 0, 1):
+                    for oy_ in (-1, 0, 1):
+                        for oz_ in (-1, 0, 1):
+                            c_iter.add((cx_ + ox_, cy_ + oy_, cz_ + oz_))
+        else:
+            c_iter = (
+                (gx, gy, gz)
+                for gx in range(gx0, gx1 + 1)
+                for gy in range(gy0, gy1 + 1)
+                for gz in range(gz0, gz1 + 1)
+            )
+        checked = set()
+        for ck in c_iter:
+            for vi in vgrid.get(ck, ()):
+                if vi == a or vi == b or vi in checked:
+                    continue
+                checked.add(vi)
+                vx, vy, vz = vcoords[vi]
+                rx, ry, rz = vx - ax, vy - ay, vz - az
+                t = (rx * dx + ry * dy + rz * dz) / l2
+                if t <= t_margin or t >= 1.0 - t_margin:
+                    continue
+                px, py, pz = ax + t * dx, ay + t * dy, az + t * dz
+                if (vx - px) ** 2 + (vy - py) ** 2 + (vz - pz) ** 2 < tol2:
+                    if (rx * rx + ry * ry + rz * rz) > tol2 and (
+                        (vx - bx) ** 2 + (vy - by) ** 2 + (vz - bz) ** 2
+                    ) > tol2:
+                        hits += 1
+    return hits
+
 def _split_tjunctions_manifold_safe(bm, tol=1.5e-3, t_margin=1e-3, quant_f32=False, max_passes=4):
     """Per-edge manifold-safe conformal T-junction splitter (ZERO dissolve_degenerate!)."""
     total_splits = 0
@@ -2126,7 +2357,7 @@ def _split_tjunctions_manifold_safe(bm, tol=1.5e-3, t_margin=1e-3, quant_f32=Fal
         for e in list(bm.edges):
             if not e.is_valid or len(e.link_faces) != 2:
                 continue
-            if any(lf.normal.length < 1e-7 or lf.calc_area() < 1e-6 for lf in e.link_faces):
+            if any(lf.normal.length < 1e-8 or lf.calc_area() < 1e-7 for lf in e.link_faces):
                 continue
             va, vb = e.verts[0], e.verts[1]
             a, b = va.index, vb.index
@@ -2393,6 +2624,31 @@ def _collapse_degen_tri_edges_safe(bm, max_len=1.5e-3, quant_f32=True):
             keep_co = v0.co.copy() if len(v0.link_edges) >= len(v1.link_edges) else v1.co.copy()
             if quant_f32:
                 keep_co = Vector((_f32(keep_co.x), _f32(keep_co.y), _f32(keep_co.z)))
+            # Reject collapse if moving either endpoint onto keep_co would flatten ANY surviving
+            # incident face into a zero-area/long ribbon chord (prevents 17m TJ ribbon regressions!).
+            ribbon_bad = False
+            for lf in (other_f0 | other_f1):
+                if not lf.is_valid:
+                    continue
+                pts_after = [keep_co if (vt is v0 or vt is v1) else vt.co for vt in lf.verts]
+                if len(pts_after) == 3:
+                    a_after = 0.5 * (pts_after[1] - pts_after[0]).cross(pts_after[2] - pts_after[0]).length
+                    max_l = max(
+                        (pts_after[1] - pts_after[0]).length,
+                        (pts_after[2] - pts_after[1]).length,
+                        (pts_after[0] - pts_after[2]).length,
+                    )
+                    if a_after < 1e-6 or (max_l > 0.5 and a_after < 1e-4):
+                        ribbon_bad = True
+                        break
+                elif len(pts_after) == 4:
+                    a1 = 0.5 * (pts_after[1] - pts_after[0]).cross(pts_after[2] - pts_after[0]).length
+                    a2 = 0.5 * (pts_after[2] - pts_after[0]).cross(pts_after[3] - pts_after[0]).length
+                    if a1 < 1e-6 or a2 < 1e-6:
+                        ribbon_bad = True
+                        break
+            if ribbon_bad:
+                continue
             try:
                 bmesh.ops.collapse(bm, edges=[e])
                 if v0.is_valid:
@@ -2736,26 +2992,86 @@ if enable_step2 and plane_tables:
                 ia = _fv(s0[0], s0[1]); ib = _fv(s1[0], s1[1])
                 if ia != ib:
                     ce_f.append((ia, ib))
-            try:
-                ov_f, _oe_f, of_f, orig_v_f, orig_e_f, _ = delaunay_2d_cdt(vc_f, ce_f, [], 0, 5e-5, True)
-            except Exception:
+            cdt_f = None
+            for eps_ff in (5e-5, 1e-6):
+                try:
+                    ov_f, oe_f, of_f, orig_v_f, orig_e_f, _ = delaunay_2d_cdt(vc_f, ce_f, [], 0, eps_ff, True)
+                except Exception:
+                    continue
+                omap_f = {}
+                ok_mf = True
+                for oi, ol in enumerate(orig_v_f):
+                    bh = [ii for ii in ol if ii < kf]
+                    if len(bh) == 1:
+                        omap_f[oi] = fvs[bh[0]]
+                    elif len(bh) > 1:
+                        ok_mf = False; break
+                if ok_mf and len(omap_f) == kf:
+                    cdt_f = (ov_f, oe_f, of_f, orig_v_f, orig_e_f, omap_f)
+                    break
+            if cdt_f is None:
                 continue
-            omap_f = {}
-            ok_mf = True
-            for oi, ol in enumerate(orig_v_f):
-                bh = [ii for ii in ol if ii < kf]
-                if len(bh) == 1:
-                    omap_f[oi] = fvs[bh[0]]
-                elif len(bh) > 1:
-                    ok_mf = False; break
-            if not ok_mf or len(omap_f) != kf:
-                continue
-            ec_f = collections.Counter()
-            for oel in orig_e_f:
+            ov_f, oe_f, of_f, orig_v_f, orig_e_f, omap_f = cdt_f
+            fe_out = collections.defaultdict(list)
+            for oe_i, oel in enumerate(orig_e_f):
                 for ei in oel:
                     if ei < kf:
-                        ec_f[ei] += 1
-            if any(ec_f[ei] != 1 for ei in range(kf)):
+                        fe_out[ei].append(oe_f[oe_i])
+            if any(len(fe_out[ei]) == 0 for ei in range(kf)):
+                continue
+            bmv_to_oif = {bv: oi for oi, bv in omap_f.items()}
+            b_chk = []
+            conf_f_ok = True
+            for ei in range(kf):
+                va_f, vb_f = fvs[ei], fvs[(ei + 1) % kf]
+                o_es = fe_out[ei]
+                if len(o_es) == 1:
+                    b_chk.append((va_f, vb_f))
+                    continue
+                eb_f = bm.edges.get((va_f, vb_f))
+                if eb_f is None or len(eb_f.link_faces) != 2:
+                    conf_f_ok = False; break
+                oa_e = bmv_to_oif.get(va_f); ob_e = bmv_to_oif.get(vb_f)
+                inter_f = set()
+                for u_o, v_o in o_es:
+                    if u_o != oa_e and u_o != ob_e:
+                        inter_f.add(u_o)
+                    if v_o != oa_e and v_o != ob_e:
+                        inter_f.add(v_o)
+                pa2f = _pr(va_f.co); pb2f = _pr(vb_f.co)
+                dx2f, dy2f = pb2f[0] - pa2f[0], pb2f[1] - pa2f[1]
+                l2f = dx2f * dx2f + dy2f * dy2f
+                if l2f < 1e-12:
+                    conf_f_ok = False; break
+                inter_f_sorted = sorted(
+                    inter_f,
+                    key=lambda oi: ((ov_f[oi].x - pa2f[0]) * dx2f + (ov_f[oi].y - pa2f[1]) * dy2f) / l2f,
+                )
+                cur_ef, cur_vaf = eb_f, va_f
+                ch_vs = [va_f]
+                for oi in inter_f_sorted:
+                    if oi in omap_f or not cur_ef.is_valid:
+                        conf_f_ok = False; break
+                    ov_ff = cur_ef.other_vert(cur_vaf)
+                    tgt3f = o_pf + u_pf * ov_f[oi].x + v_pf_r * ov_f[oi].y
+                    seg3f = ov_ff.co - cur_vaf.co
+                    sl2f = seg3f.length_squared
+                    if sl2f < 1e-10:
+                        conf_f_ok = False; break
+                    fac_f = max(1e-4, min(1.0 - 1e-4, (tgt3f - cur_vaf.co).dot(seg3f) / sl2f))
+                    _nef, nvf = bmesh.utils.edge_split(cur_ef, cur_vaf, fac_f)
+                    nvf.co = tgt3f
+                    omap_f[oi] = nvf
+                    bmv_to_oif[nvf] = oi
+                    ch_vs.append(nvf)
+                    cur_ef = bm.edges.get((nvf, ov_ff))
+                    cur_vaf = nvf
+                if not conf_f_ok:
+                    break
+                ch_vs.append(vb_f)
+                for ci_f in range(len(ch_vs) - 1):
+                    b_chk.append((ch_vs[ci_f], ch_vs[ci_f + 1]))
+            if not conf_f_ok or not f.is_valid:
                 continue
             kept_f = []
             for tri in of_f:
@@ -2776,7 +3092,6 @@ if enable_step2 and plane_tables:
             if not kept_f:
                 continue
             saved_f_vs = list(f.verts); saved_m = f.material_index
-            b_chk = [(fvs[i], fvs[(i + 1) % kf]) for i in range(kf)]
             bm.faces.remove(f)
             new_vs = {}; cr_fs = []; fl_f = False
             for a, b, c, mi_t in kept_f:
@@ -3055,8 +3370,11 @@ if enable_step2 and plane_tables:
             out_cnt[va] += 1
             in_cnt[vb] += 1
         if not b_dir or any(out_cnt[v] != in_cnt[v] for v in set(out_cnt) | set(in_cnt)):
-            step2_stats["seam_regions_skipped"] += 1
-            step2_stats["seam_skip_pinch"] += 1
+            if _per_face_seam_fallback(reg, clipped_seams, ptable, o_p, u_p, v_p_r, flip_uv_sign) > 0:
+                step2_stats["seam_regions_remeshed"] += 1
+            else:
+                step2_stats["seam_regions_skipped"] += 1
+                step2_stats["seam_skip_pinch"] += 1
             continue
 
         # Build unique boundary vertex table + boundary constraint edges (pinch-vertex safe!)
@@ -3160,8 +3478,11 @@ if enable_step2 and plane_tables:
                 cdt_res = (ov, oe, of, orig_v, orig_e, out_to_bmv)
                 break
         if cdt_res is None:
-            step2_stats["seam_regions_skipped"] += 1
-            step2_stats["seam_skip_bvert"] += 1
+            if _per_face_seam_fallback(reg, clipped_seams, ptable, o_p, u_p, v_p_r, flip_uv_sign) > 0:
+                step2_stats["seam_regions_remeshed"] += 1
+            else:
+                step2_stats["seam_regions_skipped"] += 1
+                step2_stats["seam_skip_bvert"] += 1
             continue
         ov, oe, of, orig_v, orig_e, out_to_bmv = cdt_res
 
@@ -3415,33 +3736,78 @@ for v in bm.verts:
 bm.normal_update()
 
 if enable_step2:
-    # 1. Per-edge manifold-safe micro-edge collapse strictly on degenerate tris + guarded dissolve_degenerate
-    step2_stats["world_micro_collapses"] += _collapse_degen_tri_edges_safe(bm, max_len=1.5e-3, quant_f32=True)
+    # 1. Strict TJ-monotonic per-edge micro-collapse + guarded dissolve_degenerate
+    # NEVER allows cracks_or_tjunctions to increase above pre-collapse baseline!
+    tj_2d0 = _count_bm_tjunctions(bm, tol=1e-3, t_margin=1e-3)
+    step2_stats["tj_before_2d"] = tj_2d0
+    if _bm_health(bm) == (0, 0, 0):
+        bm_mc = bm.copy()
+        n_mc = _collapse_degen_tri_edges_safe(bm_mc, max_len=1.5e-3, quant_f32=True)
+        tj_mc = _count_bm_tjunctions(bm_mc, tol=1e-3, t_margin=1e-3) if n_mc > 0 else tj_2d0
+        if n_mc > 0 and _bm_health(bm_mc) == (0, 0, 0) and tj_mc <= tj_2d0:
+            step2_stats["world_micro_collapses"] += n_mc
+            bm.free()
+            bm = bm_mc
+            tj_2d0 = tj_mc
+        else:
+            bm_mc.free()
     if _bm_health(bm) == (0, 0, 0):
         bm_try = bm.copy()
         bmesh.ops.dissolve_degenerate(bm_try, dist=1e-4, edges=list(bm_try.edges))
         mpr._clean_orphans(bm_try)
         _triangulate_nonconvex_or_ngon_strict(bm_try, world_check=True)
         bm_try.normal_update()
-        if _bm_health(bm_try) == (0, 0, 0):
+        tj_dd = _count_bm_tjunctions(bm_try, tol=1e-3, t_margin=1e-3)
+        if _bm_health(bm_try) == (0, 0, 0) and tj_dd <= tj_2d0:
             step2_stats["world_micro_collapses"] += max(0, len(bm.verts) - len(bm_try.verts))
             bm.free()
             bm = bm_try
+            tj_2d0 = tj_dd
         else:
             bm_try.free()
-    _plog(f"done 2D-1 micro_collapses={step2_stats['world_micro_collapses']} health={_bm_health(bm)}")
+    _plog(f"done 2D-1 micro_collapses={step2_stats['world_micro_collapses']} tj={tj_2d0} health={_bm_health(bm)}")
     # 2. Split any quad failing exact world-float32 convexity or fan-tri non-degeneracy
     step2_stats["world_concave_splits"] += _triangulate_nonconvex_or_ngon_strict(bm, world_check=True)
-    # 3. Flip longest edge of degenerate obtuse triangles across coplanar neighbors
-    step2_stats["world_degen_flips"] += _flip_degenerate_coplanar_tris(bm)
+    # 3. Flip longest edge of degenerate obtuse triangles across coplanar neighbors (TJ-monotonic!)
+    if _bm_health(bm) == (0, 0, 0):
+        tj_pre_fl = _count_bm_tjunctions(bm, tol=1e-3, t_margin=1e-3)
+        bm_fl = bm.copy()
+        n_fl = _flip_degenerate_coplanar_tris(bm_fl)
+        tj_fl = _count_bm_tjunctions(bm_fl, tol=1e-3, t_margin=1e-3) if n_fl > 0 else tj_pre_fl
+        if n_fl > 0 and _bm_health(bm_fl) == (0, 0, 0) and tj_fl <= tj_pre_fl:
+            step2_stats["world_degen_flips"] += n_fl
+            bm.free()
+            bm = bm_fl
+        else:
+            bm_fl.free()
     _plog(f"done 2D-2/3 concave={step2_stats['world_concave_splits']} flips={step2_stats['world_degen_flips']} health={_bm_health(bm)}")
-    # 4. World-space conformal T-junction check (2 passes) + strict greedy merge (LAST step -> 0 dissolvable coplanar edges!)
-    step2_stats["tj_splits"] += _split_tjunctions_manifold_safe(bm, tol=1.02e-3, t_margin=1e-3, quant_f32=True, max_passes=2)
-    _plog(f"done 2D-4a world tj={step2_stats['tj_splits']} faces={len(bm.faces)} health={_bm_health(bm)}")
+    # 4. World-space conformal T-junction check (3 passes, TJ-monotonic!) + strict greedy merge
+    tj_pre_sp = _count_bm_tjunctions(bm, tol=1e-3, t_margin=1e-3)
+    bm_sp = bm.copy()
+    n_sp = _split_tjunctions_manifold_safe(bm_sp, tol=1.02e-3, t_margin=1e-3, quant_f32=True, max_passes=3)
+    tj_sp = _count_bm_tjunctions(bm_sp, tol=1e-3, t_margin=1e-3) if n_sp > 0 else tj_pre_sp
+    if n_sp > 0 and _bm_health(bm_sp) == (0, 0, 0) and tj_sp <= tj_pre_sp:
+        step2_stats["tj_splits"] += n_sp
+        bm.free()
+        bm = bm_sp
+    else:
+        bm_sp.free()
+    _plog(f"done 2D-4a world tj_splits={step2_stats['tj_splits']} tj_after={_count_bm_tjunctions(bm, tol=1e-3, t_margin=1e-3)} faces={len(bm.faces)} health={_bm_health(bm)}")
     step2_stats["world_concave_splits"] += _triangulate_nonconvex_or_ngon_strict(bm, world_check=True)
-    step2_stats["world_degen_flips"] += _flip_degenerate_coplanar_tris(bm)
+    if _bm_health(bm) == (0, 0, 0):
+        tj_pre_fl2 = _count_bm_tjunctions(bm, tol=1e-3, t_margin=1e-3)
+        bm_fl2 = bm.copy()
+        n_fl2 = _flip_degenerate_coplanar_tris(bm_fl2)
+        tj_fl2 = _count_bm_tjunctions(bm_fl2, tol=1e-3, t_margin=1e-3) if n_fl2 > 0 else tj_pre_fl2
+        if n_fl2 > 0 and _bm_health(bm_fl2) == (0, 0, 0) and tj_fl2 <= tj_pre_fl2:
+            step2_stats["world_degen_flips"] += n_fl2
+            bm.free()
+            bm = bm_fl2
+        else:
+            bm_fl2.free()
     step2_stats["greedy_merged"] += _greedy_convex_quad_merge_world(bm)
-    _plog(f"done 2D-4b greedy={step2_stats['greedy_merged']} faces={len(bm.faces)} health={_bm_health(bm)}")
+    step2_stats["tj_after_2d"] = _count_bm_tjunctions(bm, tol=1e-3, t_margin=1e-3)
+    _plog(f"done 2D-4b greedy={step2_stats['greedy_merged']} tj_final={step2_stats['tj_after_2d']} faces={len(bm.faces)} health={_bm_health(bm)}")
     mpr._clean_orphans(bm)
     bm.normal_update()
     mpr._ensure_outward_shells(bm)

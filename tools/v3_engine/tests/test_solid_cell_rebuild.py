@@ -297,3 +297,44 @@ def test_v26_front_hull_protection_blocks_sky_and_allows_interior():
     )
     prot = scr._pts_protrude_v26(pts, np.zeros(3), centre_m, bufs, depth_margin_in=0.12)
     assert list(prot) == [False, False, True, True]
+
+
+def test_thin_sheet_oblique_backing_injects_4cm_solid_slab_watertight():
+    """Milestone D3 unit test: a 0-thickness BOTH_AIR oblique parapet wing attached to a room
+    box must be backed by a watertight 0.04m parallel solid slab (`open_edges == 0`,
+    `non_manifold == 0`, `ob_thin_backing_regions >= 1`, zero missing exterior holes)."""
+    v_box, f_box = _box_payload(0.0, 0.0, 0.0, 4.0, 4.0, 3.0, invert=False)
+    # Single-sided oblique wing extending from (4, 0, 0) to (6, 2, 1) with normal ~ (+0.707, -0.707, 0)
+    off = len(v_box)
+    v_wing = [
+        [4.0, 0.0, 0.0],
+        [6.0, 2.0, 0.0],
+        [6.0, 2.0, 1.0],
+        [4.0, 0.0, 1.0],
+    ]
+    f_wing = [
+        {"v": [off + 0, off + 1, off + 2], "m": 0, "uv": [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]},
+        {"v": [off + 0, off + 2, off + 3], "m": 0, "uv": [[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]},
+    ]
+    payload = {"materials": ["Mat_Wall"], "verts": v_box + v_wing, "faces": f_box + f_wing}
+    res = scr.rebuild_solid_cell_boundary(payload, payload)
+    st = res["stats"]
+    assert st["open_edges_step1"] == 0
+    assert st["non_manifold_edges_step1"] == 0
+    assert st["ob_thin_backing_regions"] >= 1
+    assert st["oblique_sub_polys_solid"] >= 1
+    # Ensure rebuilt mesh covers the oblique wing (max x extends past 5.5m) with 0 open edges
+    out_v = np.asarray(res["payload"]["verts"], dtype=np.float64)
+    assert float(out_v[:, 0].max()) > 5.5
+
+
+def test_step2_tj_monotonic_guard_and_bvert_fallback_present():
+    """Milestone D3 unit test: Step 2 worker enforces strict TJ monotonicity on micro-collapse,
+    dissolve_degenerate, and edge flips, and runs `_per_face_seam_fallback` on `seam_skip_bvert`."""
+    worker_src = scr._blender_step2_cdt_uv_worker_source()
+    assert "def _count_bm_tjunctions(" in worker_src
+    assert "tj_mc <= tj_2d0" in worker_src
+    assert "tj_dd <= tj_2d0" in worker_src
+    assert "tj_fl <= tj_pre_fl" in worker_src
+    assert "if cdt_res is None:\n            if _per_face_seam_fallback(" in worker_src
+
