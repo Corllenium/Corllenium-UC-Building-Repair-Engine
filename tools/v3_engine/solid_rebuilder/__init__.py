@@ -41,7 +41,12 @@ _PRESERVE_EXPORTS = {
     "run_direct_preserve_floor",
 }
 
-__all__ = sorted(_STAGE1_EXPORTS | _STAGE2_EXPORTS | _RUNNER_EXPORTS | _PRESERVE_EXPORTS)
+_GATE_EXPORTS = {
+    "enforce_exterior_preservation_rule",
+    "build_dashboard_12_error_summary",
+}
+
+__all__ = sorted(_STAGE1_EXPORTS | _STAGE2_EXPORTS | _RUNNER_EXPORTS | _PRESERVE_EXPORTS | _GATE_EXPORTS)
 
 
 def __getattr__(name: str):
@@ -61,4 +66,8 @@ def __getattr__(name: str):
         from . import direct_preserve_v3
 
         return getattr(direct_preserve_v3, name)
+    if name in _GATE_EXPORTS:
+        from . import verify_zero_error
+
+        return getattr(verify_zero_error, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

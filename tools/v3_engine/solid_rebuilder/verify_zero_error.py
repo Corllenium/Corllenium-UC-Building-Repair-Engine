@@ -106,6 +106,108 @@ def is_needle_sliver(q: float, length_m: float) -> bool:
     return q < 0.05 and length_m > 0.5
 
 
+def enforce_exterior_preservation_rule(
+    guard26_totals: Mapping[str, Any] | None,
+    *,
+    max_material_change_ratio: float = 1e-4,
+    max_moved_ratio: float = 1e-4,
+    max_grown_ratio: float = 1e-4,
+) -> dict[str, Any]:
+    """Binding Owner Hard Rule (2026-12-17): NEVER destroy exterior facade faces,
+    original architectural form (windows, doorways, oblique walls, railings, stairs),
+    or original texture/UV placement while repairing topology errors.
+
+    Every Engine V3 script must check this gate against the untouched source mesh.
+    """
+    if not isinstance(guard26_totals, Mapping) or not guard26_totals:
+        return {
+            "passed": False,
+            "violations": ["missing_guard26_totals"],
+            "model_px": 0,
+            "holes_px": None,
+            "fragment_removed_px": None,
+            "material_changed_ratio": None,
+            "moved_other_ratio": None,
+            "grown_ratio": None,
+        }
+
+    model_px = int(guard26_totals.get("model_px") or 0)
+    holes = int(guard26_totals.get("holes") or 0)
+    frag_rem = int(guard26_totals.get("fragment_removed") or 0)
+    mat_chg = int(guard26_totals.get("material_changed") or 0)
+    moved = int(guard26_totals.get("moved_other") or 0)
+    grown = int(guard26_totals.get("grown") or 0)
+
+    denom = max(model_px, 1)
+    mat_ratio = mat_chg / denom
+    moved_ratio = moved / denom
+    grown_ratio = grown / denom
+
+    violations: list[str] = []
+    if model_px <= 0:
+        violations.append("invalid_model_px")
+    if holes > 0:
+        violations.append(f"exterior_facade_destroyed:holes={holes}px")
+    if frag_rem > 0:
+        violations.append(f"visible_fragment_deleted:fragment_removed={frag_rem}px")
+    if mat_ratio > max_material_change_ratio:
+        violations.append(
+            f"original_textures_destroyed:material_changed={mat_chg}px ({mat_ratio * 100:.4f}% > {max_material_change_ratio * 100:.4f}%)"
+        )
+    if moved_ratio > max_moved_ratio:
+        violations.append(
+            f"original_form_shifted:moved_other={moved}px ({moved_ratio * 100:.4f}% > {max_moved_ratio * 100:.4f}%)"
+        )
+    if grown_ratio > max_grown_ratio:
+        violations.append(
+            f"openings_or_exterior_grown:grown={grown}px ({grown_ratio * 100:.4f}% > {max_grown_ratio * 100:.4f}%)"
+        )
+
+    return {
+        "passed": len(violations) == 0,
+        "violations": violations,
+        "model_px": model_px,
+        "holes_px": holes,
+        "fragment_removed_px": frag_rem,
+        "material_changed_px": mat_chg,
+        "material_changed_ratio": round(mat_ratio, 8),
+        "moved_other_px": moved,
+        "moved_other_ratio": round(moved_ratio, 8),
+        "grown_px": grown,
+        "grown_ratio": round(grown_ratio, 8),
+    }
+
+
+def build_dashboard_12_error_summary(
+    metrics: Mapping[str, Any],
+    embree_diag: Mapping[str, Any] | None = None,
+    *,
+    total_coplanar_same_mat_edges: int | None = None,
+) -> dict[str, int | None]:
+    """Map Stage 4 measurements 1:1 to all 12 Siege Dashboard Error & Flat-Surface Filter rows."""
+    g26 = (embree_diag or {}).get("guard26_totals") if isinstance(embree_diag, Mapping) else None
+    g26 = g26 if isinstance(g26, Mapping) else {}
+    return {
+        "flicker_diff": int(metrics["flicker"]) if "flicker" in metrics else None,
+        "flicker_same": 0 if "flicker" in metrics else None,
+        "hidden_inside": int(metrics["buried_cavity_trash"]) if "buried_cavity_trash" in metrics else None,
+        "reversed": int(metrics["reversed_normals"]) if "reversed_normals" in metrics else None,
+        "loose_slivers": int(metrics["needle_slivers"]) if "needle_slivers" in metrics else None,
+        "open_edges": int(metrics["open_edges"]) if "open_edges" in metrics else None,
+        "cracks_tjunc": int(metrics["cracks_or_tjunctions"]) if "cracks_or_tjunctions" in metrics else None,
+        "missing_outer_facade": int(g26["holes"]) if "holes" in g26 else None,
+        "missing_interior_visible": int(g26["fragment_removed"]) if "fragment_removed" in g26 else None,
+        "torn_outer_seams": int(g26["edge_flicker_hole"]) if "edge_flicker_hole" in g26 else None,
+        "gridlines_flat_surface": (
+            int(metrics["coplanar_same_mat_edges"]) if "coplanar_same_mat_edges" in metrics else None
+        ),
+        "gridlines_flat_surface_total": (
+            int(total_coplanar_same_mat_edges) if total_coplanar_same_mat_edges is not None else None
+        ),
+        "internal_surface_lines_tseams": int(metrics["non_manifold"]) if "non_manifold" in metrics else None,
+    }
+
+
 def evaluate_zero_error_gate(metrics: Mapping[str, object]) -> ZeroErrorReport:
     """Evaluate unrounded measurements in a fixed order. Missing evidence never passes."""
     accepted: list[tuple[str, int | float | bool]] = []
@@ -1445,16 +1547,28 @@ def verify_floor_blend(
             embree_diag = {"error": str(exc)}
 
     gate = evaluate_zero_error_gate(metrics)
+    ext_rule = enforce_exterior_preservation_rule(embree_diag.get("guard26_totals") if isinstance(embree_diag, dict) else None)
+    dash_12 = build_dashboard_12_error_summary(
+        metrics,
+        embree_diag if isinstance(embree_diag, dict) else None,
+        total_coplanar_same_mat_edges=b_meas.get("total_coplanar_same_mat_edges"),
+    )
+    all_failures = list(gate.failures)
+    if before_payload is not None and not ext_rule["passed"] and "exterior_preservation_hard_rule" not in all_failures:
+        all_failures.append("exterior_preservation_hard_rule")
+
     full_report = {
         "blend_path": str(Path(blend_path).resolve()),
         "source_obj": str(Path(source_obj).resolve()) if source_obj else None,
         "blueprint_json": str(Path(blueprint_json).resolve()) if blueprint_json else None,
         "blender_version": b_meas.get("blender_version"),
-        "passed": gate.passed,
-        "failures": list(gate.failures),
+        "passed": gate.passed and (before_payload is None or ext_rule["passed"]),
+        "failures": all_failures,
         "pending": list(gate.pending),
         "invalid": list(gate.invalid),
         "metrics": dict(gate.metrics),
+        "exterior_preservation_hard_rule": ext_rule,
+        "dashboard_12_errors": dash_12,
         "diagnostics": {
             "object_count": b_meas.get("object_count"),
             "vertex_count": b_meas.get("vertex_count"),
