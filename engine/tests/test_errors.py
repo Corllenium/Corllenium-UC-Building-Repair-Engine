@@ -92,10 +92,9 @@ def test_finding_errors_changes_nothing_in_the_mesh(build):
 
 
 def test_the_file_carries_the_current_schema_version():
-    """Review M2: 2 since I4, and Tasks 14 and 15, changed what the file means; the API serves no
-    file of another version."""
+    """Version 3 invalidates stale exterior-only hidden scores."""
     from engine.detectors.errors import ERRORS_VERSION
-    assert ERRORS_VERSION == 2
+    assert ERRORS_VERSION == 3
     assert find_errors(cube(), PROFILE)["version"] == ERRORS_VERSION
 
 
@@ -123,3 +122,18 @@ def test_edges_covered_through_a_t_junction_are_not_open():
     assert e["counts"]["open_edges"] == 7            # the strip's outline only
     assert all(not (abs(s[1] - 10.0) < 1e-6 and abs(s[4] - 10.0) < 1e-6) for s in e["open_edges"])  # none on the T line y = 10
     assert e["counts"]["cracks"] == 1                # the T-junction itself stays a crack point
+
+
+def test_walkable_partition_is_exterior_hidden_but_not_buried():
+    # 150 inches of headroom above an otherwise sealed interior floor.
+    report = find_errors(box_with_partition(size=300), PROFILE)
+    assert report["counts"]["hidden"] == 0
+    assert report["exterior_hidden_raw"] == [12, 13]
+    assert report["spots"]["hidden"] == []
+
+
+@pytest.mark.parametrize("ext,int_,expected", [(0, 0, True), (0, 1, False), (1, 0, False),
+                                              (1, 1, False), (1e-12, 0, False)])
+def test_cavity_score(ext, int_, expected):
+    from engine.vis.interior import buried_cavity_mask
+    assert buried_cavity_mask(ext, int_) is expected
