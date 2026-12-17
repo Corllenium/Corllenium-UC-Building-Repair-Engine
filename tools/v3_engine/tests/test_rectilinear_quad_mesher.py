@@ -64,3 +64,29 @@ def test_split_propagates_across_neighbors_only():
 def test_reject_diagonal():
     with pytest.raises(ValueError):
         partition([(0, 0), (2, 1), (0, 2)], [])
+
+
+def test_material_seam_and_mandatory_cut_do_not_make_micro_rectangles():
+    wall = box(0, 0, 3, 2)
+    regions = [(box(0, 0, .3, 2), 1)]
+    rects = partition(wall, [], regions, mandatory_u=[.1 + .2])
+    assert len(rects) == 2
+    check(rects, wall)
+
+
+def test_boundary_doorway_and_interior_window():
+    wall, door, window = box(0, 0, 8, 3), box(1, 0, 2, 2), box(4, 1, 6, 2)
+    result = partition(wall, [door, window])
+    check(result, wall.difference(door).difference(window))
+
+
+def test_irregular_grid_multiple_propagation_paths():
+    import random
+    rng = random.Random(20261217)
+    for _ in range(12):
+        cells = [box(x, y, x+1, y+1) for x in range(7) for y in range(5)
+                 if y == 0 or rng.random() > .28]
+        shape = unary_union(cells)
+        for poly in getattr(shape, "geoms", [shape]):
+            result = partition(poly.exterior.coords, [h.coords for h in poly.interiors])
+            check(result, poly)

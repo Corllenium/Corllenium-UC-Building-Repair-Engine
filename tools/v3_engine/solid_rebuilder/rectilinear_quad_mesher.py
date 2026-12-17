@@ -2,7 +2,7 @@
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from itertools import pairwise
-from math import isfinite
+from math import fsum, isfinite, ulp
 from typing import NamedTuple
 
 import numpy as np
@@ -73,6 +73,24 @@ def _polygon(ring, snap):
     return poly
 
 
+def _axis(lines, mandatory, low, high):
+    """Share a single line for round-off variants of the same coordinate."""
+    values, fixed = [], set()
+    for value in sorted(lines | mandatory):
+        if not isfinite(value):
+            raise ValueError("Non-finite cut coordinate")
+        if not low <= value <= high:
+            continue
+        if not values or value - values[-1] > 8 * ulp(max(1., abs(value))):
+            values.append(value)
+        if value in mandatory:
+            fixed.add(values[-1])
+    # Keep the exact outer bound even when a cut was just below it.
+    if values:
+        values[-1] = high
+    return values, fixed
+
+
 def greedy_rectilinear_quad_partition(outer_ring, holes, material_subregions=None,
                                       mandatory_u=(), mandatory_v=(), snap_m=0.0005):
     """Return conformal Rects. Subregions are (polygon or ring, material) pairs.
@@ -83,7 +101,7 @@ def greedy_rectilinear_quad_partition(outer_ring, holes, material_subregions=Non
     """
     if not isfinite(snap_m) or snap_m < 0:
         raise ValueError("Invalid snap spacing")
-    holes = list(holes)
+    holes = list(holes) if holes is not None else []
     original = outer_ring if isinstance(outer_ring, Polygon) else Polygon(outer_ring)
     wall = _polygon(outer_ring, snap_m)
     for hole in holes:
@@ -93,15 +111,14 @@ def greedy_rectilinear_quad_partition(outer_ring, holes, material_subregions=Non
         return []
     regions = [(_polygon(p, snap_m), m) for p, m in (material_subregions or ())]
     left, bottom, right, top = wall.bounds
-    fixed_x, fixed_y = set(mandatory_u), set(mandatory_v)
-    xs, ys = set(fixed_x), set(fixed_y)
+    xs, ys = set(), set()
     for poly in (*getattr(wall, "geoms", (wall,)), *(p for p, _ in regions)):
         for ring in (poly.exterior, *poly.interiors):
             for x, y in ring.coords:
                 xs.add(x)
                 ys.add(y)
-    xs = sorted(x for x in xs if left <= x <= right)
-    ys = sorted(y for y in ys if bottom <= y <= top)
+    xs, fixed_x = _axis(xs, set(mandatory_u), left, right)
+    ys, fixed_y = _axis(ys, set(mandatory_v), bottom, top)
     mid = np.array([(a+b)/2 for a, b in pairwise(xs)])
     active, done = {}, []
     for y, y1 in pairwise(ys):
@@ -131,6 +148,6 @@ def greedy_rectilinear_quad_partition(outer_ring, holes, material_subregions=Non
         done.extend(active.values())
         active = following
     result = conformal_rectilinear_split([*done, *active.values()])
-    if abs(sum((r.u1-r.u0)*(r.v1-r.v0) for r in result) - original.area) >= 1e-6:
+    if abs(fsum((r.u1-r.u0)*(r.v1-r.v0) for r in result) - original.area) >= 1e-6:
         raise ValueError("Partition exceeded area tolerance")
     return result
