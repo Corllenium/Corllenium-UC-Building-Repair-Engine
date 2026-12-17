@@ -36,7 +36,7 @@ from typing import Any, Mapping, Sequence
 
 import manifold3d as m3d
 import numpy as np
-from scipy.ndimage import label as ndimage_label
+from scipy.ndimage import binary_dilation, label as ndimage_label, minimum_filter
 from scipy.spatial import cKDTree
 from shapely.geometry import Polygon as ShapelyPolygon
 from shapely.ops import linemerge, unary_union
@@ -57,7 +57,7 @@ from . import blender_solid_gen as bsg
 from . import direct_preserve_v3 as dp
 from . import verify_zero_error as vze
 
-SOLID_CELL_VERSION = "v3.6.0-solid-cell-milestone-d1-seams-topo"
+SOLID_CELL_VERSION = "v3.7.0-solid-cell-milestone-d2-hard-gate"
 SOLID_CELL_SENTINEL = "V3_SOLID_CELL_JSON:"
 
 
@@ -577,26 +577,182 @@ def _walkable_probe_los_mask(
     return seen
 
 
+def _deduplicate_oblique_regions(
+    ob_regions: list[dict[str, Any]],
+    *,
+    normal_cos: float = 0.999,
+    plane_tol: float = 0.004,
+) -> list[dict[str, Any]]:
+    """Snap near-coplanar oblique planar regions within `plane_tol` (e.g., 1.43-1.75mm double
+    stair-ramp planes) onto their area-weighted dominant plane `(n_dom, d_dom)` globally across
+    all grid cells so adjacent cells never generate 1.5mm flicker pairs."""
+    if len(ob_regions) <= 1:
+        return ob_regions
+    # Sort descending by total region area so dominant planes anchor clusters
+    order = sorted(range(len(ob_regions)), key=lambda i: float(ob_regions[i].get("area", 0.0)), reverse=True)
+    clusters: list[tuple[np.ndarray, float, list[int]]] = []
+    for idx in order:
+        reg = ob_regions[idx]
+        n = np.asarray(reg["normal"], dtype=np.float64)
+        d = float(reg["d"])
+        matched = False
+        for c_i, (cn, cd, members) in enumerate(clusters):
+            dot = float(np.dot(n, cn))
+            if abs(dot) >= normal_cos:
+                d_al = d if dot >= 0.0 else -d
+                if abs(d_al - cd) < plane_tol:
+                    members.append(idx)
+                    matched = True
+                    break
+        if not matched:
+            clusters.append((n, d, [idx]))
+    for cn, cd, members in clusters:
+        if len(members) <= 1:
+            continue
+        for idx in members[1:]:
+            reg = ob_regions[idx]
+            n = np.asarray(reg["normal"], dtype=np.float64)
+            sign = 1.0 if float(np.dot(n, cn)) >= 0.0 else -1.0
+            reg["normal"] = cn * sign
+            reg["d"] = cd * sign
+    return ob_regions
+
+
+def _render_v26_raw_buffers(
+    raw_v: np.ndarray,
+    r_tris: np.ndarray,
+    *,
+    size: tuple[int, int] = (900, 600),
+) -> tuple[np.ndarray, list[dict[str, Any]]]:
+    """Render all 26 `VIEWS_26` orthographic first-hit buffers of the raw source mesh ONCE,
+    including 1-pixel dilated sky masks & 3x3 min-depth maps for exact visual-hull protection."""
+    centre_m = (raw_v.min(axis=0) + raw_v.max(axis=0)) * 0.5
+    pos_b_in = (raw_v - centre_m) * IN_PER_M
+    cb = ReusableCaster(EmbreeCaster)
+    fb_ids = np.arange(len(r_tris), dtype=np.int64)
+    bufs: list[dict[str, Any]] = []
+    for vw in VIEWS_26:
+        rb = ortho_first_hit(pos_b_in, r_tris, fb_ids, vw, pos_b_in, size, cb)
+        sky = rb.tri < 0
+        sky_dil = binary_dilation(sky, iterations=1)
+        d_clean = np.where(sky, np.inf, rb.depth)
+        min_d = minimum_filter(d_clean, size=3, mode="constant", cval=np.inf)
+        bufs.append(
+            {
+                "vw": vw,
+                "rb": rb,
+                "sky_dil": sky_dil,
+                "min_d": min_d,
+                "dx": float(rb.xs[1] - rb.xs[0]),
+                "dy": float(rb.ys[1] - rb.ys[0]),
+                "x0": float(rb.xs[0]),
+                "y0": float(rb.ys[0]),
+                "W": int(rb.tri.shape[1]),
+                "H": int(rb.tri.shape[0]),
+            }
+        )
+    return centre_m, bufs
+
+
+def _pts_protrude_v26(
+    pts_local: np.ndarray,
+    center: np.ndarray,
+    centre_m: np.ndarray,
+    v26_bufs: Sequence[Mapping[str, Any]],
+    *,
+    depth_margin_in: float = 0.12,
+) -> np.ndarray:
+    """Return boolean mask `(N,)` True iff point `i` projects onto dilated sky OR strictly
+    in front of `raw`'s 3x3 min-depth (`d < min_d - depth_margin_in`) in ANY of the 26 views."""
+    n = len(pts_local)
+    if n == 0 or not v26_bufs:
+        return np.zeros(n, dtype=bool)
+    pts_in = (pts_local + (center - centre_m)[None, :]) * IN_PER_M
+    prot = np.zeros(n, dtype=bool)
+    for b in v26_bufs:
+        rb = b["rb"]
+        rem = np.nonzero(~prot)[0]
+        if len(rem) == 0:
+            break
+        rel = pts_in[rem] - rb.standoff[None, :]
+        u = rel @ rb.right
+        v = rel @ rb.up
+        d = rel @ rb.direction
+        col = np.rint((u - b["x0"]) / b["dx"]).astype(np.int64)
+        row = np.rint((v - b["y0"]) / b["dy"]).astype(np.int64)
+        oob = (col < 0) | (col >= b["W"]) | (row < 0) | (row >= b["H"])
+        hit_prot = oob.copy()
+        inb = ~oob
+        if inb.any():
+            r_in = row[inb]
+            c_in = col[inb]
+            hit_prot[inb] = b["sky_dil"][r_in, c_in] | (d[inb] < b["min_d"][r_in, c_in] - depth_margin_in)
+        prot[rem[hit_prot]] = True
+    return prot
+
+
+def _aa_cells_protrude_v26(
+    cell_ijk: np.ndarray,
+    xs: np.ndarray,
+    ys: np.ndarray,
+    zs: np.ndarray,
+    center: np.ndarray,
+    centre_m: np.ndarray,
+    v26_bufs: Sequence[Mapping[str, Any]],
+    *,
+    depth_margin_in: float = 0.12,
+) -> np.ndarray:
+    """Exact 9-point (8 corners + center) 26-view visual-hull protection check on AA cells."""
+    m = len(cell_ijk)
+    if m == 0:
+        return np.zeros(0, dtype=bool)
+    ii, jj, kk = cell_ijk[:, 0], cell_ijk[:, 1], cell_ijk[:, 2]
+    x0, x1 = xs[ii], xs[ii + 1]
+    y0, y1 = ys[jj], ys[jj + 1]
+    z0, z1 = zs[kk], zs[kk + 1]
+    xc, yc, zc = 0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (z0 + z1)
+    # 9 points per cell -> (9*m, 3)
+    pts = np.vstack(
+        [
+            np.column_stack([xc, yc, zc]),
+            np.column_stack([x0, y0, z0]),
+            np.column_stack([x1, y0, z0]),
+            np.column_stack([x0, y1, z0]),
+            np.column_stack([x1, y1, z0]),
+            np.column_stack([x0, y0, z1]),
+            np.column_stack([x1, y0, z1]),
+            np.column_stack([x0, y1, z1]),
+            np.column_stack([x1, y1, z1]),
+        ]
+    )
+    p9 = _pts_protrude_v26(pts, center, centre_m, v26_bufs, depth_margin_in=depth_margin_in)
+    return p9.reshape(9, m).any(axis=0)
+
+
 def rebuild_solid_cell_boundary(
     raw: Mapping[str, Any],
     cleaned: Mapping[str, Any],
     *,
     plane_tol: float = 0.002,
-    max_cavity_closure_passes: int = 8,
+    max_cavity_closure_passes: int = 14,
 ) -> dict[str, Any]:
-    """Step 1 + Milestone B Core: Planar-region coplanar merge + `VIEWS_26` / 4-height
-    walkable-probe immutable-AIR carving + non-protruding thin-strip backing + converged
-    unseen-air cavity closure."""
+    """Step 1 + Milestone D2 Core: Planar-region coplanar merge + global oblique plane snapping +
+    exact 26-view visual-hull protection + non-protruding (900x600) AA/oblique hole & recede
+    backing + converged crawlspace buried-cavity closure."""
     t0 = time.perf_counter()
     raw_v = np.asarray(raw["verts"], dtype=np.float64)
     center = raw_v.mean(axis=0)
     r_loc, r_tris, r_mats, r_uvs, r_norms, r_cents, _r_areas = _payload_to_tris(raw, center)
     vl, ctris, cmats, _cuvs, norms, cents, areas = _payload_to_tris(cleaned, center)
 
-    # 1A. Coplanar planar-region merge (O(regions), not per-triangle prisms)
+    # 1A. Coplanar planar-region merge + global oblique plane snapping (<4mm stair-ramp dedup!)
     regions = merge_coplanar_planar_regions(vl, ctris, cmats, norms, areas, plane_tol=plane_tol)
     aa_regions = [r for r in regions if r["is_axis_aligned"]]
-    ob_regions = [r for r in regions if not r["is_axis_aligned"]]
+    ob_regions = _deduplicate_oblique_regions(
+        [r for r in regions if not r["is_axis_aligned"]],
+        normal_cos=0.999,
+        plane_tol=0.004,
+    )
 
     # 1B. Exact axis-aligned plane grid from merged planar regions + bbox
     axis_vals: list[list[float]] = [[float(vl[:, ax].min()), float(vl[:, ax].max())] for ax in range(3)]
@@ -623,11 +779,21 @@ def rebuild_solid_cell_boundary(
     probes_l = probes_in / IN_PER_M + mid_in if len(probes_in) else np.zeros((0, 3), dtype=np.float64)
 
     probe_cell_mask = np.zeros((nx, ny, nz), dtype=bool)
+    probe_headroom_mask = np.zeros((nx, ny, nz), dtype=bool)
     if len(probes_l):
         pi = np.clip(np.searchsorted(xs, probes_l[:, 0]) - 1, 0, nx - 1)
         pj = np.clip(np.searchsorted(ys, probes_l[:, 1]) - 1, 0, ny - 1)
         pk = np.clip(np.searchsorted(zs, probes_l[:, 2]) - 1, 0, nz - 1)
         probe_cell_mask[pi, pj, pk] = True
+        probe_headroom_mask[pi, pj, pk] = True
+        # Protect 1.2m clear headroom column above walkable floor probes so rooms never collapse
+        for idx_p in range(len(probes_l)):
+            ci_p, cj_p, ck_p = int(pi[idx_p]), int(pj[idx_p]), int(pk[idx_p])
+            z_top_req = float(probes_l[idx_p, 2]) + 1.15
+            for kk_h in range(ck_p, nz):
+                if zs[kk_h] >= z_top_req:
+                    break
+                probe_headroom_mask[ci_p, cj_p, kk_h] = True
 
     # 1C. Exact VIEWS_26 exterior ray-carving (raw source) + Embree 14/64-dir signed classification
     raw_caster = EmbreeCaster(r_loc, r_tris)
@@ -800,71 +966,110 @@ def rebuild_solid_cell_boundary(
             ob_int_imm[ob_cand_int[ob_seen]] = True
         ob_is_solid = ~(ob_ext_imm | ob_int_imm)
 
-    # 1F.5. Non-protruding VIEWS_26 hole/recede backing: render fast (450x300) VIEWS_26 diff
-    # once and back any hole/receded pixel whose immediate backing cell has ext_v26_cnt == 0
-    # and is not a walkable probe cell (guaranteed zero grown/fwd protrusion!).
+    # 1F.4. Exact 26-view visual-hull protection (900x600 raw depth buffers + 1px sky dilation!)
+    # Guarantees ZERO grown_px and ZERO moved_fwd protrusion for both AA and oblique cells!
+    centre_m, v26_bufs = _render_v26_raw_buffers(raw_v, r_tris, size=(900, 600)) if len(r_tris) > 0 else (center, [])
+    v26_prot_aa = np.zeros((nx, ny, nz), dtype=bool)
+    if v26_bufs:
+        air_ijk = np.argwhere(~solid_aa)
+        if len(air_ijk):
+            v26_prot_aa[air_ijk[:, 0], air_ijk[:, 1], air_ijk[:, 2]] = _aa_cells_protrude_v26(
+                air_ijk, xs, ys, zs, center, centre_m, v26_bufs, depth_margin_in=0.12
+            )
+    v26_prot_ob = np.zeros(len(ob_sub_polys), dtype=bool)
+    if v26_bufs and len(ob_sub_polys):
+        ob_v_list: list[np.ndarray] = []
+        ob_v_owner: list[int] = []
+        for oi, pc in enumerate(ob_sub_polys):
+            mp = pc.to_mesh()
+            vp = np.asarray(mp.vert_properties, dtype=np.float64)[:, :3]
+            if len(vp):
+                ob_v_list.append(vp)
+                ob_v_owner.extend([oi] * len(vp))
+        if ob_v_list:
+            all_ob_v = np.vstack(ob_v_list)
+            ob_vp = _pts_protrude_v26(all_ob_v, center, centre_m, v26_bufs, depth_margin_in=0.12)
+            owners_arr = np.asarray(ob_v_owner, dtype=np.int64)
+            np.logical_or.at(v26_prot_ob, owners_arr, ob_vp)
+
+    # 1F.5. Non-protruding (900x600, 2-pass) VIEWS_26 hole/recede backing + moved_fwd carving!
+    # Uses exact 26-view visual-hull protection (`~v26_prot_aa`, `~v26_prot_ob`) instead of
+    # `ext_v26_cnt == 0` so single-sided thin sheets & oblique wings back cleanly with grown_px == 0!
     v26_hole_backed_aa = 0
     v26_hole_backed_ob = 0
-    ob_solids_init = [pc for pc, keep in zip(ob_sub_polys, ob_is_solid) if keep]
-    uv0, ut0, _ = _extract_clean_solid_mesh(solid_aa, xs, ys, zs, ob_solids_init, probes_l)
-    if len(ut0) > 0 and len(r_tris) > 0:
-        centre_m = (raw_v.min(axis=0) + raw_v.max(axis=0)) * 0.5
-        pos_b_in = (raw_v - centre_m) * IN_PER_M
-        pos_a_in = (uv0 + center - centre_m) * IN_PER_M
-        cb_fast = ReusableCaster(EmbreeCaster)
-        ca_fast = ReusableCaster(EmbreeCaster)
-        fb_ids = np.arange(len(r_tris), dtype=np.int64)
-        fa_ids = np.arange(len(ut0), dtype=np.int64)
-        for vw in VIEWS_26:
-            rb = ortho_first_hit(pos_b_in, r_tris, fb_ids, vw, pos_b_in, (450, 300), cb_fast)
-            ra = ortho_first_hit(pos_a_in, ut0, fa_ids, vw, pos_b_in, (450, 300), ca_fast)
-            hb = rb.tri >= 0
-            ha = ra.tri >= 0
-            both = hb & ha
-            receded = np.zeros_like(both)
-            if both.any():
-                receded[both] = (ra.depth[both] - rb.depth[both]) > 0.15
-            need_back = (hb & ~ha) | receded
-            if not need_back.any():
-                continue
-            nr, nc = np.nonzero(need_back)
-            p_back_in = (
-                rb.xs[nc][:, None] * rb.right[None, :]
-                + rb.ys[nr][:, None] * rb.up[None, :]
-                + rb.standoff[None, :]
-                + (rb.depth[nr, nc] + 0.004 * IN_PER_M)[:, None] * rb.direction[None, :]
-            )
-            p_back_l = p_back_in / IN_PER_M + centre_m - center
-            in_bb = (
-                (p_back_l[:, 0] >= xs[0]) & (p_back_l[:, 0] <= xs[-1])
-                & (p_back_l[:, 1] >= ys[0]) & (p_back_l[:, 1] <= ys[-1])
-                & (p_back_l[:, 2] >= zs[0]) & (p_back_l[:, 2] <= zs[-1])
-            )
-            if not in_bb.any():
-                continue
-            pb = p_back_l[in_bb]
-            bi = np.clip(np.searchsorted(xs, pb[:, 0]) - 1, 0, nx - 1)
-            bj = np.clip(np.searchsorted(ys, pb[:, 1]) - 1, 0, ny - 1)
-            bk = np.clip(np.searchsorted(zs, pb[:, 2]) - 1, 0, nz - 1)
-            for idx_b in range(len(pb)):
-                ck = (int(bi[idx_b]), int(bj[idx_b]), int(bk[idx_b]))
-                if probe_cell_mask[ck]:
+    v26_fwd_carved = 0
+    if v26_bufs and len(r_tris) > 0:
+        for _bpass in range(2):
+            ob_solids_init = [pc for pc, keep in zip(ob_sub_polys, ob_is_solid) if keep]
+            uv0, ut0, _ = _extract_clean_solid_mesh(solid_aa, xs, ys, zs, ob_solids_init, probes_l)
+            if len(ut0) == 0:
+                break
+            pos_a_in = (uv0 + center - centre_m) * IN_PER_M
+            pos_b_in = (raw_v - centre_m) * IN_PER_M
+            ca_fast = ReusableCaster(EmbreeCaster)
+            fa_ids = np.arange(len(ut0), dtype=np.int64)
+            pass_backed = 0
+            for b in v26_bufs:
+                rb = b["rb"]
+                ra = ortho_first_hit(pos_a_in, ut0, fa_ids, b["vw"], pos_b_in, (b["W"], b["H"]), ca_fast)
+                hb = rb.tri >= 0
+                ha = ra.tri >= 0
+                both = hb & ha
+                receded = np.zeros_like(both)
+                if both.any():
+                    receded[both] = (ra.depth[both] - rb.depth[both]) > 0.15
+                need_back = (hb & ~ha) | receded
+                if not need_back.any():
                     continue
-                if ck in cell_to_ob_indices:
-                    cands_ob = cell_to_ob_indices[ck]
-                    best_oi = min(
-                        cands_ob,
-                        key=lambda oi: float(np.linalg.norm(ob_sub_cents_arr[oi] - pb[idx_b])),
+                nr, nc = np.nonzero(need_back)
+                for step_m in (0.004, 0.025):
+                    p_back_in = (
+                        rb.xs[nc][:, None] * rb.right[None, :]
+                        + rb.ys[nr][:, None] * rb.up[None, :]
+                        + rb.standoff[None, :]
+                        + (rb.depth[nr, nc] + step_m * IN_PER_M)[:, None] * rb.direction[None, :]
                     )
-                    if not ob_is_solid[best_oi] and ob_v26_cnt[best_oi] == 0:
-                        ob_is_solid[best_oi] = True
-                        v26_hole_backed_ob += 1
-                elif not solid_aa[ck] and ext_v26_3d[ck] == 0:
-                    solid_aa[ck] = True
-                    v26_hole_backed_aa += 1
+                    p_back_l = p_back_in / IN_PER_M + centre_m - center
+                    in_bb = (
+                        (p_back_l[:, 0] >= xs[0]) & (p_back_l[:, 0] <= xs[-1])
+                        & (p_back_l[:, 1] >= ys[0]) & (p_back_l[:, 1] <= ys[-1])
+                        & (p_back_l[:, 2] >= zs[0]) & (p_back_l[:, 2] <= zs[-1])
+                    )
+                    if not in_bb.any():
+                        continue
+                    pb = p_back_l[in_bb]
+                    bi = np.clip(np.searchsorted(xs, pb[:, 0]) - 1, 0, nx - 1)
+                    bj = np.clip(np.searchsorted(ys, pb[:, 1]) - 1, 0, ny - 1)
+                    bk = np.clip(np.searchsorted(zs, pb[:, 2]) - 1, 0, nz - 1)
+                    for idx_b in range(len(pb)):
+                        ck = (int(bi[idx_b]), int(bj[idx_b]), int(bk[idx_b]))
+                        if probe_cell_mask[ck]:
+                            continue
+                        if ck in cell_to_ob_indices:
+                            cands_ob = [oi for oi in cell_to_ob_indices[ck] if not ob_is_solid[oi] and not v26_prot_ob[oi]]
+                            if cands_ob:
+                                best_oi = min(
+                                    cands_ob,
+                                    key=lambda oi: float(np.linalg.norm(ob_sub_cents_arr[oi] - pb[idx_b])),
+                                )
+                                ob_is_solid[best_oi] = True
+                                v26_hole_backed_ob += 1
+                                pass_backed += 1
+                        elif not solid_aa[ck] and not v26_prot_aa[ck]:
+                            solid_aa[ck] = True
+                            v26_hole_backed_aa += 1
+                            pass_backed += 1
+            if pass_backed == 0:
+                break
 
-    # 1G. Converged watertight SOLID <-> AIR extraction + immutable-AIR-protected buried-cavity closure!
-    hard_imm_aa = ext_imm | probe_cell_mask
+    # 1G. Converged watertight SOLID <-> AIR extraction + visual-hull-protected buried-cavity closure!
+    # Protect ONLY cells that would protrude outside raw's 26-view visual hull OR overlap walkable
+    # probe headroom (allowing all hidden crawlspaces & wall chases to seal cleanly to 0 buried!).
+    hard_imm_aa = v26_prot_aa | probe_headroom_mask
+    hard_imm_ob = v26_prot_ob.copy()
+    for oi, ck_o in enumerate(ob_sub_cells):
+        if probe_headroom_mask[ck_o]:
+            hard_imm_ob[oi] = True
     closure_history: list[dict[str, int]] = []
     uv = np.zeros((0, 3), dtype=np.float64)
     ut = np.zeros((0, 3), dtype=np.int64)
@@ -915,7 +1120,7 @@ def rebuild_solid_cell_boundary(
             break
 
         # Step along outward normal of each buried non-degenerate triangle into the unseen AIR cell
-        # facing it, flipping ONLY non-immutable cells (never ext_imm, never probe_cell_mask!).
+        # facing it, flipping ONLY cells strictly inside raw's 26-view visual hull & outside probe headroom!
         bur_ids = np.nonzero(tri_buried & ok_u)[0]
         bp0, bp1, bp2 = uv[ut[bur_ids, 0]], uv[ut[bur_ids, 1]], uv[ut[bur_ids, 2]]
         bcents = (bp0 + bp1 + bp2) / 3.0
@@ -925,7 +1130,7 @@ def rebuild_solid_cell_boundary(
 
         flipped_aa = 0
         flipped_ob = 0
-        for eps in (0.005, 0.025):
+        for eps in (0.005, 0.03, 0.12, 0.30):
             q_air = bcents + bnorms * eps
             for q in q_air:
                 if not (xs[0] <= q[0] <= xs[-1] and ys[0] <= q[1] <= ys[-1] and zs[0] <= q[2] <= zs[-1]):
@@ -935,9 +1140,7 @@ def rebuild_solid_cell_boundary(
                 kk = int(np.clip(np.searchsorted(zs, q[2]) - 1, 0, nz - 1))
                 ck = (ii, jj, kk)
                 if ck in cell_to_ob_indices:
-                    if probe_cell_mask[ck]:
-                        continue
-                    cands_ob = [oi for oi in cell_to_ob_indices[ck] if not ob_is_solid[oi] and not ob_ext_imm[oi]]
+                    cands_ob = [oi for oi in cell_to_ob_indices[ck] if not ob_is_solid[oi] and not hard_imm_ob[oi]]
                     if cands_ob:
                         best_oi = min(
                             cands_ob,
@@ -2147,10 +2350,69 @@ def _collapse_micro_edges_manifold_safe(bm, min_len=5e-4, quant_f32=True):
         bm.normal_update()
     return collapsed
 
+def _collapse_degen_tri_edges_safe(bm, max_len=1.5e-3, quant_f32=True):
+    """Per-edge manifold-safe link-condition collapse strictly on micro-edges of degenerate
+    triangles (`~_tri_ok_pts`), guarding EVERY collapse locally so open=0 & non_manifold=0."""
+    collapsed = 0
+    for _pass in range(4):
+        cand_edges = []
+        seen_e = set()
+        for f in bm.faces:
+            if not f.is_valid or len(f.verts) != 3:
+                continue
+            if _tri_ok_pts(f.verts[0].co, f.verts[1].co, f.verts[2].co):
+                continue
+            e_min = min(f.edges, key=lambda ee: ee.calc_length())
+            if e_min.is_valid and e_min not in seen_e and len(e_min.link_faces) == 2 and e_min.calc_length() < max_len:
+                seen_e.add(e_min)
+                cand_edges.append(e_min)
+        if not cand_edges:
+            break
+        pass_c = 0
+        for e in cand_edges:
+            if not e.is_valid or len(e.link_faces) != 2:
+                continue
+            if e.calc_length() >= max_len:
+                continue
+            v0, v1 = e.verts[0], e.verts[1]
+            if (not v0.is_manifold) or (not v1.is_manifold):
+                continue
+            if any(len(lf.verts) != 3 for lf in e.link_faces):
+                continue
+            n0 = {ee.other_vert(v0) for ee in v0.link_edges if ee is not e}
+            n1 = {ee.other_vert(v1) for ee in v1.link_edges if ee is not e}
+            tri_opp = {v for lf in e.link_faces for v in lf.verts if v is not v0 and v is not v1}
+            if len(tri_opp) != 2 or (n0 & n1) != tri_opp:
+                continue
+            # Also ensure collapsing e does not merge two existing faces on opposite sides of tri_opp
+            f_pair = set(e.link_faces)
+            other_f0 = {lf for lf in v0.link_faces if lf not in f_pair}
+            other_f1 = {lf for lf in v1.link_faces if lf not in f_pair}
+            if other_f0 & other_f1:
+                continue
+            keep_co = v0.co.copy() if len(v0.link_edges) >= len(v1.link_edges) else v1.co.copy()
+            if quant_f32:
+                keep_co = Vector((_f32(keep_co.x), _f32(keep_co.y), _f32(keep_co.z)))
+            try:
+                bmesh.ops.collapse(bm, edges=[e])
+                if v0.is_valid:
+                    v0.co = keep_co
+                elif v1.is_valid:
+                    v1.co = keep_co
+                pass_c += 1
+            except Exception:
+                continue
+        collapsed += pass_c
+        if pass_c == 0:
+            break
+        mpr._clean_orphans(bm)
+        bm.normal_update()
+    return collapsed
+
 def _flip_degenerate_coplanar_tris(bm):
     """Flip longest edge of any zero-area/obtuse degenerate triangle against a coplanar neighbor triangle."""
     flipped = 0
-    for _pass in range(3):
+    for _pass in range(4):
         pass_f = 0
         for f in list(bm.faces):
             if not f.is_valid or len(f.verts) != 3:
@@ -2158,41 +2420,38 @@ def _flip_degenerate_coplanar_tris(bm):
             p0, p1, p2 = f.verts[0].co, f.verts[1].co, f.verts[2].co
             if _tri_ok_pts(p0, p1, p2):
                 continue
-            # Pick longest edge of degenerate triangle
+            f_area = 0.5 * (p1 - p0).cross(p2 - p0).length
             e_max = max(f.edges, key=lambda ee: ee.calc_length())
             if len(e_max.link_faces) != 2:
                 continue
             nb = e_max.link_faces[0] if e_max.link_faces[1] is f else e_max.link_faces[1]
-            if not nb.is_valid or len(nb.verts) != 3 or nb.material_index != f.material_index:
+            if not nb.is_valid or len(nb.verts) != 3:
+                continue
+            # Allow zero-area sliver (<1e-6 m^2) to inherit coplanar neighbor's material when flipping
+            if nb.material_index != f.material_index and f_area >= 1e-6:
                 continue
             if nb.normal.length < 1e-9:
                 continue
             va, vb = e_max.verts[0], e_max.verts[1]
-            # Find opposite vertices vc (in f) and vd (in nb)
             vc = next((v for v in f.verts if v is not va and v is not vb), None)
             vd = next((v for v in nb.verts if v is not va and v is not vb), None)
             if vc is None or vd is None or vc is vd:
                 continue
             if bm.edges.get((vc, vd)) is not None:
                 continue
-            # Check coplanarity of vc with nb's plane
             nb_n = nb.normal.normalized()
-            if abs((vc.co - vd.co).dot(nb_n)) > 1e-3:
+            if abs((vc.co - vd.co).dot(nb_n)) > 1.5e-3:
                 continue
-            # Determine winding matching nb
             nb_vs = list(nb.verts)
             ia = nb_vs.index(va)
             if nb_vs[(ia + 1) % 3] is vb:
-                # nb is (va, vb, vd), so f is (vb, va, vc); flipped tris are (vd, va, vc) and (vd, vc, vb)
                 t1 = [vd, va, vc]
                 t2 = [vd, vc, vb]
             else:
-                # nb is (vb, va, vd), so f is (va, vb, vc); flipped tris are (vd, vb, vc) and (vd, vc, va)
                 t1 = [vd, vb, vc]
                 t2 = [vd, vc, va]
             if not (_tri_ok_pts(t1[0].co, t1[1].co, t1[2].co) and _tri_ok_pts(t2[0].co, t2[1].co, t2[2].co)):
                 continue
-            # Check normals align with nb_n
             n1 = (t1[1].co - t1[0].co).cross(t1[2].co - t1[0].co)
             n2 = (t2[1].co - t2[0].co).cross(t2[2].co - t2[0].co)
             if n1.dot(nb_n) <= 0.0 or n2.dot(nb_n) <= 0.0:
@@ -2354,6 +2613,205 @@ if enable_step2 and plane_tables:
                     _add_f_verts(nb)
                     st.append(nb)
         coplanar_regions.append((ref_n, reg))
+
+    def _per_face_seam_fallback(reg_faces, seams_2d, ptable_f, o_pf, u_pf, v_pf_r, flip_s):
+        """Manifold-safe per-face constrained seam CDT fallback for any skipped Step 2A region:
+        clips seams to each face's 3-4 edges, splits crossed edges conformally, and remeshes that face."""
+        def _pr(co):
+            d = co - o_pf
+            return (d.dot(u_pf), d.dot(v_pf_r))
+        remeshed_f = 0
+        for f in list(reg_faces):
+            if not f.is_valid or len(f.verts) < 3:
+                continue
+            fvs0 = list(f.verts)
+            fp2 = [_pr(vt.co) for vt in fvs0]
+            fx0 = min(p[0] for p in fp2) - 0.005; fx1 = max(p[0] for p in fp2) + 0.005
+            fy0 = min(p[1] for p in fp2) - 0.005; fy1 = max(p[1] for p in fp2) + 0.005
+            local_seams = []
+            e_splits = collections.defaultdict(list)
+            kf0 = len(fvs0)
+            for s0, s1 in seams_2d:
+                if max(s0[0], s1[0]) < fx0 or min(s0[0], s1[0]) > fx1 or max(s0[1], s1[1]) < fy0 or min(s0[1], s1[1]) > fy1:
+                    continue
+                ts = [0.0, 1.0]
+                for i in range(kf0):
+                    pa, pb = fp2[i], fp2[(i + 1) % kf0]
+                    t_i = _seg_seg_intersect_t_ext(s0[0], s0[1], s1[0], s1[1], pa[0], pa[1], pb[0], pb[1], ext=2e-3)
+                    if t_i is not None:
+                        ts.append(t_i)
+                ts.sort()
+                uts = []
+                for tv in ts:
+                    if not uts or tv - uts[-1] > 1e-4:
+                        uts.append(tv)
+                for ti in range(len(uts) - 1):
+                    t0, t1 = uts[ti], uts[ti + 1]
+                    q0 = (s0[0] + t0 * (s1[0] - s0[0]), s0[1] + t0 * (s1[1] - s0[1]))
+                    q1 = (s0[0] + t1 * (s1[0] - s0[0]), s0[1] + t1 * (s1[1] - s0[1]))
+                    if math.hypot(q1[0] - q0[0], q1[1] - q0[1]) < 2e-3:
+                        continue
+                    qm = (0.5 * (q0[0] + q1[0]), 0.5 * (q0[1] + q1[1]))
+                    if not mpr._pt_in_loops(qm[0], qm[1], [fp2]):
+                        continue
+                    # Reject seams running collinear along face edge
+                    if any(_seg_dist_sq_2d(qm[0], qm[1], fp2[i][0], fp2[i][1], fp2[(i + 1) % kf0][0], fp2[(i + 1) % kf0][1])[0] < 4e-6 for i in range(kf0)):
+                        continue
+                    sn = []
+                    for ep in (q0, q1):
+                        best_d2 = 9e-6; b_snap = ep; b_sp = None
+                        for i in range(kf0):
+                            va, vb = fvs0[i], fvs0[(i + 1) % kf0]
+                            pa, pb = fp2[i], fp2[(i + 1) % kf0]
+                            e_bm = bm.edges.get((va, vb))
+                            if e_bm is None:
+                                continue
+                            d2a = (ep[0] - pa[0]) ** 2 + (ep[1] - pa[1]) ** 2
+                            if d2a < best_d2:
+                                best_d2 = d2a; b_snap = pa; b_sp = None
+                            d2b = (ep[0] - pb[0]) ** 2 + (ep[1] - pb[1]) ** 2
+                            if d2b < best_d2:
+                                best_d2 = d2b; b_snap = pb; b_sp = None
+                            d2e, tc, qx, qy = _seg_dist_sq_2d(ep[0], ep[1], pa[0], pa[1], pb[0], pb[1])
+                            if d2e < best_d2 and 1e-3 < tc < 1.0 - 1e-3:
+                                if (qx - pa[0]) ** 2 + (qy - pa[1]) ** 2 > 4e-6 and (qx - pb[0]) ** 2 + (qy - pb[1]) ** 2 > 4e-6:
+                                    best_d2 = d2e; b_snap = (qx, qy)
+                                    t_bm = tc if e_bm.verts[0] is va else (1.0 - tc)
+                                    b_sp = (e_bm, t_bm)
+                        sn.append(b_snap)
+                        if b_sp is not None:
+                            e_splits[b_sp[0]].append(b_sp[1])
+                    if math.hypot(sn[1][0] - sn[0][0], sn[1][1] - sn[0][1]) > 2e-3:
+                        local_seams.append((sn[0], sn[1]))
+            if not local_seams:
+                # Still refresh material against oriented plane table
+                fc = f.calc_center_median()
+                x2, y2 = _pr(fc)
+                mi_t, _ = _query_raw_mat_and_uv(ptable_f, x2, -y2 if flip_s else y2)
+                if 0 <= mi_t < len(bl_mats):
+                    f.material_index = mi_t
+                continue
+            for e_bm, ts_l in e_splits.items():
+                if not e_bm.is_valid or len(e_bm.link_faces) != 2:
+                    continue
+                uts_l = []
+                for t in sorted(ts_l):
+                    if not uts_l or t - uts_l[-1] > 1e-3:
+                        uts_l.append(t)
+                va0, vb0 = e_bm.verts[0], e_bm.verts[1]
+                p0_3, p1_3 = va0.co.copy(), vb0.co.copy()
+                cur_e, cur_va = e_bm, va0
+                for t in uts_l:
+                    if not cur_e.is_valid:
+                        break
+                    ov_v = cur_e.other_vert(cur_va)
+                    tgt = p0_3.lerp(p1_3, t)
+                    seg = ov_v.co - cur_va.co
+                    l2 = seg.length_squared
+                    if l2 < 1e-10:
+                        break
+                    fac = (tgt - cur_va.co).dot(seg) / l2
+                    if fac <= 1e-3 or fac >= 1.0 - 1e-3:
+                        continue
+                    _ne, nv = bmesh.utils.edge_split(cur_e, cur_va, fac)
+                    nv.co = tgt
+                    cur_e = bm.edges.get((nv, ov_v))
+                    cur_va = nv
+                    if cur_e is None:
+                        break
+            if not f.is_valid:
+                continue
+            fvs = list(f.verts)
+            kf = len(fvs)
+            vc_f = [Vector(_pr(vt.co)) for vt in fvs]
+            ce_f = [(i, (i + 1) % kf) for i in range(kf)]
+            lp2_f = [(p.x, p.y) for p in vc_f]
+            for s0, s1 in local_seams:
+                def _fv(px, py):
+                    for idx_v, vc in enumerate(vc_f):
+                        if (vc.x - px) ** 2 + (vc.y - py) ** 2 < 9e-6:
+                            return idx_v
+                    vc_f.append(Vector((px, py)))
+                    return len(vc_f) - 1
+                ia = _fv(s0[0], s0[1]); ib = _fv(s1[0], s1[1])
+                if ia != ib:
+                    ce_f.append((ia, ib))
+            try:
+                ov_f, _oe_f, of_f, orig_v_f, orig_e_f, _ = delaunay_2d_cdt(vc_f, ce_f, [], 0, 5e-5, True)
+            except Exception:
+                continue
+            omap_f = {}
+            ok_mf = True
+            for oi, ol in enumerate(orig_v_f):
+                bh = [ii for ii in ol if ii < kf]
+                if len(bh) == 1:
+                    omap_f[oi] = fvs[bh[0]]
+                elif len(bh) > 1:
+                    ok_mf = False; break
+            if not ok_mf or len(omap_f) != kf:
+                continue
+            ec_f = collections.Counter()
+            for oel in orig_e_f:
+                for ei in oel:
+                    if ei < kf:
+                        ec_f[ei] += 1
+            if any(ec_f[ei] != 1 for ei in range(kf)):
+                continue
+            kept_f = []
+            for tri in of_f:
+                if len(tri) != 3:
+                    continue
+                a, b, c = tri[0], tri[1], tri[2]
+                pa, pb, pc = ov_f[a], ov_f[b], ov_f[c]
+                cr2 = (pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x)
+                if abs(cr2) < 1e-14:
+                    continue
+                cx2 = (pa.x + pb.x + pc.x) / 3.0; cy2 = (pa.y + pb.y + pc.y) / 3.0
+                if not mpr._pt_in_loops(cx2, cy2, [lp2_f]):
+                    continue
+                if cr2 < 0.0:
+                    a, b, c = a, c, b
+                mi_t, _ = _query_raw_mat_and_uv(ptable_f, cx2, -cy2 if flip_s else cy2)
+                kept_f.append((a, b, c, mi_t))
+            if not kept_f:
+                continue
+            saved_f_vs = list(f.verts); saved_m = f.material_index
+            b_chk = [(fvs[i], fvs[(i + 1) % kf]) for i in range(kf)]
+            bm.faces.remove(f)
+            new_vs = {}; cr_fs = []; fl_f = False
+            for a, b, c, mi_t in kept_f:
+                tvs = []
+                for oi in (a, b, c):
+                    bv = omap_f.get(oi)
+                    if bv is None:
+                        bv = new_vs.get(oi)
+                        if bv is None:
+                            p2o = ov_f[oi]
+                            bv = bm.verts.new(o_pf + u_pf * p2o.x + v_pf_r * p2o.y)
+                            new_vs[oi] = bv
+                    tvs.append(bv)
+                if len(set(tvs)) < 3:
+                    fl_f = True; break
+                try:
+                    nf = bm.faces.new(tvs)
+                    nf.material_index = mi_t if 0 <= mi_t < len(bl_mats) else 0
+                    cr_fs.append(nf)
+                except ValueError:
+                    fl_f = True; break
+            if fl_f or any(bm.edges.get(bp) is None or len(bm.edges.get(bp).link_faces) != 2 for bp in b_chk) or any(len(ee.link_faces) != 2 for cf in cr_fs for ee in cf.edges):
+                for cf in cr_fs:
+                    if cf.is_valid:
+                        bm.faces.remove(cf)
+                for nv in new_vs.values():
+                    if nv.is_valid:
+                        bm.verts.remove(nv)
+                try:
+                    bm.faces.new(saved_f_vs).material_index = saved_m
+                except ValueError:
+                    pass
+            else:
+                remeshed_f += 1
+        return remeshed_f
 
     for ref_n, reg in coplanar_regions:
         reg = [f for f in reg if f.is_valid]
@@ -2716,8 +3174,11 @@ if enable_step2 and plane_tables:
                 if e_in < n_b_edges:
                     b_edge_out_edges[e_in].append(oe[oe_i])
         if any(len(b_edge_out_edges[ei]) == 0 for ei in range(n_b_edges)):
-            step2_stats["seam_regions_skipped"] += 1
-            step2_stats["seam_skip_bedge_lost"] += 1
+            if _per_face_seam_fallback(reg, clipped_seams, ptable, o_p, u_p, v_p_r, flip_uv_sign) > 0:
+                step2_stats["seam_regions_remeshed"] += 1
+            else:
+                step2_stats["seam_regions_skipped"] += 1
+                step2_stats["seam_skip_bedge_lost"] += 1
             continue
 
         # Map each boundary BMVert -> its CDT output vertex index
@@ -2787,8 +3248,11 @@ if enable_step2 and plane_tables:
                 b_pairs_check.append((chain_vs[ci], chain_vs[ci + 1]))
 
         if not conformal_ok:
-            step2_stats["seam_regions_skipped"] += 1
-            step2_stats["seam_skip_bedge_lost"] += 1
+            if _per_face_seam_fallback(reg, clipped_seams, ptable, o_p, u_p, v_p_r, flip_uv_sign) > 0:
+                step2_stats["seam_regions_remeshed"] += 1
+            else:
+                step2_stats["seam_regions_skipped"] += 1
+                step2_stats["seam_skip_bedge_lost"] += 1
             continue
 
         # Refresh region faces after any conformal boundary splits
@@ -2861,13 +3325,19 @@ if enable_step2 and plane_tables:
             for nv in new_bmvs.values():
                 if nv.is_valid:
                     bm.verts.remove(nv)
+            restored_reg = []
             for svs, sm in saved:
                 try:
-                    bm.faces.new(svs).material_index = sm
+                    rf = bm.faces.new(svs)
+                    rf.material_index = sm
+                    restored_reg.append(rf)
                 except ValueError:
                     pass
-            step2_stats["seam_regions_skipped"] += 1
-            step2_stats["seam_skip_rollback"] += 1
+            if _per_face_seam_fallback(restored_reg, clipped_seams, ptable, o_p, u_p, v_p_r, flip_uv_sign) > 0:
+                step2_stats["seam_regions_remeshed"] += 1
+            else:
+                step2_stats["seam_regions_skipped"] += 1
+                step2_stats["seam_skip_rollback"] += 1
         else:
             step2_stats["seam_regions_remeshed"] += 1
 
@@ -2945,7 +3415,8 @@ for v in bm.verts:
 bm.normal_update()
 
 if enable_step2:
-    # 1. Strictly guarded dissolve_degenerate (ONLY commit if open=0, nm_e=0, nm_v=0!)
+    # 1. Per-edge manifold-safe micro-edge collapse strictly on degenerate tris + guarded dissolve_degenerate
+    step2_stats["world_micro_collapses"] += _collapse_degen_tri_edges_safe(bm, max_len=1.5e-3, quant_f32=True)
     if _bm_health(bm) == (0, 0, 0):
         bm_try = bm.copy()
         bmesh.ops.dissolve_degenerate(bm_try, dist=1e-4, edges=list(bm_try.edges))

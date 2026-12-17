@@ -243,3 +243,57 @@ def test_build_oriented_plane_tables_separates_opposite_normals():
     assert len(pos_keys) == 1 and len(neg_keys) == 1
     assert {tr["m"] for tr in tables[pos_keys[0]]["tris"]} == {0}
     assert {tr["m"] for tr in tables[neg_keys[0]]["tris"]} == {1}
+
+
+def test_deduplicate_oblique_regions_snaps_within_4mm():
+    """Milestone D2 unit test: oblique stair-ramp planes separated by 1.6mm snap onto
+    the area-dominant plane globally across grid cells to eliminate ramp flicker."""
+    import numpy as np
+
+    n = np.array([0.0, -0.303, 0.953], dtype=np.float64)
+    n = n / np.linalg.norm(n)
+    regs = [
+        {"normal": n.copy(), "d": 1.0000, "area": 10.0},
+        {"normal": n.copy(), "d": 1.0016, "area": 1.5},
+        {"normal": (-n).copy(), "d": -1.0014, "area": 0.8},
+        {"normal": n.copy(), "d": 1.0500, "area": 5.0},
+    ]
+    out = scr._deduplicate_oblique_regions(regs, normal_cos=0.999, plane_tol=0.004)
+    assert abs(out[1]["d"] - 1.0000) < 1e-9
+    assert abs(out[2]["d"] + 1.0000) < 1e-9
+    assert abs(out[3]["d"] - 1.0500) < 1e-9
+
+
+def test_v26_front_hull_protection_blocks_sky_and_allows_interior():
+    """Milestone D2 unit test: `_pts_protrude_v26` protects points outside a cube's 26-view
+    visual hull while permitting points strictly inside the cube (guaranteed grown_px == 0)."""
+    import numpy as np
+
+    # Closed 4x4x4 cube centered at origin
+    verts = np.array(
+        [
+            [-2, -2, -2], [2, -2, -2], [2, 2, -2], [-2, 2, -2],
+            [-2, -2, 2], [2, -2, 2], [2, 2, 2], [-2, 2, 2],
+        ],
+        dtype=np.float64,
+    )
+    tris = np.array(
+        [
+            [0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7],
+            [0, 1, 5], [0, 5, 4], [2, 3, 7], [2, 7, 6],
+            [1, 2, 6], [1, 6, 5], [3, 0, 4], [3, 4, 7],
+        ],
+        dtype=np.int64,
+    )
+    centre_m, bufs = scr._render_v26_raw_buffers(verts, tris, size=(120, 80))
+    pts = np.array(
+        [
+            [0.0, 0.0, 0.0],    # strictly interior -> NOT protected
+            [0.5, -0.5, 0.5],   # strictly interior -> NOT protected
+            [3.0, 0.0, 0.0],    # outside in sky -> PROTECTED
+            [0.0, 0.0, 2.5],    # protruding above top -> PROTECTED
+        ],
+        dtype=np.float64,
+    )
+    prot = scr._pts_protrude_v26(pts, np.zeros(3), centre_m, bufs, depth_margin_in=0.12)
+    assert list(prot) == [False, False, True, True]
