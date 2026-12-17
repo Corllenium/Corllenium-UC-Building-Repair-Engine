@@ -1594,3 +1594,8 @@ Frozen binding299e2b413bb7eecab2e0be6b7401de2e939a051ae054ee0e68b6d1300c494233, 
 New model44,700 and14,083 mandatory remain predictions only. All current41,940, prior57sites,280site100 originals,7contacts,10assets and exact24 marker removals must survive.31 sites/2,760 restorations cover exposed saved-JSON failures only, not complete dense attribution. Existing41,940 signed preservation FAIL remains current; no acceptance transferred.
 
 Fresh process checks at17:23Z authenticated existing4F E5 worker47644,birth15:39:40.4889151Z,CPU6451.25s, and validator32736,birth16:32:39.3114637Z,CPU7133.359375s; both advancing. No additional Root model phase launched. Upper-floor current-upper publisher is active and owns its feed; no overwrite of its4F/5F/7F work or canonical preview references. Canonical95d287fe remains unchanged;0/7 final accepted. Continue2F metadata and restoration with existing guarded profile after authenticated owner workers release; then independent validation. No Gemini/public push/server restart/live DB write. Blender stays closed.
+
+
+### 18 December 2026 — V3 planar Tasks 2–3 desktop review
+
+Scoped changes on feat/v3-codex-planar-fix preserve oriented source charts, resolve coplanar overlaps deterministically, refine shared edges conformally, and restrict Blender quads to full affine UV agreement. Final V3 suite: 164 passed, 2 pre-existing Stage 2 pilot failures; all 20 scoped tests passed. Synthetic court and bleachers pass guard26; nonzero torn-seam diagnostics and dense court triangulation remain explicitly reported. No real GYM validation, merge or push. See [review record](2026-12-18-v3-planar-fix-review.md) for exact output, all 12 rows and artifact paths.

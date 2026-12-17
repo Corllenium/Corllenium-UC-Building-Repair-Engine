@@ -1251,23 +1251,38 @@ def _bisect_sliver_tris(bm, uv_l):
 
 
 def _uv_safe_quad_merge(bm, uv_l):
-    """Merge pairs of coplanar same-mat UV-continuous faces into strict convex non-sliver 3..4-gons."""
-    def _edge_uv_mod1_ok(f0, f1, v0, v1, tol=5e-4):
-        l0a = next((l for l in f0.loops if l.vert == v0), None)
-        l1a = next((l for l in f0.loops if l.vert == v1), None)
-        l0b = next((l for l in f1.loops if l.vert == v0), None)
-        l1b = next((l for l in f1.loops if l.vert == v1), None)
-        if None in (l0a, l1a, l0b, l1b):
-            return None
-        du0 = float(l0a[uv_l].uv.x - l0b[uv_l].uv.x)
-        dv0 = float(l0a[uv_l].uv.y - l0b[uv_l].uv.y)
-        du1 = float(l1a[uv_l].uv.x - l1b[uv_l].uv.x)
-        dv1 = float(l1a[uv_l].uv.y - l1b[uv_l].uv.y)
-        if abs(du0 - du1) > tol or abs(dv0 - dv1) > tol:
-            return None
-        if abs(du0 - round(du0)) > tol or abs(dv0 - round(dv0)) > tol:
-            return None
-        return (int(round(du0)), int(round(dv0)))
+    """Merge convex triangle pairs only when material and the full affine UV map agree."""
+    def _affine_uvs_agree(f0, f1):
+        if len(f0.verts) != 3 or len(f1.verts) != 3 or f0.material_index != f1.material_index:
+            return False
+        if f0.normal.dot(f1.normal) <= 0:
+            return False
+        origin = f0.verts[0].co
+        normal = f0.normal.normalized()
+        span = max((v.co - origin).length for f in (f0, f1) for v in f.verts)
+        if any(abs((v.co - origin).dot(normal)) > 1e-7 * max(1., span) for v in f1.verts):
+            return False
+        axes = [a for a in range(3) if a != max(range(3), key=lambda a: abs(normal[a]))]
+        loops = list(f0.loops)
+        base = loops[0].vert.co
+        xy = [(float(lp.vert.co[axes[0]]) - float(base[axes[0]]),
+               float(lp.vert.co[axes[1]]) - float(base[axes[1]])) for lp in loops]
+        x1, y1 = xy[1]
+        x2, y2 = xy[2]
+        det = x1 * y2 - x2 * y1
+        if abs(det) <= 1e-14:
+            return False
+        for channel in (0, 1):
+            offset = float(loops[0][uv_l].uv[channel])
+            d1 = float(loops[1][uv_l].uv[channel]) - offset
+            d2 = float(loops[2][uv_l].uv[channel]) - offset
+            a, b = (d1 * y2 - d2 * y1) / det, (x1 * d2 - x2 * d1) / det
+            for lp in f1.loops:
+                x = float(lp.vert.co[axes[0]]) - float(base[axes[0]])
+                y = float(lp.vert.co[axes[1]]) - float(base[axes[1]])
+                if abs(a * x + b * y + offset - float(lp[uv_l].uv[channel])) > 1e-6:
+                    return False
+        return True
 
     merged = 0
     for _pass in range(20):
@@ -1289,8 +1304,7 @@ def _uv_safe_quad_merge(bm, uv_l):
                 continue
             if f0.normal.normalized().dot(f1.normal.normalized()) <= 0.9999:
                 continue
-            shift = _edge_uv_mod1_ok(f0, f1, e.verts[0], e.verts[1])
-            if shift is None:
+            if not _affine_uvs_agree(f0, f1):
                 continue
             sliv_pri = 1 if (mpr._is_sliver_face(f0) or mpr._is_sliver_face(f1)) else 0
             cands.append((sliv_pri, e.calc_length(), e))
@@ -1304,8 +1318,7 @@ def _uv_safe_quad_merge(bm, uv_l):
             f0, f1 = e.link_faces[0], e.link_faces[1]
             if not (f0.is_valid and f1.is_valid) or len(f0.verts) + len(f1.verts) - 2 > 6:
                 continue
-            shift = _edge_uv_mod1_ok(f0, f1, e.verts[0], e.verts[1])
-            if shift is None:
+            if not _affine_uvs_agree(f0, f1):
                 continue
             l0, l1 = list(f0.verts), list(f1.verts)
             v0, v1 = e.verts[0], e.verts[1]
@@ -1331,28 +1344,6 @@ def _uv_safe_quad_merge(bm, uv_l):
             nn = f0.normal.normalized()
             _, u_ax, v_ax = mpr._plane_basis(nn)
             o = comb[0].co
-            # Reduce collinear degree-3 interior seam vertices shared only by {f0, f1}
-            changed_c = True
-            while changed_c and len(comb) > 3:
-                changed_c = False
-                for ci, cvt in enumerate(comb):
-                    if set(cvt.link_faces) == {f0, f1} and len(cvt.link_edges) == 3:
-                        pv = comb[(ci - 1) % len(comb)]
-                        nv = comb[(ci + 1) % len(comb)]
-                        p2 = ((pv.co - o).dot(u_ax), (pv.co - o).dot(v_ax))
-                        c2 = ((cvt.co - o).dot(u_ax), (cvt.co - o).dot(v_ax))
-                        n2 = ((nv.co - o).dot(u_ax), (nv.co - o).dot(v_ax))
-                        ax1, ay1 = c2[0] - p2[0], c2[1] - p2[1]
-                        ax2, ay2 = n2[0] - c2[0], n2[1] - c2[1]
-                        l1 = math.hypot(ax1, ay1)
-                        l2 = math.hypot(ax2, ay2)
-                        if l1 > 1e-9 and l2 > 1e-9:
-                            sin_c = abs(ax1 * ay2 - ay1 * ax2) / (l1 * l2)
-                            cos_c = (ax1 * ax2 + ay1 * ay2) / (l1 * l2)
-                            if sin_c <= 0.02 and cos_c > 0.5:
-                                comb.pop(ci)
-                                changed_c = True
-                                break
             if len(comb) < 3 or len(comb) > 4:
                 continue
             o = comb[0].co
@@ -1365,10 +1356,9 @@ def _uv_safe_quad_merge(bm, uv_l):
             uv_map = {}
             for lp in f0.loops:
                 uv_map[lp.vert] = (float(lp[uv_l].uv.x), float(lp[uv_l].uv.y))
-            du_s, dv_s = shift
             for lp in f1.loops:
                 if lp.vert not in uv_map:
-                    uv_map[lp.vert] = (float(lp[uv_l].uv.x) + du_s, float(lp[uv_l].uv.y) + dv_s)
+                    uv_map[lp.vert] = (float(lp[uv_l].uv.x), float(lp[uv_l].uv.y))
             m_idx = f0.material_index
             if _bm_replace_faces_tx(bm, uv_l, (f0, f1), (comb,), m_idx, uv_map):
                 did += 1

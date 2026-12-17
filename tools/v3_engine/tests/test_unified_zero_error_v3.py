@@ -89,3 +89,89 @@ def test_unified_zero_error_synthetic_floor_with_detail_and_scoped_materials(tmp
     check_md = out_dir / "check.md"
     assert check_md.is_file()
     assert check_md.read_text(encoding="utf-8").splitlines()[0] == "pass"
+
+
+@pytest.fixture(scope="module")
+def quad_merge_cases(tmp_path_factory):
+    import json
+    import subprocess
+    folder = tmp_path_factory.mktemp("affine_quad_merge")
+    source = folder / "worker_source.py"
+    source.write_text(uv3._blender_unified_worker_source(), encoding="utf-8")
+    output = folder / "results.json"
+    script = folder / "check_merge.py"
+    script.write_text(r'''
+import ast
+import bmesh
+import collections
+import json
+import math
+import pathlib
+import sys
+from mathutils import Vector
+sys.path.insert(0, sys.argv[-3])
+import manifold_planar_remesh as mpr
+source = pathlib.Path(sys.argv[-2]).read_text(encoding="utf-8")
+module = ast.parse(source)
+exec(compile(ast.Module(body=[n for n in module.body if isinstance(n, ast.FunctionDef)], type_ignores=[]), "worker", "exec"))
+results = {}
+for case in ("affine", "discontinuous", "integer_offset", "non_affine", "material", "crease", "concave"):
+    bm = bmesh.new()
+    uv_l = bm.loops.layers.uv.new("UVMap")
+    coords = [(0,0,0), (1,0,0), (1,1,0), (0,1,0)]
+    if case == "crease":
+        coords[3] = (0,1,.001)
+    if case == "concave":
+        coords[3] = (.6,.4,0)
+    verts = [bm.verts.new(p) for p in coords]
+    for fi, ids in enumerate(((0,1,2), (0,2,3))):
+        f = bm.faces.new([verts[i] for i in ids])
+        f.material_index = int(case == "material" and fi == 1)
+        for lp, vi in zip(f.loops, ids):
+            x,y,_ = coords[vi]
+            u,v = 2*x+.3*y+.1, -.2*x+3*y+.4
+            if fi == 1 and case in ("discontinuous", "integer_offset"):
+                u += .25 if case == "discontinuous" else 1.
+            if fi == 1 and vi == 3 and case == "non_affine":
+                v += .75
+            lp[uv_l].uv = (u,v)
+    before = sorted(tuple(v.co) for v in bm.verts)
+    def face_data():
+        return sorted((f.material_index, sorted((tuple(lp.vert.co), tuple(lp[uv_l].uv)) for lp in f.loops)) for f in bm.faces)
+    uv_before = face_data()
+    merged = _uv_safe_quad_merge(bm, uv_l)
+    after = sorted(tuple(v.co) for v in bm.verts)
+    results[case] = {"merged": merged, "faces": len(bm.faces), "positions_exact": before == after,
+                     "uv_unchanged": uv_before == face_data(),
+                     "max_bbox_delta_m": max(abs(min(p[a] for p in before)-min(p[a] for p in after)) for a in range(3))}
+    if case == "affine":
+        results[case]["uv_affine_error"] = max(max(abs(lp[uv_l].uv.x-(2*lp.vert.co.x+.3*lp.vert.co.y+.1)),
+            abs(lp[uv_l].uv.y-(-.2*lp.vert.co.x+3*lp.vert.co.y+.4))) for f in bm.faces for lp in f.loops)
+    bm.free()
+pathlib.Path(sys.argv[-1]).write_text(json.dumps(results), encoding="utf-8")
+''', encoding="utf-8")
+    proc = subprocess.run([str(uv3.bsg.find_blender_bin(None)), "--background", "--factory-startup",
+                           "--python-exit-code", "1", "--python", str(script), "--",
+                           str(pathlib.Path(uv3.__file__).parent), str(source), str(output)],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return json.loads(output.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", ["discontinuous", "integer_offset", "non_affine", "material", "crease", "concave"])
+def test_quad_merge_rejects_changed_uv_maps_material_or_geometry(quad_merge_cases, case):
+    result = quad_merge_cases[case]
+    assert result["merged"] == 0
+    assert result["faces"] == 2
+    assert result["uv_unchanged"]
+    assert result["positions_exact"]
+    assert result["max_bbox_delta_m"] == 0
+
+
+def test_quad_merge_removes_only_affine_same_material_diagonal(quad_merge_cases):
+    result = quad_merge_cases["affine"]
+    assert result["merged"] == 1
+    assert result["faces"] == 1
+    assert result["positions_exact"]
+    assert result["max_bbox_delta_m"] <= .002
+    assert result["uv_affine_error"] < 1e-6

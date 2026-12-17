@@ -25,6 +25,11 @@ run the latest `.skp` of each file must be in `OBJ FIXED RESULT/` for the owner 
 
 ## 2. Current state (2026-09-26 00:15, written by the Claude controller)
 
+### 18 December 2026 — V3 planar Tasks 2–3 desktop review
+
+Scoped changes on feat/v3-codex-planar-fix preserve oriented source charts, resolve coplanar overlaps deterministically, refine shared edges conformally, and restrict Blender quads to full affine UV agreement. Final V3 suite: 164 passed, 2 pre-existing Stage 2 pilot failures; all 20 scoped tests passed. Synthetic court and bleachers pass guard26; nonzero torn-seam diagnostics and dense court triangulation remain explicitly reported. No real GYM validation, merge or push. See [review record](2026-12-18-v3-planar-fix-review.md) for exact output, all 12 rows and artifact paths.
+
+
 
 ### 29 October 2026 — 2F31-site restoration source ready; existing4F model workers active
 
