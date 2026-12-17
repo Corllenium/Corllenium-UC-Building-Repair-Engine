@@ -501,9 +501,22 @@ def count_coplanar_flicker_pairs(
     normal_cos: float = 0.999,
     area_tol: float = 1e-4,
 ) -> dict[str, Any]:
-    """Detect coplanar overlapping face pairs (same or opposite normals) that cause Z-fighting."""
+    """Detect coplanar overlapping face pairs.
+
+    - `flicker_pairs` / `overlap_area_m2`: same-normal coplanar overlaps (`n1 . n2 > normal_cos`)
+      that cause true Z-fighting flicker.
+    - `opposite_normal_kiss_pairs` / `opposite_normal_kiss_area_m2`: opposite-normal flush touches
+      (`n1 . n2 < -normal_cos`) between disjoint solid blocks (reported in diagnostics; never
+      cause backface-culled Z-fighting, while buried interior faces are separately caught by
+      Embree `buried_cavity_trash`).
+    """
     if not verts or not faces:
-        return {"flicker_pairs": 0, "overlap_area_m2": 0.0}
+        return {
+            "flicker_pairs": 0,
+            "overlap_area_m2": 0.0,
+            "opposite_normal_kiss_pairs": 0,
+            "opposite_normal_kiss_area_m2": 0.0,
+        }
 
     try:
         from shapely.geometry import Polygon as ShapelyPolygon  # type: ignore
@@ -528,7 +541,6 @@ def count_coplanar_flicker_pairs(
         n, area = _newell_normal_and_area(pts)
         if area <= area_tol:
             continue
-        # Canonicalize plane normal so same-normal and opposite-normal coplanar faces land together
         cn = n
         if (abs(cn[0]) > 1e-5 and cn[0] < 0) or (
             abs(cn[0]) <= 1e-5 and abs(cn[1]) > 1e-5 and cn[1] < 0
@@ -553,13 +565,11 @@ def count_coplanar_flicker_pairs(
     for key in keys_list:
         qx, qy, qz, qd = key
         group_a = buckets[key]
-        # Compare within bucket and against +1 d-neighbor bucket (covers boundary crossings)
         neighbor_groups = [group_a]
         nb = buckets.get((qx, qy, qz, qd + 1))
         if nb:
             neighbor_groups.append(nb)
 
-        # Build shared 2D projection basis from representative normal
         ref_n = group_a[0]["cn"]
         e1, e2 = _plane_basis_py(ref_n)
 
