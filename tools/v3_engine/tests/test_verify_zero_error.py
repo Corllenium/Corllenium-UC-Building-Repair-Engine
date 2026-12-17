@@ -449,3 +449,64 @@ print("FIXTURES_READY")
     assert bad_report["metrics"]["flicker"] == 1
     assert "open_edges" in bad_report["failures"]
     assert "flicker" in bad_report["failures"]
+
+
+def test_exterior_preservation_hard_rule_blocks_facade_form_and_texture_destruction():
+    """Owner Hard Rule (2026-12-17): schematic rebuilds that drop facade pixels, shift form,
+    seal openings, or swap original textures MUST fail the exterior preservation gate."""
+    schematic_destructive = {
+        "model_px": 5_759_475,
+        "holes": 10_830,
+        "fragment_removed": 0,
+        "material_changed": 1_358_689,
+        "moved_other": 512_068,
+        "grown": 186_941,
+    }
+    bad = gate.enforce_exterior_preservation_rule(schematic_destructive)
+    assert bad["passed"] is False
+    assert any(v.startswith("exterior_facade_destroyed:") for v in bad["violations"])
+    assert any(v.startswith("original_textures_destroyed:") for v in bad["violations"])
+    assert any(v.startswith("original_form_shifted:") for v in bad["violations"])
+    assert any(v.startswith("openings_or_exterior_grown:") for v in bad["violations"])
+
+    preserve_ok = {
+        "model_px": 5_759_475,
+        "holes": 0,
+        "fragment_removed": 0,
+        "material_changed": 6,
+        "moved_other": 0,
+        "grown": 1,
+    }
+    good = gate.enforce_exterior_preservation_rule(preserve_ok)
+    assert good["passed"] is True
+    assert good["violations"] == []
+
+    dash12 = gate.build_dashboard_12_error_summary(
+        {
+            "flicker": 0,
+            "buried_cavity_trash": 0,
+            "reversed_normals": 0,
+            "needle_slivers": 0,
+            "open_edges": 0,
+            "cracks_or_tjunctions": 0,
+            "coplanar_same_mat_edges": 0,
+            "non_manifold": 0,
+        },
+        {"guard26_totals": {"holes": 0, "fragment_removed": 0, "edge_flicker_hole": 0}},
+        total_coplanar_same_mat_edges=0,
+    )
+    assert set(dash12.keys()) >= {
+        "flicker_diff",
+        "flicker_same",
+        "hidden_inside",
+        "reversed",
+        "loose_slivers",
+        "open_edges",
+        "cracks_tjunc",
+        "missing_outer_facade",
+        "missing_interior_visible",
+        "torn_outer_seams",
+        "gridlines_flat_surface",
+        "internal_surface_lines_tseams",
+    }
+    assert all(v == 0 for v in dash12.values())

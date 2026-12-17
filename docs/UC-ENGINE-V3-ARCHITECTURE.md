@@ -71,6 +71,12 @@ Per Root Cause 5 of the 2026-12-16 forensic audit:
 
 ## Hard Guardrails & Protected Read-Only Paths
 
+### Binding Owner Hard Rule (2026-12-17) — NEVER Destroy Exterior Facade, Original Form, or Original Textures
+Every Engine V3 script MUST check `enforce_exterior_preservation_rule(...)` (`tools/v3_engine/solid_rebuilder/verify_zero_error.py`) and verify all **12 Siege Dashboard Error & Flat-Surface Filter rows** (`build_dashboard_12_error_summary(...)`):
+- **NEVER EVER destroy, delete, seal, or replace the outside face of the mesh, the original architectural form** (exterior facade, framed windows, glass panels, railings, doorways, oblique walls, balconies, canopies, stairs), **or the original Minecraft/LittleTiles textures & UV placements** while fixing topology errors.
+- **Hard failure limits (`exterior_preservation_hard_rule`):** `holes == 0` (`missing_outer_facade == 0`), `fragment_removed == 0` (`missing_interior_visible == 0`), `moved_other <= 0.01%` of model pixels, `grown <= 0.01%`, and `material_changed <= 0.01%`.
+- **Default mode:** `run_floor_v3.py --mode preserve` (`direct_preserve_v3.py`) operates directly on the source mesh with Embree 128-dir + 4-height interior probes + 26-view strict guard + UV-safe Pure Blender 5.1 topology cleanup so every error (flicker diff/same, hidden inside, reversed, loose/slivers, open edges, cracks/T-junctions, missing outer facade, missing interior visible, torn outer seams, flat-surface gridlines, internal T-seams) is handled cleanly WITHOUT destroying the outside mesh or original textures.
+
 ### Never Do
 - **NEVER** run `bmesh.ops.dissolve_limit` (creates concave N-gon spiderwebs across corridors/stairwells).
 - **NEVER** import `*.fixed.ngon.obj` into Blender for textured authoring (`0` UVs + unguarded concave N-gons).

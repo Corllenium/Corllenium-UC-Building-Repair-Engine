@@ -63,6 +63,15 @@ wording, pointers and consistency elsewhere in this file, and reports each such 
   change and MEASURE it (example: border shifts are tolerated only up to the merge's own 0.15 in,
   measured per pixel). Only `engine/fixes/solidify.py` may invent vertices, except the E5 cut's points
   on the winning face's border (§4). The merge never moves or invents one.
+- **Binding Owner Hard Rule (2026-12-17 — Never Destroy Outside Mesh, Original Form, or Original Textures):**
+  Every repair script MUST run `enforce_exterior_preservation_rule` (`tools/v3_engine/solid_rebuilder/verify_zero_error.py`)
+  and report all 12 Dashboard Error & Flat-Surface Filter rows (`flicker_diff`, `flicker_same`, `hidden_inside`,
+  `reversed`, `loose_slivers`, `open_edges`, `cracks_tjunc`, `missing_outer_facade`, `missing_interior_visible`,
+  `torn_outer_seams`, `gridlines_flat_surface`, `internal_surface_lines_tseams`). Never destroy, simplify away,
+  seal over, or re-box the exterior facade, windows, glass, railings, doorways, oblique walls, balconies, stairs,
+  or original UV texture placement (`holes == 0`, `fragment_removed == 0`, `moved_other <= 0.01%`, `grown <= 0.01%`,
+  `material_changed <= 0.01%`). Default Engine V3 mode is `--mode preserve` (`direct_preserve_v3.py`), not schematic
+  prism replacement.
 - **Visual pass every round**: read `data/output/<name>/qa/*.png` and render the `.skp` with
   `docs/superpowers/records/scripts/render_skp.py`, audit it with `skp_edge_audit.py`, and say what
   you see. A log line is not evidence.
