@@ -4,9 +4,19 @@
 > Every specialized agent (`uc-defect-triager`, `uc-geometry-fixer`, `uc-pbr-uv-specialist`, `uc-visual-qa-verifier`, `uc-repair-orchestrator`) queries this wiki + `uc_v3_defect_memory.sqlite` before editing and appends verified lessons after every PASS/FAIL cycle.
 
 ## Core Wiki Sections
+- **ICM Wiki Contract:** [CONTEXT.md](CONTEXT.md) · **Engine V3 Pipeline Contract:** [tools/v3_engine/CONTEXT.md](../../tools/v3_engine/CONTEXT.md)
+- **18-Error Master Playbook (`E01`..`E18`):** [V3-18-ERROR-MASTER-PLAYBOOK.md](defects/V3-18-ERROR-MASTER-PLAYBOOK.md)
+- **Chunk RAG Micro-Playbooks (`P-01`..`P-05`):**
+  - [P-01: Hollow Wall Full-Thickness Rebuild](patterns/P-01-hollow-wall-full-thickness.md)
+  - [P-02: Flat Floor Slab & Plinth](patterns/P-02-flat-slab-and-plinth.md)
+  - [P-03: Oblique Exterior Facade & Glass](patterns/P-03-oblique-exterior-glass-facade.md)
+  - [P-04: Modular Stairs & Railings](patterns/P-04-stairs-and-railings-modular.md)
+  - [P-05: Missing-Mesh Ownership & Zero Texture-Bleed](patterns/P-05-missing-mesh-and-cap-ownership.md)
 - **Defect Classes (`V3-01`..`V3-08`):** [V3-CLASSES.md](defects/V3-CLASSES.md)
 - **Campus Buildings (8 Buildings / 67 Floor Objects):** [CAMPUS-INDEX.md](buildings/CAMPUS-INDEX.md)
-- **Harness² Contrastive Lessons (Never Repeat Regressions):** [harness2-lessons.md](lessons/harness2-lessons.md)
+- **Harness² Contrastive Lessons (`V3-L01`..`V3-L10`):** [harness2-lessons.md](lessons/harness2-lessons.md)
+- **Dual Postgres/SQLite Chunk RAG Router:** `../tools/v3_engine/06_ledger/chunk_rag_router.py`
+- **Zero Texture-Bleed Floor & Color Grouper:** `../tools/v3_engine/solid_rebuilder/floor_component_grouper.py`
 - **Visual Defect Memory SQLite:** `../tools/v3_engine/06_ledger/uc_v3_defect_memory.sqlite`
 - **AST Code Graph:** `../graph/code_graph.json`
 - **System Architecture:** `../../docs/UC-ENGINE-V3-ARCHITECTURE.html`

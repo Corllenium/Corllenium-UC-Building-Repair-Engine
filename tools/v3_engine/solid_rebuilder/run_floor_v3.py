@@ -23,9 +23,10 @@ from . import blender_quad_uv_transfer as stage3
 from . import blender_solid_gen as stage2
 from . import blueprint_extractor as stage1
 from . import direct_preserve_v3 as direct_preserve
+from . import unified_zero_error_v3 as unified_v3
 from . import verify_zero_error as stage4
 
-RUNNER_VERSION = "v3.2.0-pure-blender-preserve"
+RUNNER_VERSION = "v3.4.0-pure-blender-unified"
 
 
 def _export_consumer_glb(
@@ -97,6 +98,56 @@ def run_floor_pipeline(
     out_p = stage2.check_protected_output_path(out_dir, read_only_source=src_p)
     out_p.mkdir(parents=True, exist_ok=True)
     fid = floor_id or src_p.stem.replace(".v2", "")
+
+    if mode == "unified":
+        qa_dir = out_p / "qa_pngs"
+        uni = unified_v3.run_unified_zero_error_floor(
+            src_p,
+            out_p,
+            floor_id=fid,
+            blender_bin=blender_bin,
+            verify=True,
+            qa_views=qa_views,
+        )
+        s4_report = uni["stage4_report"] or {}
+        glb_info = (
+            _export_consumer_glb(pathlib.Path(uni["out_blend"]), out_p / f"{fid}.engine_v3.glb", blender_bin=blender_bin)
+            if export_glb
+            else None
+        )
+        summary = {
+            "runner_version": RUNNER_VERSION,
+            "mode": "unified",
+            "floor_id": fid,
+            "source_obj": str(src_p),
+            "out_dir": str(out_p),
+            "all_passed": bool(s4_report.get("passed", False) and uni["grouping_audit"]["passed"]),
+            "timings_s": {"total": uni["total_s"]},
+            "artifacts": {
+                "unified_blend": uni["out_blend"],
+                "blueprint_json": uni["blueprint_json"],
+                "stage4_report": str(out_p / f"{fid}.unified.stage4.json"),
+                "qa_pngs": s4_report.get("diagnostics", {}).get("qa_pngs", []),
+                "consumer_glb": glb_info,
+            },
+            "embree_stats": uni["embree_stats"],
+            "grouping_audit": uni["grouping_audit"],
+            "blender_report": uni["blender_report"],
+            "stage2_passed": True,
+            "stage3_passed": bool(uni["blender_report"].get("mesh_validate_clean", False)),
+            "stage4_passed": bool(s4_report.get("passed", False)),
+            "stage4_failures": s4_report.get("failures", []),
+            "stage4_pending": s4_report.get("pending", []),
+            "stage4_metrics": s4_report.get("metrics", {}),
+            "dashboard_12_errors": s4_report.get("dashboard_12_errors", {}),
+            "exterior_preservation_hard_rule": s4_report.get("exterior_preservation_hard_rule", {}),
+            "solid_zero_error_hard_gate": s4_report.get("solid_zero_error_hard_gate", {}),
+            "stage4_diagnostics": {
+                k: v for k, v in (s4_report.get("diagnostics") or {}).items() if k != "qa_pngs"
+            },
+        }
+        (out_p / f"{fid}.v3_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        return summary
 
     if mode == "preserve":
         qa_dir = out_p / "qa_pngs"
@@ -273,9 +324,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--export-glb", action="store_true", help="Export consumer-only Y-UP GLB after Stage 4.")
     parser.add_argument(
         "--mode",
-        choices=("preserve", "schematic"),
-        default="preserve",
-        help="Pipeline mode: 'preserve' (default, 100%% original facade & UV preservation) or 'schematic' (Stage 1/2 prisms).",
+        choices=("unified", "preserve", "schematic"),
+        default="unified",
+        help="Pipeline mode: 'unified' (default, zero-error solid+detail+scoped grouping), 'preserve', or 'schematic'.",
     )
     parser.add_argument("--blender-bin", help="Explicit Blender 5.1 binary path.")
     args = parser.parse_args(argv)

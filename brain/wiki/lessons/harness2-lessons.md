@@ -20,3 +20,23 @@
 
 ## Lesson V3-L05 (2026-12-10): RAW-Origin Planar Boolean Merge (`H2-001`)
 - **Rule:** Never run triangle-level clipping or pin-patching after planar boolean reconstruction; always gate on `mesh.validate() == False`, `has_sharp_attr == 0`, and before/after visual PNG inspection via `read_file`.
+
+## Lesson V3-L06 (2026-12-17): Never Use 3–8 mm Per-Triangle Thin-Skin Extrusion
+- **Failure observed (`v3-adaptive-zero-4f-v2` & `v3-adaptive-zero-4f-v3`):** Using per-triangle `3–8 mm` inward extrusion or `min(max_safe[reg])` (`6 mm`) ballooned `CHTM_Floor_4F` to `75,972` faces with `29,989` buried cavity trash (`11,395` new inward backskins in `v2`), `21,537` T-junctions, `14,315` needle slivers, `141` flicker pairs, and `2 px` exterior holes.
+- **Mandatory rule:** Pre-purge hidden faces via Embree (`ext_vis == 0 & int_vis == 0`), reconstruct structural volumes via true volumetric `SOLID <-> AIR` cell rebuilding (`solid_cell_rebuild.py`), and keep thin details isolated as closed components.
+
+## Lesson V3-L07 (2026-12-17): Never Boolean-Weld Railings/Balusters/Stairs Into Flat Walls
+- **Failure observed (`media_1797475618777_fda33051.jpg`):** Welding `2 cm` balusters and stair steps into `10 m` flat walls forced `delaunay_2d_cdt` to radiate 40+ razor-thin sliver fans across walls.
+- **Mandatory rule:** Separate detail parts (`Railings`, `Stairs`, `Glass_Openings`) via `classify_detail_vs_structure_components` and `floor_component_grouper.py`, mesh them as clean closed modular cuboids, and tag distinct `"o": obj_idx` IDs for component-scoped crack checks.
+
+## Lesson V3-L08 (2026-12-17): Never Call `bmesh.ops.dissolve_degenerate` on `manifold3d` Output
+- **Failure observed:** Running `bmesh.ops.dissolve_degenerate` after `manifold3d` extraction ripped closed manifold loops back into `open_edges` and created `non_manifold` junctions.
+- **Mandatory rule:** Snap vertex coordinates to float32-safe grids (`0.00025 m`) *before* `manifold3d` / quad construction (`snap_and_clamp_verts`), and reject collapsed prisms via `clamp_prism_back_verts`.
+
+## Lesson V3-L09 (2026-12-17): Never Recurse `_clear_slivers()` Inside Stage C `split_tjunction_edges`
+- **Failure observed (`CHTM_Floor_4B` `fa1ac9fc`):** Recursive sliver clearing inside Stage C exploded T-junction splits (`20 -> 345 -> 22,877`) and exceeded the `300 s` timeout.
+- **Mandatory rule:** Cap Steiner growth and solve orthogonal planar faces via `greedy_rectilinear_quad_partition` + `conformal_rectilinear_split` so quads meet at exact shared corners with zero slivers.
+
+## Lesson V3-L10 (2026-12-17): Clamp Inward Inside `[bmin, bmax]` & Isolate Materials by Section + Color
+- **Failure observed:** Unclamped floor extrusions caused `max_bbox_delta_m = 0.033239 m` drift (`v3-adaptive-zero-4f-v2`), and shared raw SketchUp material slots caused exterior/interior/column texture edits to bleed across unrelated parts.
+- **Mandatory rule:** Clamp every solidified vertex strictly inside source `[bmin, bmax]`, purge buried internal faces (`buried_cavity_trash == 0`), and isolate every section's material datablock under `<FLOOR_ID>__<Category>__<MaterialSlug>` -> `MAT__<FLOOR_ID>__<Category>__<MaterialSlug>`.

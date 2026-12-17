@@ -58,6 +58,14 @@ _SOLID_CELL_EXPORTS = {
     "rebuild_solid_cell_boundary",
     "run_solid_cell_step1",
 }
+_UNIFIED_EXPORTS = {
+    "UNIFIED_VERSION",
+    "run_unified_zero_error_floor",
+    "SEMANTIC_CATEGORIES",
+    "classify_component",
+    "assign_rebuilt_patch_owner",
+    "validate_floor_grouping",
+}
 
 __all__ = sorted(
     _STAGE1_EXPORTS
@@ -68,6 +76,7 @@ __all__ = sorted(
     | _QUAD_EXPORTS
     | _HELPER_EXPORTS
     | _SOLID_CELL_EXPORTS
+    | _UNIFIED_EXPORTS
 )
 
 
@@ -104,4 +113,12 @@ def __getattr__(name: str):
         from . import solid_cell_rebuild
 
         return getattr(solid_cell_rebuild, name)
+    if name in {"UNIFIED_VERSION", "run_unified_zero_error_floor"}:
+        from . import unified_zero_error_v3
+
+        return getattr(unified_zero_error_v3, name)
+    if name in {"SEMANTIC_CATEGORIES", "classify_component", "assign_rebuilt_patch_owner", "validate_floor_grouping"}:
+        from . import floor_component_grouper
+
+        return getattr(floor_component_grouper, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
