@@ -59,7 +59,9 @@ _SOLID_CELL_EXPORTS = {
     "run_solid_cell_step1",
 }
 _UNIFIED_EXPORTS = {
+    "DIRECT_CORE_VERSION",
     "UNIFIED_VERSION",
+    "rebuild_direct_solid_core",
     "run_unified_zero_error_floor",
     "SEMANTIC_CATEGORIES",
     "classify_component",
@@ -113,6 +115,10 @@ def __getattr__(name: str):
         from . import solid_cell_rebuild
 
         return getattr(solid_cell_rebuild, name)
+    if name in {"DIRECT_CORE_VERSION", "rebuild_direct_solid_core"}:
+        from . import direct_solid_core_v3
+
+        return getattr(direct_solid_core_v3, name)
     if name in {"UNIFIED_VERSION", "run_unified_zero_error_floor"}:
         from . import unified_zero_error_v3
 

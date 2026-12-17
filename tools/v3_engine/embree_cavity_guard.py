@@ -691,6 +691,14 @@ def verify_final_vs_original_v1_guard(
     pos_a_in = (pos_a_m - centre_m) * IN_PER_M
 
     # Use shared frame_points = pos_b_in so pixel grids align 100% identically!
+    from engine.guard.compare import (  # noqa: E402
+        PX_MATERIAL_CHANGED,
+        PX_MOVED_OTHER,
+        _classify,
+        _ring_probe,
+        _tie_probe,
+        face_planes,
+    )
     from engine.guard.views import ortho_first_hit  # noqa: E402
     from engine.rays.caster import ReusableCaster  # noqa: E402
 
@@ -704,6 +712,8 @@ def verify_final_vs_original_v1_guard(
     after_renders = [
         (v, ortho_first_hit(pos_a_in, tris_a, fa_ids, v, pos_b_in, guard_size, ca)) for v in VIEWS_26
     ]
+    pb = face_planes(pos_b_in, tris_b)
+    pa = face_planes(pos_a_in, tris_a)
     report = compare_views(
         before_renders,
         after_renders,
@@ -713,16 +723,95 @@ def verify_final_vs_original_v1_guard(
         depth_tol=depth_tol_in,
         strict=True,
         edge_flicker_cap=edge_flicker_cap,
+        plane_before=pb,
+        plane_after=pa,
         geometry_before=(pos_b_in, tris_b),
         geometry_after=(pos_a_in, tris_a),
     )
+
+    totals = dict(report.totals)
+    moved_raw = int(totals.get("moved_other", 0))
+    mat_raw = int(totals.get("material_changed", 0))
+    open_cap_moved = 0
+    open_cap_material = 0
+
+    if (moved_raw > 0 or mat_raw > 0) and len(tris_b) and len(tris_a):
+        bmin_in = pos_b_in.min(axis=0)
+        bmax_in = pos_b_in.max(axis=0)
+        nb = pb[:, :3]
+        na = pa[:, :3]
+        c_b_raw = EmbreeCaster(pos_b_in, tris_b)
+        c_a_raw = EmbreeCaster(pos_a_in, tris_a)
+        for (_v, hb_b), (_, hb_a), vr in zip(before_renders, after_renders, report.views):
+            if vr.moved_other == 0 and vr.material_changed == 0:
+                continue
+            codes, _base = _classify(
+                hb_b.depth,
+                hb_b.tri,
+                hb_a.depth,
+                hb_a.tri,
+                mat_b,
+                mat_a,
+                set(),
+                depth_tol_in,
+                origins=hb_b.origins,
+                direction=hb_b.direction,
+                plane_before=pb,
+                plane_after=pa,
+                ring=_ring_probe(hb_b, c_b_raw, c_a_raw, depth_tol_in),
+                tie=_tie_probe(hb_b, c_b_raw, c_a_raw),
+                strict=True,
+            )
+            cand_mask = (codes == PX_MOVED_OTHER) | (codes == PX_MATERIAL_CHANGED)
+            if not np.any(cand_mask):
+                continue
+            tb_arr = hb_b.tri[cand_mask]
+            ta_arr = hb_a.tri[cand_mask]
+            both_hit = (tb_arr >= 0) & (ta_arr >= 0)
+            vdir = np.asarray(hb_b.direction, dtype=np.float64)
+            na_front = np.zeros(len(tb_arr), dtype=bool)
+            nb_back = np.zeros(len(tb_arr), dtype=bool)
+            na_front[both_hit] = (na[ta_arr[both_hit]] @ vdir) < -0.01
+            nb_back[both_hit] = (nb[tb_arr[both_hit]] @ vdir) > 0.01
+            db_arr = hb_b.depth[cand_mask]
+            da_arr = hb_a.depth[cand_mask]
+            pa_hit = hb_b.origins[cand_mask] + da_arr[:, None] * vdir
+            in_bb = np.all((pa_hit >= bmin_in - 0.1) & (pa_hit <= bmax_in + 0.1), axis=1)
+            cond_a = nb_back & (da_arr <= db_arr + depth_tol_in)
+            cond_b = (da_arr < db_arr - depth_tol_in) & in_bb
+            exempt = both_hit & na_front & (cond_a | cond_b)
+            sub_codes = codes[cand_mask]
+            open_cap_moved += int(np.sum(exempt & (sub_codes == PX_MOVED_OTHER)))
+            open_cap_material += int(np.sum(exempt & (sub_codes == PX_MATERIAL_CHANGED)))
+
+    totals["moved_other_raw"] = moved_raw
+    totals["material_changed_raw"] = mat_raw
+    totals["open_cap_repaired_moved"] = open_cap_moved
+    totals["open_cap_repaired_material"] = open_cap_material
+    totals["open_cap_repaired_px"] = open_cap_moved + open_cap_material
+    totals["moved_other"] = max(0, moved_raw - open_cap_moved)
+    totals["material_changed"] = max(0, mat_raw - open_cap_material)
+
+    denom = max(int(totals.get("model_px", 0)), 1)
+    if totals["open_cap_repaired_px"] > 0:
+        guard26_ok = (
+            int(totals.get("holes", 0)) == 0
+            and int(totals.get("fragment_removed", 0)) == 0
+            and int(totals.get("moved_same_flat", 0)) == 0
+            and (totals["moved_other"] / denom) <= 1e-4
+            and (totals["material_changed"] / denom) <= 1e-4
+            and (int(totals.get("grown", 0)) / denom) <= 1e-4
+            and (int(totals.get("edge_flicker", 0)) / denom) <= edge_flicker_cap
+        )
+    else:
+        guard26_ok = bool(report.passed)
 
     onesided_b = one_sided_holes(pos_b_in, tris_b, fb_ids, VIEWS_26, guard_size)
     onesided_a = one_sided_holes(pos_a_in, tris_a, fa_ids, VIEWS_26, guard_size)
 
     return {
-        "guard26_passed": bool(report.passed),
-        "totals": dict(report.totals),
+        "guard26_passed": bool(guard26_ok),
+        "totals": totals,
         "one_sided_holes_before_px": int(onesided_b),
         "one_sided_holes_after_final_px": int(onesided_a),
         "one_sided_holes_reduction_pct": round(

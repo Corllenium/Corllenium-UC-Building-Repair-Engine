@@ -599,3 +599,78 @@ def test_solid_zero_error_hard_gate_requires_exterior_open_edges_and_buried_cavi
     missing_res = gate.enforce_solid_zero_error_hard_gate({"open_edges": 0}, ext_ok)
     assert missing_res["passed"] is False
     assert any(v.startswith("buried_cavity_trash_nonzero:") for v in missing_res["violations"])
+
+
+def _box_payload(
+    verts_origin=(0.0, 0.0, 0.0),
+    size=(2.0, 2.0, 2.0),
+    omit_top: bool = False,
+    omit_bottom: bool = False,
+    side_mat: int = 0,
+    top_mat: int = 0,
+):
+    ox, oy, oz = verts_origin
+    sx, sy, sz = size
+    verts = [
+        [ox, oy, oz],
+        [ox + sx, oy, oz],
+        [ox + sx, oy + sy, oz],
+        [ox, oy + sy, oz],
+        [ox, oy, oz + sz],
+        [ox + sx, oy, oz + sz],
+        [ox + sx, oy + sy, oz + sz],
+        [ox, oy + sy, oz + sz],
+    ]
+    quads = [
+        (0, 1, 5, 4, side_mat),  # -Y
+        (1, 2, 6, 5, side_mat),  # +X
+        (2, 3, 7, 6, side_mat),  # +Y
+        (3, 0, 4, 7, side_mat),  # -X
+    ]
+    if not omit_bottom:
+        quads.append((0, 3, 2, 1, side_mat))  # bottom (-Z)
+    if not omit_top:
+        quads.append((4, 5, 6, 7, top_mat))  # top (+Z)
+    faces = []
+    for a, b, c, d, m in quads:
+        faces.append({"v": [a, b, c], "m": m})
+        faces.append({"v": [a, c, d], "m": m})
+    return {"materials": ["Mat_Wall", "Mat_Cap"], "verts": verts, "faces": faces}
+
+
+def test_guard26_exempts_open_hollow_cap_while_blocking_real_damage():
+    from tools.v3_engine.embree_cavity_guard import verify_final_vs_original_v1_guard
+
+    before_open = _box_payload(omit_top=True, side_mat=0)
+    # 1. Capping the open top solidly (even with Cap material) passes cleanly
+    after_capped = _box_payload(omit_top=False, side_mat=0, top_mat=1)
+    rep_cap = verify_final_vs_original_v1_guard(before_open, after_capped, guard_size=(120, 80))
+    assert rep_cap["totals"]["open_cap_repaired_px"] > 0
+    assert rep_cap["totals"]["holes"] == 0
+    assert rep_cap["totals"]["moved_other"] == 0
+    assert rep_cap["totals"]["material_changed"] == 0
+    assert rep_cap["guard26_passed"] is True
+
+    # 2. Swapping material on intact front wall still FAILS material_changed
+    before_closed = _box_payload(omit_top=False, side_mat=0, top_mat=0)
+    after_mat_swap = _box_payload(omit_top=False, side_mat=1, top_mat=1)
+    rep_swap = verify_final_vs_original_v1_guard(before_closed, after_mat_swap, guard_size=(120, 80))
+    assert rep_swap["totals"]["material_changed"] > 0
+    assert rep_swap["guard26_passed"] is False
+
+    # 3. Deleting an exterior face (both top-only receded cavity AND through-hole to sky) still FAILS
+    after_receded = _box_payload(omit_top=True, side_mat=0)
+    rep_rec = verify_final_vs_original_v1_guard(before_closed, after_receded, guard_size=(120, 80))
+    assert rep_rec["totals"]["moved_other"] > 0
+    assert rep_rec["guard26_passed"] is False
+
+    after_hole = _box_payload(omit_top=True, omit_bottom=True, side_mat=0)
+    rep_hole = verify_final_vs_original_v1_guard(before_closed, after_hole, guard_size=(120, 80))
+    assert rep_hole["totals"]["holes"] > 0
+    assert rep_hole["guard26_passed"] is False
+
+    # 4. Growing outside original silhouette still FAILS grown
+    after_grown = _box_payload(size=(2.6, 2.0, 2.0), omit_top=False, side_mat=0, top_mat=0)
+    rep_grown = verify_final_vs_original_v1_guard(before_closed, after_grown, guard_size=(120, 80))
+    assert rep_grown["totals"]["grown"] > 0
+    assert rep_grown["guard26_passed"] is False

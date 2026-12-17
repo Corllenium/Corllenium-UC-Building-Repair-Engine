@@ -61,11 +61,12 @@ ChunkRagRouter = _load_chunk_rag_router()
 from . import blender_solid_gen as bsg
 from . import direct_preserve_helpers as dph
 from . import direct_preserve_v3 as dp
+from . import direct_solid_core_v3 as dsc
 from . import floor_component_grouper as fcg
 from . import solid_cell_rebuild as scr
 from . import verify_zero_error as vze
 
-UNIFIED_VERSION = "v3.4.0-unified-zero-error"
+UNIFIED_VERSION = "v3.5.0-unified-direct-core"
 UNIFIED_SENTINEL = "V3_UNIFIED_ZERO_JSON:"
 DEFAULT_RUNTIME_RAG_DB = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\v3_chunk_rag.sqlite")
 
@@ -473,6 +474,87 @@ def _fuse_touching_details_into_structure(
     return {"materials": mats, "verts": (uv_loc + center).tolist(), "faces": out_faces}, still_separate
 
 
+def _recover_missing_visible_surfaces(
+    cleaned: Mapping[str, Any],
+    struct_payload: Mapping[str, Any] | None,
+    closed_details: Sequence[Mapping[str, Any]],
+    floor_bmin: np.ndarray,
+    floor_bmax: np.ndarray,
+    *,
+    tol_m: float = 0.030,
+) -> list[dict[str, Any]]:
+    """Backstop: detect any visible `cleaned` face omitted (> tol_m) from rebuilt solids
+    and close it strictly inward within `[floor_bmin, floor_bmax]` so `holes == 0`."""
+    c_faces = cleaned.get("faces") or []
+    if not c_faces:
+        return []
+    out_v_list: list[np.ndarray] = []
+    out_t_list: list[np.ndarray] = []
+    v_off = 0
+    for src in (struct_payload, *closed_details):
+        if not src or not src.get("faces"):
+            continue
+        sv = np.asarray(src["verts"], dtype=np.float64)
+        tris = []
+        for f in src["faces"]:
+            vs = f["v"]
+            for k in range(1, len(vs) - 1):
+                tris.append([v_off + int(vs[0]), v_off + int(vs[k]), v_off + int(vs[k + 1])])
+        if tris:
+            out_v_list.append(sv)
+            out_t_list.append(np.asarray(tris, dtype=np.int64))
+            v_off += len(sv)
+
+    if not out_t_list:
+        return []
+
+    ov = np.vstack(out_v_list)
+    ot = np.vstack(out_t_list)
+    ocaster = EmbreeCaster(ov, ot)
+
+    cv = np.asarray(cleaned["verts"], dtype=np.float64)
+    cents = np.zeros((len(c_faces), 3), dtype=np.float64)
+    norms = np.zeros((len(c_faces), 3), dtype=np.float64)
+    valid_mask = np.zeros(len(c_faces), dtype=bool)
+    for i, f in enumerate(c_faces):
+        vs = f["v"]
+        if len(vs) < 3:
+            continue
+        pts = cv[vs]
+        cr = np.cross(pts[1] - pts[0], pts[2] - pts[0])
+        nl = float(np.linalg.norm(cr))
+        if nl <= 1e-10:
+            continue
+        cents[i] = pts.mean(axis=0)
+        norms[i] = cr / nl
+        valid_mask[i] = True
+
+    if not valid_mask.any():
+        return []
+    v_idxs = np.nonzero(valid_mask)[0]
+    h1, d1 = ocaster.first_hit(cents[v_idxs] + norms[v_idxs] * 0.008, -norms[v_idxs])
+    h2, d2 = ocaster.first_hit(cents[v_idxs] - norms[v_idxs] * 0.008, norms[v_idxs])
+    hit1 = (h1 >= 0) & np.isfinite(d1) & (d1 <= tol_m)
+    hit2 = (h2 >= 0) & np.isfinite(d2) & (d2 <= tol_m)
+    missing_idxs = [int(v_idxs[k]) for k in range(len(v_idxs)) if not (hit1[k] or hit2[k])]
+    if not missing_idxs:
+        return []
+
+    # Group missing triangles by vertex connectivity and thicken cleanly inside floor bbox
+    sub_faces = [c_faces[i] for i in missing_idxs]
+    clusters = fcg._connected_vertex_clusters([tuple(int(v) for v in f["v"]) for f in sub_faces])
+    recovered: list[dict[str, Any]] = []
+    mats = list(cleaned.get("materials") or ["default"])
+    for cl in clusters:
+        f_list = [missing_idxs[idx] for idx in cl]
+        sub_pay = _compact_subpayload(cleaned["verts"], cleaned["faces"], f_list, mats)
+        closed_sub = _close_open_detail_island(sub_pay, floor_bmin, floor_bmax)
+        if closed_sub.get("faces"):
+            closed_sub["closed_method"] = f"missing_backstop_{closed_sub.get('closed_method', 'ok')}"
+            recovered.append(closed_sub)
+    return recovered
+
+
 def _build_scoped_components_payload(
     raw: Mapping[str, Any],
     struct_payload: Mapping[str, Any] | None,
@@ -502,14 +584,25 @@ def _build_scoped_components_payload(
     floor_bmax = raw_verts.max(axis=0)
     floor_bbox = (floor_bmin.tolist(), floor_bmax.tolist())
     mats = list(raw.get("materials") or ["default"])
+    tex_map = dict(raw.get("texture_map") or {})
 
     objects_out: list[dict[str, Any]] = []
     material_slots_meta: list[dict[str, str]] = []
     seen_slot_names: set[str] = set()
     component_records: list[fcg.ComponentRecord] = []
 
+    def _semantic_mat_slug(src_mat: str) -> str:
+        tp = tex_map.get(src_mat, "")
+        if tp and src_mat.lower().startswith("material_"):
+            stem = pathlib.Path(tp).stem
+            id_match = src_mat.split("_", 2)
+            id_tag = id_match[1] if len(id_match) >= 2 and id_match[1].isdigit() else ""
+            raw_label = f"{stem}_{id_tag}" if id_tag else stem
+            return fcg.sanitize_material_slug(raw_label)
+        return fcg.sanitize_material_slug(src_mat)
+
     def _register_scoped_mat(category: str, src_mat: str) -> str:
-        slug = fcg.sanitize_material_slug(src_mat)
+        slug = _semantic_mat_slug(src_mat)
         scoped = fcg.make_scoped_material_name(floor_id, category, slug)
         if scoped not in seen_slot_names:
             seen_slot_names.add(scoped)
@@ -525,10 +618,17 @@ def _build_scoped_components_payload(
         perim_tol = 0.18
 
         for ci, c_face_idxs in enumerate(shell_clusters):
+            if len(c_face_idxs) < 4:
+                # Impossible to enclose positive 3D volume with < 4 faces; skip degenerate micro-fragments
+                continue
             used = sorted({int(vi) for fi in c_face_idxs for vi in sf[fi]["v"]})
             remap = {vi: k for k, vi in enumerate(used)}
             c_verts = sv[used]
             c_faces_raw = [sf[fi] for fi in c_face_idxs]
+            # Verify cluster encloses valid 3D shell before emitting
+            c_lo, c_hi = c_verts.min(axis=0), c_verts.max(axis=0)
+            if float(np.min(c_hi - c_lo)) < 1e-4:
+                continue
 
             # Per-face category + exterior/interior classification for isolated material slots
             scoped_mat_indices: list[int] = []
@@ -583,7 +683,7 @@ def _build_scoped_components_payload(
 
             dom_cat = role_counts.most_common(1)[0][0]
             dom_src_mat = str(smats[int(c_faces_raw[0].get("m", 0))]) if c_faces_raw else "default"
-            dom_slug = fcg.sanitize_material_slug(dom_src_mat)
+            dom_slug = _semantic_mat_slug(dom_src_mat)
             base_obj_name = fcg.make_scoped_object_name(floor_id, dom_cat, dom_slug)
             obj_name = base_obj_name if len(shell_clusters) == 1 else f"{base_obj_name}_{ci + 1:02d}"
             # Keep naming cleanly grouped under <FLOOR_ID>__<Category>__<MaterialSlug>
@@ -607,7 +707,7 @@ def _build_scoped_components_payload(
                     floor_id=floor_id,
                     building_id=fcg.parse_building_from_floor_id(floor_id),
                     category=dom_cat,
-                    material_slug=fcg.sanitize_material_slug(dom_src_mat),
+                    material_slug=dom_slug,
                     source_material=dom_src_mat,
                     scoped_material_name=fcg.make_scoped_material_name(floor_id, dom_cat, dom_slug),
                     object_name=obj_name,
@@ -775,18 +875,81 @@ def _is_convex_2d_safe(pts):
         ax, ay = pts[i]
         bx, by = pts[(i + 1) % k]
         cx, cy = pts[(i + 2) % k]
+        l1 = math.hypot(bx - ax, by - ay)
+        l2 = math.hypot(cx - bx, cy - by)
+        if l1 <= 1e-6 or l2 <= 1e-6:
+            return False
         cr = (bx - ax) * (cy - by) - (by - ay) * (cx - bx)
-        if abs(cr) > 1e-7:
-            if sign == 0.0:
-                sign = cr
-            elif sign * cr < 0.0:
-                return False
+        sin_a = cr / (l1 * l2)
+        if abs(sin_a) < 0.02:
+            return False
+        if sign == 0.0:
+            sign = sin_a
+        elif sign * sin_a < 0.0:
+            return False
     return sign != 0.0
+
+def _bm_replace_faces_tx(bm, uv_l, old_faces, new_rings, mat_idx, uv_map):
+    """Transactionally replace `old_faces` with `new_rings`; roll back on ANY open or non-manifold regression."""
+    valid_old = [f for f in old_faces if f.is_valid]
+    if not valid_old:
+        return []
+    saved = [
+        (list(f.verts), f.material_index, [(float(lp[uv_l].uv.x), float(lp[uv_l].uv.y)) for lp in f.loops])
+        for f in valid_old
+    ]
+    watch_verts = {v for f in valid_old for v in f.verts}
+    edges_before = {ed for v in watch_verts for ed in v.link_edges}
+    dead_before = {ed for ed in edges_before if len(ed.link_faces) == 0}
+    open_before = sum(1 for e in edges_before if len(e.link_faces) == 1)
+    nm_before = sum(1 for e in edges_before if len(e.link_faces) > 2)
+    nm_v_before = sum(1 for v in watch_verts if v.is_valid and len(v.link_edges) > 0 and not v.is_manifold)
+
+    for f in valid_old:
+        bm.faces.remove(f)
+    created = []
+    failed = False
+    for ring in new_rings:
+        if len(ring) < 3 or len(set(ring)) != len(ring):
+            failed = True
+            break
+        try:
+            nf = bm.faces.new(ring)
+            nf.material_index = mat_idx
+            for lp in nf.loops:
+                lp[uv_l].uv = uv_map[lp.vert]
+            created.append(nf)
+        except ValueError:
+            failed = True
+            break
+    if not failed:
+        for ed in edges_before - dead_before:
+            if ed.is_valid and len(ed.link_faces) == 0:
+                bm.edges.remove(ed)
+    watch_edges = {ed for v in watch_verts if v.is_valid for ed in v.link_edges}
+    open_after = sum(1 for e in watch_edges if len(e.link_faces) == 1)
+    nm_after = sum(1 for e in watch_edges if len(e.link_faces) > 2)
+    nm_v_after = sum(1 for v in watch_verts if v.is_valid and len(v.link_edges) > 0 and not v.is_manifold)
+    if failed or not created or open_after > open_before or nm_after > nm_before or nm_v_after > nm_v_before:
+        for cf in created:
+            if cf.is_valid:
+                bm.faces.remove(cf)
+        for svs, sm, suvs in saved:
+            try:
+                rf = bm.faces.new(svs)
+                rf.material_index = sm
+                for lp, uv_val in zip(rf.loops, suvs):
+                    lp[uv_l].uv = uv_val
+            except ValueError:
+                pass
+        return []
+    return created
+
 
 def _edge_flip_sliver_tris(bm, uv_l):
     """Flip shared diagonals between coplanar same-mat UV-continuous tris to eliminate slivers."""
     flipped = 0
-    for _pass in range(6):
+    for _pass in range(3):
         bm.edges.ensure_lookup_table()
         bm.faces.ensure_lookup_table()
         bm.normal_update()
@@ -850,19 +1013,9 @@ def _edge_flip_sliver_tris(bm, uv_l):
                     if lp.vert not in uv_map:
                         uv_map[lp.vert] = (float(lp[uv_l].uv.x), float(lp[uv_l].uv.y))
             m_idx = f0.material_index
-            bm.faces.remove(f0)
-            bm.faces.remove(f1)
-            try:
-                nf0 = bm.faces.new([comb[0], comb[1], comb[3]])
-                nf1 = bm.faces.new([comb[1], comb[2], comb[3]])
-                for nf in (nf0, nf1):
-                    nf.material_index = m_idx
-                    for lp in nf.loops:
-                        lp[uv_l].uv = uv_map[lp.vert]
+            if _bm_replace_faces_tx(bm, uv_l, (f0, f1), ([comb[0], comb[1], comb[3]], [comb[1], comb[2], comb[3]]), m_idx, uv_map):
                 did += 1
                 flipped += 1
-            except ValueError:
-                pass
         if did == 0:
             break
     mpr._clean_orphans(bm)
@@ -883,25 +1036,241 @@ def _fix_sliver_quads_via_retriangulate(bm, uv_l):
         d02 = (vs[0].co - vs[2].co).length
         d13 = (vs[1].co - vs[3].co).length
         tri_pairs = ([vs[0], vs[1], vs[2]], [vs[0], vs[2], vs[3]]) if d02 <= d13 else ([vs[1], vs[2], vs[3]], [vs[1], vs[3], vs[0]])
-        bm.faces.remove(f)
-        for tv in tri_pairs:
-            try:
-                nf = bm.faces.new(tv)
-                nf.material_index = m_idx
-                for lp in nf.loops:
-                    lp[uv_l].uv = uv_map[lp.vert]
-            except ValueError:
-                pass
-        split_cnt += 1
+        if _bm_replace_faces_tx(bm, uv_l, (f,), tri_pairs, m_idx, uv_map):
+            split_cnt += 1
     if split_cnt:
         bm.normal_update()
     return split_cnt
 
 
+def _fix_degenerate_tris(bm, uv_l):
+    """Transactionally fix float32-collapsed degenerate triangles (`_tri_geom`)."""
+    bm.edges.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+    bm.normal_update()
+
+    def _is_degen(f):
+        if not f.is_valid or len(f.verts) < 3:
+            return False
+        area = f.calc_area()
+        le = max((e.calc_length() for e in f.edges), default=0.0)
+        return area <= 1e-8 or area <= 1.5e-7 * max(le * le, 1e-12)
+
+    fixed_degen = 0
+    for _d_pass in range(8):
+        bm.edges.ensure_lookup_table()
+        bm.faces.ensure_lookup_table()
+        bm.normal_update()
+        did = 0
+        for f in list(bm.faces):
+            if not _is_degen(f):
+                continue
+            e_short = min(f.edges, key=lambda e: e.calc_length())
+            e_long = max(f.edges, key=lambda e: e.calc_length())
+            flipped = False
+            if len(f.verts) == 3 and len(e_long.link_faces) == 2:
+                f_nb = e_long.link_faces[0] if e_long.link_faces[1] == f else e_long.link_faces[1]
+                if f_nb.is_valid and len(f_nb.verts) == 3 and f_nb.material_index == f.material_index:
+                    v0, v1 = e_long.verts[0], e_long.verts[1]
+                    l0, l1 = list(f.verts), list(f_nb.verts)
+                    opp0 = next((x for x in l0 if x != v0 and x != v1), None)
+                    opp1 = next((x for x in l1 if x != v0 and x != v1), None)
+                    if opp0 and opp1 and opp0 != opp1 and bm.edges.get((opp0, opp1)) is None:
+                        if f_nb.normal.length > 1e-9:
+                            n_ref = f_nb.normal.normalized()
+                            i0 = l0.index(v0)
+                            if l0[(i0 + 1) % 3] == v1:
+                                t_a, t_b = [v1, opp0, opp1], [v0, opp1, opp0]
+                            else:
+                                t_a, t_b = [v0, opp0, opp1], [v1, opp1, opp0]
+                            ok_flip = True
+                            for tri in (t_a, t_b):
+                                cr = (tri[1].co - tri[0].co).cross(tri[2].co - tri[0].co)
+                                ar = 0.5 * cr.length
+                                ml = max((tri[0].co - tri[1].co).length, (tri[1].co - tri[2].co).length, (tri[2].co - tri[0].co).length)
+                                if ar <= 2e-7 * max(ml * ml, 1e-12) or cr.normalized().dot(n_ref) <= 0.995:
+                                    ok_flip = False
+                                    break
+                            if ok_flip:
+                                uv_map = {}
+                                for ff in (f, f_nb):
+                                    for lp in ff.loops:
+                                        if lp.vert not in uv_map:
+                                            uv_map[lp.vert] = (float(lp[uv_l].uv.x), float(lp[uv_l].uv.y))
+                                if _bm_replace_faces_tx(bm, uv_l, (f, f_nb), (t_a, t_b), f_nb.material_index, uv_map):
+                                    did += 1
+                                    fixed_degen += 1
+                                    flipped = True
+            if flipped:
+                continue
+        if did == 0:
+            break
+    mpr._clean_orphans(bm)
+    bm.normal_update()
+    return fixed_degen
+
+
+def _is_strict_sliver(f):
+    if not f.is_valid or len(f.verts) < 3:
+        return False
+    le = max((e.calc_length() for e in f.edges), default=0.0)
+    if le <= 0.50:
+        return False
+    per = sum(e.calc_length() for e in f.edges)
+    if per <= 1e-9:
+        return False
+    q = (4.0 * math.pi * f.calc_area()) / (per * per)
+    return q < 0.0505
+
+
+def _pt_seg_dist_3d(p, a, b):
+    ab = b - a
+    l2 = float(ab.dot(ab))
+    if l2 <= 1e-18:
+        return float((p - a).length)
+    t = max(0.0, min(1.0, float((p - a).dot(ab)) / l2))
+    proj = a + ab * t
+    return float((p - proj).length)
+
+
+def _subdivide_ribbon_slivers(bm, uv_l):
+    """Pre-split quad neighbors sharing >0.48m sliver edges so conformal bisection never stalls on 5-gons."""
+    split_q = 0
+    bm.faces.ensure_lookup_table()
+    sliv_quad_set = set()
+    for f in bm.faces:
+        if _is_strict_sliver(f):
+            for e in f.edges:
+                if e.calc_length() > 0.48 and len(e.link_faces) == 2:
+                    other = e.link_faces[0] if e.link_faces[1] == f else e.link_faces[1]
+                    if other.is_valid and len(other.verts) == 4:
+                        sliv_quad_set.add(other)
+    for qf in sliv_quad_set:
+        if not qf.is_valid or len(qf.verts) != 4:
+            continue
+        vs = list(qf.verts)
+        m_idx = qf.material_index
+        uv_map = {lp.vert: (float(lp[uv_l].uv.x), float(lp[uv_l].uv.y)) for lp in qf.loops}
+        d02 = (vs[0].co - vs[2].co).length
+        d13 = (vs[1].co - vs[3].co).length
+        tri_pairs = (
+            ([vs[0], vs[1], vs[2]], [vs[0], vs[2], vs[3]])
+            if d02 <= d13
+            else ([vs[1], vs[2], vs[3]], [vs[1], vs[3], vs[0]])
+        )
+        if _bm_replace_faces_tx(bm, uv_l, (qf,), tri_pairs, m_idx, uv_map):
+            split_q += 1
+    if split_q:
+        mpr._clean_orphans(bm)
+        bm.normal_update()
+    return split_q
+
+
+def _bisect_sliver_tris(bm, uv_l):
+    """Disjoint O(1) conformal longest-edge bisection on surviving strict slivers (strictly improves sliver count)."""
+    bisected = 0
+    for _sl_pass in range(4):
+        bm.edges.ensure_lookup_table()
+        bm.faces.ensure_lookup_table()
+        bm.normal_update()
+        sliv_faces = [f for f in bm.faces if _is_strict_sliver(f)]
+        if not sliv_faces or len(bm.faces) > 65000:
+            break
+        touched_faces = set()
+        e_to_split = []
+        for f in sliv_faces:
+            if f in touched_faces or len(f.verts) != 3:
+                continue
+            le = max(f.edges, key=lambda e: e.calc_length())
+            el = le.calc_length()
+            if el <= 0.50 or len(le.link_faces) != 2:
+                continue
+            f0, f1 = le.link_faces[0], le.link_faces[1]
+            if f0 in touched_faces or f1 in touched_faces:
+                continue
+            if not (f0.is_valid and f1.is_valid) or len(f0.verts) != 3 or len(f1.verts) != 3:
+                continue
+            va, vb = le.verts[0], le.verts[1]
+            mid = 0.5 * (va.co + vb.co)
+            old_sliv_cnt = int(_is_strict_sliver(f0)) + int(_is_strict_sliver(f1))
+            new_sliv_cnt = 0
+            safe_split = True
+            for ff in (f0, f1):
+                opp = next((v for v in ff.verts if v != va and v != vb), None)
+                if opp is None:
+                    safe_split = False
+                    break
+                alt = (2.0 * ff.calc_area()) / max(el, 1e-9)
+                if alt < 0.006 or (mid - opp.co).length < 0.006:
+                    safe_split = False
+                    break
+                if _pt_seg_dist_3d(mid, va.co, opp.co) < 0.004 or _pt_seg_dist_3d(mid, vb.co, opp.co) < 0.004:
+                    safe_split = False
+                    break
+                for p_a, p_b, p_c in ((va.co, mid, opp.co), (mid, vb.co, opp.co)):
+                    la = (p_b - p_a).length
+                    lb = (p_c - p_b).length
+                    lc = (p_a - p_c).length
+                    per_c = la + lb + lc
+                    max_ec = max(la, lb, lc)
+                    area_c = 0.5 * (p_b - p_a).cross(p_c - p_a).length
+                    qc = (4.0 * math.pi * area_c) / (per_c * per_c) if per_c > 1e-9 else 0.0
+                    if max_ec > 0.50 and qc < 0.0505:
+                        new_sliv_cnt += 1
+            if not safe_split or new_sliv_cnt >= old_sliv_cnt:
+                continue
+            touched_faces.add(f0)
+            touched_faces.add(f1)
+            e_to_split.append(le)
+        if not e_to_split:
+            break
+        did_split = 0
+        for e in e_to_split:
+            if not e.is_valid or len(e.link_faces) != 2:
+                continue
+            va, vb = e.verts[0], e.verts[1]
+            _ne, nv = bmesh.utils.edge_split(e, va, 0.5)
+            inc_quads = [lf for lf in nv.link_faces if lf.is_valid and len(lf.verts) == 4]
+            for qf in inc_quads:
+                qvs = list(qf.verts)
+                idx_nv = qvs.index(nv)
+                v0 = qvs[(idx_nv - 1) % 4]
+                v1 = qvs[idx_nv]
+                v2 = qvs[(idx_nv + 1) % 4]
+                v3 = qvs[(idx_nv + 2) % 4]
+                uv_map = {lp.vert: (float(lp[uv_l].uv.x), float(lp[uv_l].uv.y)) for lp in qf.loops}
+                m_idx = qf.material_index
+                _bm_replace_faces_tx(bm, uv_l, (qf,), ([v0, v1, v3], [v1, v2, v3]), m_idx, uv_map)
+            did_split += 1
+            bisected += 1
+        if did_split == 0:
+            break
+    mpr._clean_orphans(bm)
+    bm.normal_update()
+    return bisected
+
+
 def _uv_safe_quad_merge(bm, uv_l):
-    """Merge pairs of coplanar same-mat UV-continuous tris into strict convex non-sliver quads."""
+    """Merge pairs of coplanar same-mat UV-continuous faces into strict convex non-sliver 3..4-gons."""
+    def _edge_uv_mod1_ok(f0, f1, v0, v1, tol=5e-4):
+        l0a = next((l for l in f0.loops if l.vert == v0), None)
+        l1a = next((l for l in f0.loops if l.vert == v1), None)
+        l0b = next((l for l in f1.loops if l.vert == v0), None)
+        l1b = next((l for l in f1.loops if l.vert == v1), None)
+        if None in (l0a, l1a, l0b, l1b):
+            return None
+        du0 = float(l0a[uv_l].uv.x - l0b[uv_l].uv.x)
+        dv0 = float(l0a[uv_l].uv.y - l0b[uv_l].uv.y)
+        du1 = float(l1a[uv_l].uv.x - l1b[uv_l].uv.x)
+        dv1 = float(l1a[uv_l].uv.y - l1b[uv_l].uv.y)
+        if abs(du0 - du1) > tol or abs(dv0 - dv1) > tol:
+            return None
+        if abs(du0 - round(du0)) > tol or abs(dv0 - round(dv0)) > tol:
+            return None
+        return (int(round(du0)), int(round(dv0)))
+
     merged = 0
-    for _pass in range(6):
+    for _pass in range(20):
         bm.edges.ensure_lookup_table()
         bm.faces.ensure_lookup_table()
         bm.normal_update()
@@ -912,26 +1281,16 @@ def _uv_safe_quad_merge(bm, uv_l):
             f0, f1 = e.link_faces[0], e.link_faces[1]
             if f0.material_index != f1.material_index:
                 continue
-            if len(f0.verts) + len(f1.verts) - 2 > 4:
+            if len(f0.verts) + len(f1.verts) - 2 > 6:
+                continue
+            if len(set(f0.edges) & set(f1.edges)) != 1:
                 continue
             if f0.normal.length < 1e-9 or f1.normal.length < 1e-9:
                 continue
             if f0.normal.normalized().dot(f1.normal.normalized()) <= 0.9999:
                 continue
-            if mpr.can_dissolve_coplanar_edge(e) is None:
-                continue
-            v0, v1 = e.verts[0], e.verts[1]
-            uv_ok = True
-            for tv in (v0, v1):
-                lp0 = next((l for l in f0.loops if l.vert == tv), None)
-                lp1 = next((l for l in f1.loops if l.vert == tv), None)
-                if lp0 is None or lp1 is None:
-                    uv_ok = False
-                    break
-                if (lp0[uv_l].uv - lp1[uv_l].uv).length > 5e-4:
-                    uv_ok = False
-                    break
-            if not uv_ok:
+            shift = _edge_uv_mod1_ok(f0, f1, e.verts[0], e.verts[1])
+            if shift is None:
                 continue
             sliv_pri = 1 if (mpr._is_sliver_face(f0) or mpr._is_sliver_face(f1)) else 0
             cands.append((sliv_pri, e.calc_length(), e))
@@ -943,7 +1302,10 @@ def _uv_safe_quad_merge(bm, uv_l):
             if not e.is_valid or len(e.link_faces) != 2:
                 continue
             f0, f1 = e.link_faces[0], e.link_faces[1]
-            if not (f0.is_valid and f1.is_valid) or len(f0.verts) + len(f1.verts) - 2 > 4:
+            if not (f0.is_valid and f1.is_valid) or len(f0.verts) + len(f1.verts) - 2 > 6:
+                continue
+            shift = _edge_uv_mod1_ok(f0, f1, e.verts[0], e.verts[1])
+            if shift is None:
                 continue
             l0, l1 = list(f0.verts), list(f1.verts)
             v0, v1 = e.verts[0], e.verts[1]
@@ -964,10 +1326,35 @@ def _uv_safe_quad_merge(bm, uv_l):
                     continue
                 j1 = l1.index(v1)
                 comb = [l0[(i1 + 1 + k) % nv0] for k in range(nv0)] + [l1[(j1 + 1 + k) % nv1] for k in range(nv1 - 2)]
-            if len(comb) != len(set(comb)) or len(comb) > 4:
+            if len(comb) != len(set(comb)):
                 continue
             nn = f0.normal.normalized()
             _, u_ax, v_ax = mpr._plane_basis(nn)
+            o = comb[0].co
+            # Reduce collinear degree-3 interior seam vertices shared only by {f0, f1}
+            changed_c = True
+            while changed_c and len(comb) > 3:
+                changed_c = False
+                for ci, cvt in enumerate(comb):
+                    if set(cvt.link_faces) == {f0, f1} and len(cvt.link_edges) == 3:
+                        pv = comb[(ci - 1) % len(comb)]
+                        nv = comb[(ci + 1) % len(comb)]
+                        p2 = ((pv.co - o).dot(u_ax), (pv.co - o).dot(v_ax))
+                        c2 = ((cvt.co - o).dot(u_ax), (cvt.co - o).dot(v_ax))
+                        n2 = ((nv.co - o).dot(u_ax), (nv.co - o).dot(v_ax))
+                        ax1, ay1 = c2[0] - p2[0], c2[1] - p2[1]
+                        ax2, ay2 = n2[0] - c2[0], n2[1] - c2[1]
+                        l1 = math.hypot(ax1, ay1)
+                        l2 = math.hypot(ax2, ay2)
+                        if l1 > 1e-9 and l2 > 1e-9:
+                            sin_c = abs(ax1 * ay2 - ay1 * ax2) / (l1 * l2)
+                            cos_c = (ax1 * ax2 + ay1 * ay2) / (l1 * l2)
+                            if sin_c <= 0.02 and cos_c > 0.5:
+                                comb.pop(ci)
+                                changed_c = True
+                                break
+            if len(comb) < 3 or len(comb) > 4:
+                continue
             o = comb[0].co
             pts2 = [((vt.co - o).dot(u_ax), (vt.co - o).dot(v_ax)) for vt in comb]
             if not _is_convex_2d_safe(pts2):
@@ -976,22 +1363,16 @@ def _uv_safe_quad_merge(bm, uv_l):
             if qme > 0.5 and qval < 0.055:
                 continue
             uv_map = {}
-            for ff in (f0, f1):
-                for lp in ff.loops:
-                    if lp.vert not in uv_map:
-                        uv_map[lp.vert] = (float(lp[uv_l].uv.x), float(lp[uv_l].uv.y))
+            for lp in f0.loops:
+                uv_map[lp.vert] = (float(lp[uv_l].uv.x), float(lp[uv_l].uv.y))
+            du_s, dv_s = shift
+            for lp in f1.loops:
+                if lp.vert not in uv_map:
+                    uv_map[lp.vert] = (float(lp[uv_l].uv.x) + du_s, float(lp[uv_l].uv.y) + dv_s)
             m_idx = f0.material_index
-            bm.faces.remove(f0)
-            bm.faces.remove(f1)
-            try:
-                nf = bm.faces.new(comb)
-                nf.material_index = m_idx
-                for lp in nf.loops:
-                    lp[uv_l].uv = uv_map[lp.vert]
+            if _bm_replace_faces_tx(bm, uv_l, (f0, f1), (comb,), m_idx, uv_map):
                 did += 1
                 merged += 1
-            except ValueError:
-                pass
         if did == 0:
             break
     mpr._clean_orphans(bm)
@@ -1110,23 +1491,9 @@ def _resplit_quads_adjacent_to_slivers(bm, uv_l):
                 # Verify orientation of nq_verts matches nn
                 if (nq_verts[1].co - nq_verts[0].co).cross(nq_verts[2].co - nq_verts[0].co).dot(nn) < 0:
                     nq_verts = [nq_verts[0], nq_verts[3], nq_verts[2], nq_verts[1]]
-                bm.faces.remove(sf)
-                bm.faces.remove(qf)
-                created = []
-                try:
-                    f_q = bm.faces.new(nq_verts)
-                    f_t = bm.faces.new(t_other)
-                    created = [f_q, f_t]
-                    for nf in created:
-                        nf.material_index = m_idx
-                        for lp in nf.loops:
-                            lp[uv_l].uv = uv_map[lp.vert]
+                if _bm_replace_faces_tx(bm, uv_l, (sf, qf), (nq_verts, t_other), m_idx, uv_map):
                     did += 1
                     resplit_cnt += 1
-                except ValueError:
-                    for cf in created:
-                        if cf.is_valid:
-                            bm.faces.remove(cf)
         if did == 0:
             break
         _edge_flip_sliver_tris(bm, uv_l)
@@ -1149,12 +1516,14 @@ def _retile_residual_sliver_regions(bm, uv_l):
         if not start_f.is_valid or start_f.index in visited:
             continue
         reg = []
+        face_shift = {start_f: (0, 0)}
         stack = [start_f]
         visited.add(start_f.index)
         nn = start_f.normal.normalized()
         while stack:
             f = stack.pop()
             reg.append(f)
+            su, sv = face_shift[f]
             for e in f.edges:
                 if len(e.link_faces) != 2:
                     continue
@@ -1170,8 +1539,18 @@ def _retile_residual_sliver_regions(bm, uv_l):
                 lp1b = next((l for l in nb.loops if l.vert == v1), None)
                 if None in (lp0a, lp0b, lp1a, lp1b):
                     continue
-                if (lp0a[uv_l].uv - lp0b[uv_l].uv).length > 5e-4 or (lp1a[uv_l].uv - lp1b[uv_l].uv).length > 5e-4:
+                du0 = float((lp0a[uv_l].uv.x + su) - lp0b[uv_l].uv.x)
+                dv0 = float((lp0a[uv_l].uv.y + sv) - lp0b[uv_l].uv.y)
+                du1 = float((lp1a[uv_l].uv.x + su) - lp1b[uv_l].uv.x)
+                dv1 = float((lp1a[uv_l].uv.y + sv) - lp1b[uv_l].uv.y)
+                if (
+                    abs(du0 - du1) > 5e-4
+                    or abs(dv0 - dv1) > 5e-4
+                    or abs(du0 - round(du0)) > 5e-4
+                    or abs(dv0 - round(dv0)) > 5e-4
+                ):
                     continue
+                face_shift[nb] = (int(round(du0)), int(round(dv0)))
                 visited.add(nb.index)
                 stack.append(nb)
 
@@ -1185,9 +1564,10 @@ def _retile_residual_sliver_regions(bm, uv_l):
         origin = sum((v.co for v in reg_verts), Vector((0.0, 0.0, 0.0))) / max(len(reg_verts), 1)
         reg_uvs = {}
         for rf in reg:
+            rsu, rsv = face_shift[rf]
             for lp in rf.loops:
                 if lp.vert not in reg_uvs:
-                    reg_uvs[lp.vert] = (float(lp[uv_l].uv.x), float(lp[uv_l].uv.y))
+                    reg_uvs[lp.vert] = (float(lp[uv_l].uv.x) + rsu, float(lp[uv_l].uv.y) + rsv)
 
         # Fit local 2D affine UV transform
         pts_a = [((v.co - origin).dot(u_ax), (v.co - origin).dot(v_ax)) for v in reg_verts]
@@ -1213,8 +1593,6 @@ def _retile_residual_sliver_regions(bm, uv_l):
             continue
 
         # Directed boundary edges of reg
-        dir_edges = []
-        v_to_idx = {v: i for i, v in enumerate(reg_verts)}
         ec_dir = collections.Counter()
         for rf in reg:
             rvs = list(rf.verts)
@@ -1230,6 +1608,10 @@ def _retile_residual_sliver_regions(bm, uv_l):
         if any(len(nxts) != 1 for nxts in adj_bnd.values()):
             continue
 
+        bnd_verts = sorted({v for a, b in bnd_dir for v in (a, b)}, key=lambda v: v.index)
+        v_to_idx = {v: i for i, v in enumerate(bnd_verts)}
+        bnd_pts = [((v.co - origin).dot(u_ax), (v.co - origin).dot(v_ax)) for v in bnd_verts]
+
         loops_2d = []
         seen_bnd = set()
         for a, _b in bnd_dir:
@@ -1239,20 +1621,20 @@ def _retile_residual_sliver_regions(bm, uv_l):
             cur = a
             while cur not in seen_bnd:
                 seen_bnd.add(cur)
-                lp_2.append(pts_a[v_to_idx[cur]])
+                lp_2.append(bnd_pts[v_to_idx[cur]])
                 cur = adj_bnd[cur][0]
             loops_2d.append(lp_2)
 
         ce = [(v_to_idx[a], v_to_idx[b]) for a, b in bnd_dir]
         expected_dir = {(v_to_idx[a], v_to_idx[b]) for a, b in bnd_dir}
-        n_b = len(reg_verts)
+        n_b = len(bnd_verts)
         steiner = []
         best_tris = None
         best_steiner = []
         best_bad = old_sliv
 
         for _sp in range(4):
-            vc = [Vector(p) for p in (pts_a + steiner)]
+            vc = [Vector(p) for p in (bnd_pts + steiner)]
             try:
                 ov, _, of, _, _, _ = delaunay_2d_cdt(vc, ce, [], 0, 1e-4, False)
             except Exception:
@@ -1312,12 +1694,14 @@ def _retile_residual_sliver_regions(bm, uv_l):
             continue
 
         ref_m = start_f.material_index
+        nm_v_before = sum(1 for vv in bm.verts if vv.is_valid and len(vv.link_edges) > 0 and not vv.is_manifold)
+        dead_e_before = {ed for ed in bm.edges if ed.is_valid and len(ed.link_faces) == 0}
         saved = [(list(rf.verts), rf.material_index, [(float(lp[uv_l].uv.x), float(lp[uv_l].uv.y)) for lp in rf.loops]) for rf in reg]
         for rf in reg:
             if rf.is_valid:
                 bm.faces.remove(rf)
         s_bmvs = [bm.verts.new(origin + u_ax * sx + v_ax * sy) for sx, sy in best_steiner]
-        idx_to_v = reg_verts + s_bmvs
+        idx_to_v = bnd_verts + s_bmvs
         au, bu, cu, av, bv, cv = aff
         created = []
         failed = False
@@ -1333,7 +1717,12 @@ def _retile_residual_sliver_regions(bm, uv_l):
             except ValueError:
                 failed = True
                 break
-        if failed or any(len(e.link_faces) > 2 for cf in created for e in cf.edges):
+        if not failed:
+            for ed in list(bm.edges):
+                if ed.is_valid and len(ed.link_faces) == 0 and ed not in dead_e_before:
+                    bm.edges.remove(ed)
+        nm_v_after = sum(1 for vv in bm.verts if vv.is_valid and len(vv.link_edges) > 0 and not vv.is_manifold)
+        if failed or nm_v_after > nm_v_before or any(len(e.link_faces) > 2 for cf in created for e in cf.edges):
             for cf in created:
                 if cf.is_valid:
                     bm.faces.remove(cf)
@@ -1354,6 +1743,156 @@ def _retile_residual_sliver_regions(bm, uv_l):
         mpr._clean_orphans(bm)
         bm.normal_update()
     return retiled
+
+
+def _split_near_tjunctions_tx(bm, uv_l, tol=1.1e-3):
+    """Transactionally split triangle edges where an existing vertex lies <= tol along the interior."""
+    if len(bm.verts) > 40000:
+        return 0
+    split_total = 0
+    cell = 0.05
+    for _tp in range(3):
+        bm.verts.ensure_lookup_table()
+        bm.edges.ensure_lookup_table()
+        bm.faces.ensure_lookup_table()
+        v_coords = {v: (float(v.co.x), float(v.co.y), float(v.co.z)) for v in bm.verts if v.is_valid}
+        v_grid = collections.defaultdict(list)
+        for v, (vx, vy, vz) in v_coords.items():
+            v_grid[(int(math.floor(vx / cell)), int(math.floor(vy / cell)), int(math.floor(vz / cell)))].append(v)
+
+        did = 0
+        for e in list(bm.edges):
+            if not e.is_valid or len(e.link_faces) != 2:
+                continue
+            f0, f1 = e.link_faces[0], e.link_faces[1]
+            if not (f0.is_valid and f1.is_valid) or len(f0.verts) != 3 or len(f1.verts) != 3:
+                continue
+            va, vb = e.verts[0], e.verts[1]
+            if not (va.is_valid and vb.is_valid):
+                continue
+            ax, ay, az = v_coords[va]
+            bx, by, bz = v_coords[vb]
+            dx, dy, dz = bx - ax, by - ay, bz - az
+            l2 = dx * dx + dy * dy + dz * dz
+            if l2 <= 2.2e-3 * 2.2e-3:
+                continue
+            elen = math.sqrt(l2)
+            invl = 1.0 / elen
+            opp0 = next((x for x in f0.verts if x != va and x != vb), None)
+            opp1 = next((x for x in f1.verts if x != va and x != vb), None)
+            if opp0 is None or opp1 is None or opp0 == opp1:
+                continue
+
+            steps = max(2, int(elen / 0.025) + 1)
+            checked = {va, vb, opp0, opp1}
+            best = None
+            for s in range(steps + 1):
+                u = s / steps
+                cx = int(math.floor((ax + u * dx) / cell))
+                cy = int(math.floor((ay + u * dy) / cell))
+                cz = int(math.floor((az + u * dz) / cell))
+                for ox in (-1, 0, 1):
+                    for oy in (-1, 0, 1):
+                        for oz in (-1, 0, 1):
+                            for vv in v_grid.get((cx + ox, cy + oy, cz + oz), ()):
+                                if not vv.is_valid or vv in checked:
+                                    continue
+                                checked.add(vv)
+                                vx, vy, vz = v_coords[vv]
+                                px, py, pz = vx - ax, vy - ay, vz - az
+                                proj = (px * dx + py * dy + pz * dz) * invl
+                                if proj < 1e-3 or proj > elen - 1e-3:
+                                    continue
+                                t = proj * invl
+                                qx, qy, qz = ax + t * dx - vx, ay + t * dy - vy, az + t * dz - vz
+                                d = math.sqrt(qx * qx + qy * qy + qz * qz)
+                                if d <= tol and (best is None or d < best[0]):
+                                    best = (d, t, vv)
+            if best is None:
+                continue
+            _, t_param, target_v = best
+
+            l0, l1 = list(f0.verts), list(f1.verts)
+            i0 = l0.index(va)
+            if l0[(i0 + 1) % 3] == vb:
+                rings_spec = [
+                    (f0.material_index, [(va, target_v, opp0), (target_v, vb, opp0)], f0),
+                    (f1.material_index, [(vb, target_v, opp1), (target_v, va, opp1)], f1),
+                ]
+            else:
+                rings_spec = [
+                    (f0.material_index, [(vb, target_v, opp0), (target_v, va, opp0)], f0),
+                    (f1.material_index, [(va, target_v, opp1), (target_v, vb, opp1)], f1),
+                ]
+
+            saved = [
+                (list(ff.verts), ff.material_index, [(float(lp[uv_l].uv.x), float(lp[uv_l].uv.y)) for lp in ff.loops])
+                for ff in (f0, f1)
+            ]
+            watch_verts = {va, vb, opp0, opp1, target_v}
+            watch_edges_b = {ed for v in watch_verts for ed in v.link_edges}
+            dead_edges_b = {ed for ed in watch_edges_b if len(ed.link_faces) == 0}
+            ob_b = sum(1 for ed in watch_edges_b if len(ed.link_faces) == 1)
+            nmb_b = sum(1 for ed in watch_edges_b if len(ed.link_faces) > 2)
+            nm_v_b = sum(1 for v in watch_verts if v.is_valid and not v.is_manifold)
+
+            uv_f0 = {lp.vert: (float(lp[uv_l].uv.x), float(lp[uv_l].uv.y)) for lp in f0.loops}
+            uv_f1 = {lp.vert: (float(lp[uv_l].uv.x), float(lp[uv_l].uv.y)) for lp in f1.loops}
+            uv_f0[target_v] = (
+                uv_f0[va][0] + t_param * (uv_f0[vb][0] - uv_f0[va][0]),
+                uv_f0[va][1] + t_param * (uv_f0[vb][1] - uv_f0[va][1]),
+            )
+            uv_f1[target_v] = (
+                uv_f1[va][0] + t_param * (uv_f1[vb][0] - uv_f1[va][0]),
+                uv_f1[va][1] + t_param * (uv_f1[vb][1] - uv_f1[va][1]),
+            )
+            bm.faces.remove(f0)
+            bm.faces.remove(f1)
+            created = []
+            failed = False
+            for m_i, r_list, src_f in rings_spec:
+                uvm = uv_f0 if src_f == f0 else uv_f1
+                for ring in r_list:
+                    try:
+                        nf = bm.faces.new(ring)
+                        nf.material_index = m_i
+                        for lp in nf.loops:
+                            lp[uv_l].uv = uvm[lp.vert]
+                        created.append(nf)
+                    except ValueError:
+                        failed = True
+                        break
+                if failed:
+                    break
+            if not failed:
+                for ed in watch_edges_b - dead_edges_b:
+                    if ed.is_valid and len(ed.link_faces) == 0:
+                        bm.edges.remove(ed)
+            watch_edges_a = {ed for v in watch_verts if v.is_valid for ed in v.link_edges}
+            ob_a = sum(1 for ed in watch_edges_a if len(ed.link_faces) == 1)
+            nmb_a = sum(1 for ed in watch_edges_a if len(ed.link_faces) > 2)
+            nm_v_a = sum(1 for v in watch_verts if v.is_valid and not v.is_manifold)
+            if failed or len(created) != 4 or ob_a > ob_b or nmb_a > nmb_b or nm_v_a > nm_v_b:
+                for cf in created:
+                    if cf.is_valid:
+                        bm.faces.remove(cf)
+                for svs, sm, suvs in saved:
+                    try:
+                        rf = bm.faces.new(svs)
+                        rf.material_index = sm
+                        for lp, uv_val in zip(rf.loops, suvs):
+                            lp[uv_l].uv = uv_val
+                    except ValueError:
+                        pass
+            else:
+                did += 1
+                split_total += 1
+        if did == 0:
+            break
+    if split_total:
+        mpr._clean_orphans(bm)
+        bm.normal_update()
+    return split_total
 
 loaded_imgs = {}
 mat_cache = {}
@@ -1420,17 +1959,26 @@ for obj_spec in (scene_spec.get("objects") or []):
                 lp[uv_l].uv = (float(uv_val[0]), float(uv_val[1]))
 
     bm.normal_update()
+    _fix_degenerate_tris(bm, uv_l)
     _edge_flip_sliver_tris(bm, uv_l)
     merged_q = _uv_safe_quad_merge(bm, uv_l)
-    merged_q += _resplit_quads_adjacent_to_slivers(bm, uv_l)
-    if _fix_sliver_quads_via_retriangulate(bm, uv_l):
-        _edge_flip_sliver_tris(bm, uv_l)
+    if any(_is_strict_sliver(f) for f in bm.faces):
+        _resplit_quads_adjacent_to_slivers(bm, uv_l)
+        _retile_residual_sliver_regions(bm, uv_l)
         merged_q += _uv_safe_quad_merge(bm, uv_l)
-        merged_q += _resplit_quads_adjacent_to_slivers(bm, uv_l)
-    if _retile_residual_sliver_regions(bm, uv_l):
+    if any(_is_strict_sliver(f) for f in bm.faces):
+        _fix_sliver_quads_via_retriangulate(bm, uv_l)
         _edge_flip_sliver_tris(bm, uv_l)
+        _subdivide_ribbon_slivers(bm, uv_l)
+        _bisect_sliver_tris(bm, uv_l)
         merged_q += _uv_safe_quad_merge(bm, uv_l)
-        merged_q += _resplit_quads_adjacent_to_slivers(bm, uv_l)
+    _split_near_tjunctions_tx(bm, uv_l, tol=1.1e-3)
+    merged_q += _uv_safe_quad_merge(bm, uv_l)
+    _fix_degenerate_tris(bm, uv_l)
+    mpr._clean_orphans(bm)
+    if bm.faces and all(len(e.link_faces) == 2 for e in bm.edges):
+        bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+    bm.normal_update()
     total_merged_quads += merged_q
 
     sharp_rad = math.radians(30.0)
@@ -1482,7 +2030,20 @@ if bpy.data.images:
         pass
 
 out_blend.parent.mkdir(parents=True, exist_ok=True)
-bpy.ops.wm.save_as_mainfile(filepath=str(out_blend))
+bpy.context.preferences.filepaths.save_version = 0
+bpy.ops.wm.save_as_mainfile(filepath=str(out_blend), compress=True)
+out_glb = out_blend.with_suffix(".glb")
+try:
+    bpy.ops.export_scene.gltf(
+        filepath=str(out_glb),
+        export_format="GLB",
+        export_materials="EXPORT",
+        export_texcoords=True,
+        export_normals=True,
+        export_apply=True,
+    )
+except Exception:
+    out_glb = None
 
 packed_sha = {
     img.name: hashlib.sha256(img.packed_file.data).hexdigest()
@@ -1493,6 +2054,7 @@ rep = {
     "version": cfg["version"],
     "floor_id": floor_id,
     "out_blend": str(out_blend),
+    "out_glb": str(out_glb) if out_glb is not None else None,
     "collection": floor_id,
     "object_count": len(object_reports),
     "objects": object_reports,
@@ -1519,7 +2081,7 @@ def run_unified_zero_error_floor(
     rag_db_path: pathlib.Path | str | None = None,
     verify: bool = True,
     qa_views: int = 8,
-    timeout_s: int = 360,
+    timeout_s: int = 600,
 ) -> dict[str, Any]:
     """Run Unified Engine V3 (Embree purge + Volumetric SOLID/AIR + Modular Detail + Scoped Grouping + Stage 4)."""
     t0 = time.perf_counter()
@@ -1552,29 +2114,28 @@ def run_unified_zero_error_floor(
         cache_p.parent.mkdir(parents=True, exist_ok=True)
         cache_p.write_text(json.dumps({"cleaned": cleaned, "stats": emb_stats}), encoding="utf-8")
 
-    # 3. Partition clean visible mesh into Structural shell(s) vs. Modular Detail islands
-    struct_indices, detail_island_lists = _partition_structure_and_detail(cleaned)
-    raw_struct_indices, _ = _partition_structure_and_detail(raw)
-
-    struct_payload: dict[str, Any] | None = None
-    struct_stats: dict[str, Any] = {}
-    if struct_indices:
-        cleaned_struct = _compact_subpayload(cleaned["verts"], cleaned["faces"], struct_indices, raw["materials"])
-        raw_struct = (
-            _compact_subpayload(raw["verts"], raw["faces"], raw_struct_indices, raw["materials"])
-            if raw_struct_indices
-            else cleaned_struct
-        )
-        rebuilt_s = scr.rebuild_solid_cell_boundary(raw_struct, cleaned_struct)
-        struct_payload = rebuilt_s["payload"]
-        struct_stats = rebuilt_s["stats"]
-
+    # 3. Full-Depth Direct-Plane Core Solidification (preserves exact visible exterior/oblique/window/railing/stair planes, materials & UVs)
+    rebuilt_core = dsc.rebuild_direct_solid_core(raw, cleaned)
+    struct_payload: dict[str, Any] | None = rebuilt_core["payload"]
+    struct_stats: dict[str, Any] = rebuilt_core["stats"]
     closed_details: list[dict[str, Any]] = []
-    for f_idxs in detail_island_lists:
-        sub = _compact_subpayload(cleaned["verts"], cleaned["faces"], f_idxs, raw["materials"])
-        closed_details.append(_close_open_detail_island(sub, floor_bmin, floor_bmax))
 
-    struct_payload, closed_details = _fuse_touching_details_into_structure(raw, struct_payload, closed_details)
+    def _payload_surface_area(pay: Mapping[str, Any] | None) -> float:
+        if not pay or not pay.get("faces") or not pay.get("verts"):
+            return 0.0
+        vv = np.asarray(pay["verts"], dtype=np.float64)
+        tot = 0.0
+        for f in pay["faces"]:
+            pts = vv[f["v"]]
+            for k in range(1, len(pts) - 1):
+                tot += 0.5 * float(np.linalg.norm(np.cross(pts[k] - pts[0], pts[k + 1] - pts[0])))
+        return tot
+
+    solid_core_area_m2 = round(
+        _payload_surface_area(struct_payload) + sum(_payload_surface_area(d) for d in closed_details), 4
+    )
+    struct_stats["raw_total_area_m2"] = round(_payload_surface_area(raw), 4)
+    struct_stats["solid_core_area_m2"] = solid_core_area_m2
 
     # 4. Chunk RAG consultation & Zero Texture-Bleed Semantic Grouping
     router = ChunkRagRouter(
@@ -1595,6 +2156,7 @@ def run_unified_zero_error_floor(
     )
 
     scene_spec = _build_scoped_components_payload(raw, struct_payload, closed_details, floor_id=fid)
+    scene_spec["blueprint"]["axis_normalized"] = str(raw.get("axis_normalized") or "z_up_native")
     bp_json_path = out_p / f"{fid}.unified.blueprint.json"
     bp_json_path.write_text(json.dumps(scene_spec["blueprint"], indent=2) + "\n", encoding="utf-8")
 
@@ -1662,6 +2224,7 @@ def run_unified_zero_error_floor(
             source_obj=src_p,
             blueprint_json=bp_json_path,
             expected_sha256=bl_rep.get("packed_image_sha256") or None,
+            reference_area_m2=solid_core_area_m2 if solid_core_area_m2 > 1e-9 else None,
             qa_render_dir=(out_p / "qa_pngs") if qa_views > 0 else None,
             qa_views=qa_views,
             report_out=out_p / f"{fid}.unified.stage4.json",
