@@ -178,6 +178,45 @@ def enforce_exterior_preservation_rule(
     }
 
 
+def enforce_solid_zero_error_hard_gate(
+    metrics: Mapping[str, Any] | None,
+    exterior_preservation_hard_rule: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Binding Stage 4 Hard Gate (Milestone A): reject any build automatically unless
+    ALL THREE invariants pass simultaneously:
+      1. `exterior_preservation_hard_rule["passed"] is True`
+      2. `metrics["open_edges"] == 0`
+      3. `metrics["buried_cavity_trash"] == 0`
+    """
+    m = metrics if isinstance(metrics, Mapping) else {}
+    ext = exterior_preservation_hard_rule if isinstance(exterior_preservation_hard_rule, Mapping) else {}
+
+    ext_passed = ext.get("passed") is True
+    open_edges = m.get("open_edges")
+    buried_cavity_trash = m.get("buried_cavity_trash")
+
+    open_ok = type(open_edges) is int and open_edges == 0
+    buried_ok = type(buried_cavity_trash) is int and buried_cavity_trash == 0
+
+    violations: list[str] = []
+    if not ext_passed:
+        ext_viols = ext.get("violations")
+        detail = ",".join(str(v) for v in ext_viols) if isinstance(ext_viols, (list, tuple)) and ext_viols else "failed"
+        violations.append(f"exterior_preservation_hard_rule_failed:{detail}")
+    if not open_ok:
+        violations.append(f"open_edges_nonzero:{open_edges}")
+    if not buried_ok:
+        violations.append(f"buried_cavity_trash_nonzero:{buried_cavity_trash}")
+
+    return {
+        "passed": len(violations) == 0,
+        "violations": violations,
+        "exterior_preservation_passed": ext_passed,
+        "open_edges": open_edges if type(open_edges) is int else None,
+        "buried_cavity_trash": buried_cavity_trash if type(buried_cavity_trash) is int else None,
+    }
+
+
 def build_dashboard_12_error_summary(
     metrics: Mapping[str, Any],
     embree_diag: Mapping[str, Any] | None = None,
@@ -1562,6 +1601,7 @@ def verify_floor_blend(
 
     gate = evaluate_zero_error_gate(metrics)
     ext_rule = enforce_exterior_preservation_rule(embree_diag.get("guard26_totals") if isinstance(embree_diag, dict) else None)
+    solid_hard_gate = enforce_solid_zero_error_hard_gate(metrics, ext_rule)
     dash_12 = build_dashboard_12_error_summary(
         metrics,
         embree_diag if isinstance(embree_diag, dict) else None,
@@ -1570,18 +1610,22 @@ def verify_floor_blend(
     all_failures = list(gate.failures)
     if before_payload is not None and not ext_rule["passed"] and "exterior_preservation_hard_rule" not in all_failures:
         all_failures.append("exterior_preservation_hard_rule")
+    if before_payload is not None and not solid_hard_gate["passed"] and "solid_zero_error_hard_gate" not in all_failures:
+        all_failures.append("solid_zero_error_hard_gate")
 
+    overall_passed = gate.passed and (before_payload is None or (ext_rule["passed"] and solid_hard_gate["passed"]))
     full_report = {
         "blend_path": str(Path(blend_path).resolve()),
         "source_obj": str(Path(source_obj).resolve()) if source_obj else None,
         "blueprint_json": str(Path(blueprint_json).resolve()) if blueprint_json else None,
         "blender_version": b_meas.get("blender_version"),
-        "passed": gate.passed and (before_payload is None or ext_rule["passed"]),
+        "passed": overall_passed,
         "failures": all_failures,
         "pending": list(gate.pending),
         "invalid": list(gate.invalid),
         "metrics": dict(gate.metrics),
         "exterior_preservation_hard_rule": ext_rule,
+        "solid_zero_error_hard_gate": solid_hard_gate,
         "dashboard_12_errors": dash_12,
         "diagnostics": {
             "object_count": b_meas.get("object_count"),

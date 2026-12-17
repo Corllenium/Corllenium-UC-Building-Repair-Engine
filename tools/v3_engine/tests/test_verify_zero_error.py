@@ -541,3 +541,61 @@ def test_measurement_worker_includes_object_on_every_face():
     compile(source, "<worker>", "exec")
     assert "for obj_idx, obj in enumerate(mesh_objs)" in source
     assert '"o": obj_idx' in source
+
+
+def test_solid_zero_error_hard_gate_requires_exterior_open_edges_and_buried_cavity_zero():
+    """Milestone A Hard Gate: reject unless exterior_preservation_hard_rule.passed == True
+    AND open_edges == 0 AND buried_cavity_trash == 0."""
+    ext_ok = gate.enforce_exterior_preservation_rule(
+        {
+            "model_px": 5_759_475,
+            "holes": 0,
+            "fragment_removed": 0,
+            "material_changed": 6,
+            "moved_other": 0,
+            "grown": 1,
+        }
+    )
+    ext_bad = gate.enforce_exterior_preservation_rule(
+        {
+            "model_px": 5_759_475,
+            "holes": 2,
+            "fragment_removed": 0,
+            "material_changed": 3699,
+            "moved_other": 9595,
+            "grown": 0,
+        }
+    )
+
+    ok_res = gate.enforce_solid_zero_error_hard_gate(
+        {"open_edges": 0, "buried_cavity_trash": 0},
+        ext_ok,
+    )
+    assert ok_res["passed"] is True
+    assert ok_res["violations"] == []
+    assert ok_res["exterior_preservation_passed"] is True
+    assert ok_res["open_edges"] == 0
+    assert ok_res["buried_cavity_trash"] == 0
+
+    # Rejects --mode preserve pattern (ext ok, but open_edges > 0 and buried > 0)
+    pres_res = gate.enforce_solid_zero_error_hard_gate(
+        {"open_edges": 3520, "buried_cavity_trash": 170},
+        ext_ok,
+    )
+    assert pres_res["passed"] is False
+    assert any(v.startswith("open_edges_nonzero:") for v in pres_res["violations"])
+    assert any(v.startswith("buried_cavity_trash_nonzero:") for v in pres_res["violations"])
+
+    # Rejects thin-skin adaptive pattern (open_edges == 0, but ext failed and buried > 0)
+    thin_res = gate.enforce_solid_zero_error_hard_gate(
+        {"open_edges": 0, "buried_cavity_trash": 29989},
+        ext_bad,
+    )
+    assert thin_res["passed"] is False
+    assert any(v.startswith("exterior_preservation_hard_rule_failed:") for v in thin_res["violations"])
+    assert any(v.startswith("buried_cavity_trash_nonzero:") for v in thin_res["violations"])
+
+    # Rejects missing / non-int metrics (never silently passes)
+    missing_res = gate.enforce_solid_zero_error_hard_gate({"open_edges": 0}, ext_ok)
+    assert missing_res["passed"] is False
+    assert any(v.startswith("buried_cavity_trash_nonzero:") for v in missing_res["violations"])
