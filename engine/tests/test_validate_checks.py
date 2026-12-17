@@ -527,6 +527,10 @@ def test_without_errors_given_validate_runs_find_errors_on_both_meshes():
     room = closed_room()
     v = validate(room, _without_faces(room, [4, 5]), _looks("plaster", "brick"))
     assert v.report["checks"]["problems"]["kinds"]["hidden"]["before"] == 0, "walkable room faces are visible inside"
+    cal = v.report["checks"]["problems"]["hidden_calibration"]["before"]
+    assert cal["buried_cavity_trash"] == 0
+    assert cal["navigable_interior"] > 0
+    assert cal["exterior_hidden_raw"] == cal["navigable_interior"]
 
 
 def test_loading_the_validator_does_not_load_the_code_it_judges():

@@ -11,6 +11,11 @@ def buried_cavity_mask(ext_vis, int_vis):
     return (ext_vis == 0) & (int_vis == 0)
 
 
+def navigable_interior_mask(ext_vis, int_vis):
+    """Exterior-unobserved faces that are visible from walkable interior room probes."""
+    return (ext_vis == 0) & (int_vis > 0)
+
+
 def interior_visibility(pos_in, tris, ok):
     caster = EmbreeCaster(pos_in, tris)
     probes = _build_walkable_probes(pos_in, tris, ok, caster, pos_in.max(axis=0))

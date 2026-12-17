@@ -35,6 +35,13 @@ def test_a_face_sealed_inside_a_box_is_hidden():
     e = find_errors(box_with_partition(), PROFILE)
     assert e["faces"]["hidden"] == [12, 13]
     assert e["counts"]["hidden"] == 2
+    assert e["layers"]["navigable_interior"] == []
+    assert e["layer_counts"]["navigable_interior"] == 0
+    assert e["hidden_breakdown"] == {
+        "buried_cavity_trash": 2,
+        "navigable_interior": 0,
+        "exterior_hidden_raw": 2,
+    }
 
 
 def test_a_face_turned_inside_out_is_reversed():
@@ -129,11 +136,25 @@ def test_walkable_partition_is_exterior_hidden_but_not_buried():
     report = find_errors(box_with_partition(size=300), PROFILE)
     assert report["counts"]["hidden"] == 0
     assert report["exterior_hidden_raw"] == [12, 13]
+    assert report["layers"]["navigable_interior"] == [12, 13]
+    assert report["layer_counts"]["navigable_interior"] == 2
+    assert report["hidden_breakdown"] == {
+        "buried_cavity_trash": 0,
+        "navigable_interior": 2,
+        "exterior_hidden_raw": 2,
+    }
     assert report["spots"]["hidden"] == []
 
 
-@pytest.mark.parametrize("ext,int_,expected", [(0, 0, True), (0, 1, False), (1, 0, False),
-                                              (1, 1, False), (1e-12, 0, False)])
-def test_cavity_score(ext, int_, expected):
-    from engine.vis.interior import buried_cavity_mask
-    assert buried_cavity_mask(ext, int_) is expected
+@pytest.mark.parametrize("ext,int_,expected_buried,expected_nav", [
+    (0, 0, True, False),
+    (0, 1, False, True),
+    (1, 0, False, False),
+    (1, 1, False, False),
+    (1e-12, 0, False, False),
+])
+def test_cavity_score(ext, int_, expected_buried, expected_nav):
+    from engine.vis.interior import buried_cavity_mask, navigable_interior_mask
+    assert buried_cavity_mask(ext, int_) is expected_buried
+    assert navigable_interior_mask(ext, int_) is expected_nav
+    assert not (buried_cavity_mask(ext, int_) and navigable_interior_mask(ext, int_))
