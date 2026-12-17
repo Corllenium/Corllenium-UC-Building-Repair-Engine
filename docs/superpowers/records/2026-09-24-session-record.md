@@ -1635,3 +1635,5 @@ Exact corrected-core trace localizes the remaining closure failure before collap
 ### 18 December 2026 — Sprint 2 final measured result
 
 Final independent owner CLI exited 1: engine 1005.07s, wall 1007.573s. Fresh blend/GLB/Stage4/summary and all eight PNGs were independently read; root also opened all images. Exterior hard rule PASS (holes 0, fragment_removed 0; material 0.004065%, moved 0.007586%, grown 0.007972%). Full Guard26/Stage4 FAIL. Faces 340419; cracks 41381; coplanar edges 78552; buried 38056; slivers 160 and flicker 47 regress from 115/40. All 68 tests pass; source/input hashes unchanged. Sprint 2 is incomplete, candidate rejected; local source checkpoint only, no publication/push/merge. Full twelve rows and 24 Guard26 counters: 2026-12-18-v3-sprint2.md.
+
+Sprint 2 source checkpoint: 9dfa77f8, local only. The rejected floor verdict and all measurements remain explicit. No push or merge.
