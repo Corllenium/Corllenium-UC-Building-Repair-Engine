@@ -811,3 +811,53 @@ def test_closed_patches_do_not_reuse_a_reserved_bottom_diagonal():
     p,q = out[tris],vv[tt]
     np.testing.assert_allclose(np.linalg.norm(np.cross(p[:,1]-p[:,0],p[:,2]-p[:,0]),axis=1).sum(),
                                np.linalg.norm(np.cross(q[:,1]-q[:,0],q[:,2]-q[:,0]),axis=1).sum(),atol=1e-15)
+
+
+def test_subdivision_recovers_source_chart_under_small_manifold_drift():
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import subdivide_shell, _edge_counts
+    box = _box_payload(0.0, 0.0, 0.0, 0.2, 0.2, 0.2, ["side", "top"])
+    vv = np.asarray(box["verts"], dtype=np.float64)
+    tt = np.asarray([f["v"] for f in box["faces"]], dtype=np.int64)
+    mats = [int(f["m"]) for f in box["faces"]]
+    sv = vv.copy()
+    top_mask = sv[:, 2] > 0.1
+    # Apply Manifold-scale coplanar + normal drift (~2.4e-6 m / 1.5e-6 rad) that misses 1e-9 bins.
+    sv[top_mask, 2] += 2.1e-6 + 1.5e-6 * (sv[top_mask, 0] - 0.1)
+    out, tris, labels, _ = subdivide_shell(vv, tt, sv, tt, mats, [None] * len(tt))
+    assert set(_edge_counts(tris).values()) == {2}
+    top_tris = np.all(out[tris, 2] > 0.19, axis=1)
+    assert int(top_tris.sum()) == 2
+    assert np.all(labels >= 0)
+    assert np.all(np.asarray(mats)[labels[top_tris]] == 1), (
+        f"Expected top chart material 1, got {np.asarray(mats)[labels[top_tris]]}"
+    )
+
+
+def test_direct_solid_core_clamps_angled_thin_lip_prism_growth():
+    """Near-corner rays (0.96*p + 0.04*c) clamp prisms above thin bevel lips outside 0.85*p reach."""
+    verts = [
+        [0.0, 0.0, 0.02],   # 0 top front-left
+        [1.0, 0.0, 0.02],   # 1 top front-right
+        [0.5, 1.0, 0.02],   # 2 top thin tip
+        [0.0, 0.0, -0.12],  # 3 deep base left
+        [1.0, 0.0, -0.12],  # 4 deep base right
+        [0.2, 0.92, -0.12], # 5 deep shelf edge left
+        [0.8, 0.92, -0.12], # 6 deep shelf edge right
+        [0.3, 0.92, 0.011], # 7 thin lip step left
+        [0.7, 0.92, 0.011], # 8 thin lip step right
+        [0.5, 1.0, 0.011],  # 9 thin lip underside tip
+    ]
+    faces = [
+        {"v": [0, 1, 2], "m": 0, "uv": [[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]]},
+        {"v": [4, 3, 5], "m": 0, "uv": [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]},
+        {"v": [4, 5, 6], "m": 0, "uv": [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]},
+        {"v": [8, 7, 9], "m": 0, "uv": [[1.0, 0.0], [0.0, 0.0], [0.5, 1.0]]},
+    ]
+    src = {"materials": ["Trim"], "verts": verts, "faces": faces}
+    res = dsc.rebuild_direct_solid_core(src, src, max_core_depth_m=0.075)
+    v_out = np.asarray(res["payload"]["verts"], dtype=np.float64)
+    tip_verts = v_out[v_out[:, 1] >= 0.95]
+    assert len(tip_verts) > 0
+    assert float(tip_verts[:, 2].min()) >= 0.009, (
+        f"Prism sidewall extruded past thin 9mm underside lip: min z={float(tip_verts[:, 2].min())}"
+    )

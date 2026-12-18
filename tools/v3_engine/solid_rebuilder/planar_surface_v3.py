@@ -55,6 +55,7 @@ class _VertexPool:
         self.points = [np.asarray(point, dtype=float).copy() for point in original]
         self.edge_splits = defaultdict(dict)
         self.collapsed_edges = []
+        self.retained_zero_cells = set()
         self.aliases = {}
 
     def add(self, point):
@@ -258,6 +259,8 @@ def _exact_cells(patch, pool, verts):
             try:
                 _plane(points)
             except ValueError:
+                if tuple(sorted(map(int, tri))) in pool.retained_zero_cells:
+                    cells.append({"triangles": [tri], "uniform": -1})
                 continue
             cells.append({"triangles": [tri], "uniform": -1})
             continue
@@ -562,6 +565,16 @@ def _minimal_chart_component(patch, pool, triangles, labels, *, forbidden_edges=
 
 
 def _register_zero_cells(pool, verts, triangles):
+    collapsed = []
+    parents = {}
+
+    def root(edge):
+        parents.setdefault(edge, edge)
+        while parents[edge] != edge:
+            parents[edge] = parents[parents[edge]]
+            edge = parents[edge]
+        return edge
+
     for tri in triangles:
         points = verts[tri]
         lengths = [np.linalg.norm(points[(i+1)%3]-points[i]) for i in range(3)]
@@ -573,9 +586,22 @@ def _register_zero_cells(pool, verts, triangles):
              (Fraction(float(verts[b,axis]))-Fraction(float(verts[a,axis]))))
         if not 0 < t < 1:
             raise ValueError("Zero-area shell cell cannot be split without moving vertices")
-        pool.edge_splits[(a,b)][t] = m
-        pool.collapsed_edges.append((a,b,m,t))
-
+        collapsed.append((a,b,m,t))
+        for edge in (tuple(sorted((a,m))), tuple(sorted((m,b)))):
+            parents[root(edge)] = root((a,b))
+    groups = defaultdict(list)
+    for cell in collapsed:
+        groups[root(cell[:2])].append(cell)
+    for cells in groups.values():
+        ids = {vi for a,b,m,_ in cells for vi in (a,b,m)}
+        coordinates = {tuple(verts[vi]) for vi in ids}
+        if len(coordinates) != len(ids):
+            # These zero-area separators carry distinct original pinch vertices.
+            pool.retained_zero_cells.update(tuple(sorted((a,b,m))) for a,b,m,_ in cells)
+            continue
+        for a,b,m,t in cells:
+            pool.edge_splits[(a,b)][t] = m
+            pool.collapsed_edges.append((a,b,m,t))
 
 def _propagate_edge_hierarchy(pool, original_count):
     def root(vi):
@@ -659,6 +685,45 @@ def _collapse_zero_length_new_edges(pool, triangles, labels, original_count):
         triangles,labels = triangles[keep],labels[keep]
 
 
+def _retire_redundant_zero_cells(vertices, triangles, labels):
+    triangles = np.asarray(triangles,dtype=np.int64).reshape(-1,3)
+    labels = np.asarray(labels)
+    vertices = np.asarray(vertices,dtype=float)
+    edges = np.stack((triangles[:,[0,1]],triangles[:,[1,2]],triangles[:,[2,0]]),axis=1).reshape(-1,2)
+    _, inverse, counts = np.unique(np.sort(edges,axis=1),axis=0,return_inverse=True,return_counts=True)
+    forward = edges[:,0] < edges[:,1]
+    forward_counts = np.bincount(inverse,weights=forward,minlength=len(counts)).astype(np.int64)
+    edge_ids = inverse.reshape(-1,3)
+    directions = forward.reshape(-1,3)
+    candidates = np.flatnonzero(np.all(np.sort(counts[edge_ids],axis=1) == [1,3,3],axis=1))
+    keep = np.ones(len(triangles),dtype=bool)
+    for fi in candidates:
+        ids = edge_ids[fi]
+        if sorted(counts[ids]) != [1,3,3] or len(set(triangles[fi])) != 3:
+            continue
+        k = int(np.flatnonzero(counts[ids] == 1)[0])
+        a,b,m = [vertices[triangles[fi,(k+j)%3]] for j in range(3)]
+        pa,pb,pm = [[Fraction(float(x)) for x in point] for point in (a,b,m)]
+        delta = [y-x for x,y in zip(pa,pb)]
+        offset = [y-x for x,y in zip(pa,pm)]
+        cross = [delta[1]*offset[2]-delta[2]*offset[1],
+                 delta[2]*offset[0]-delta[0]*offset[2],
+                 delta[0]*offset[1]-delta[1]*offset[0]]
+        if any(cross) or not any(delta):
+            continue
+        axis = max(range(3),key=lambda i:abs(delta[i]))
+        if not 0 < offset[axis]/delta[axis] < 1:
+            continue
+        paired = counts[ids] == 3
+        if np.any((forward_counts[ids]-directions[fi])[paired] != 1):
+            continue
+        # The finite neighbors already pair along both short edges; only this zero cell owns the long edge.
+        keep[fi] = False
+        counts[ids] -= 1
+        forward_counts[ids] -= directions[fi]
+    return triangles[keep].tolist(),labels[keep].tolist(),int(np.count_nonzero(~keep))
+
+
 def subdivide_shell(verts, triangles, source_verts, source_triangles, source_mats, source_uvs,
                     *, overlap_policy="largest"):
     """Return a conformal shell triangulation and the source chart of each triangle."""
@@ -721,6 +786,91 @@ def subdivide_shell(verts, triangles, source_verts, source_triangles, source_mat
         if np.linalg.norm(translation) <= _EPS and np.max(abs(source_verts + translation - verts)) <= roundoff:
             chart_verts = verts
     degenerate_source = 0
+    _fallback_plane_bounds = None
+
+    def _ensure_fallback_plane_bounds():
+        nonlocal _fallback_plane_bounds
+        if _fallback_plane_bounds is not None:
+            return _fallback_plane_bounds
+        bounds = {}
+        for tri in triangles:
+            s_pts = verts[tri]
+            try:
+                s_key, s_norm, _ = _plane(s_pts)
+            except ValueError:
+                continue
+            s_plane = find_plane(s_key, s_norm, s_pts)
+            if s_plane is None:
+                continue
+            pid = id(s_plane)
+            if pid not in bounds:
+                u = s_plane["u"] if "u" in s_plane else plane_basis(s_plane["normal"])[0]
+                v = s_plane["v"] if "v" in s_plane else plane_basis(s_plane["normal"])[1]
+                outward = s_norm if s_key[-1] else -s_norm
+                rel = s_pts - s_plane["origin"]
+                pu = rel @ u
+                pv = rel @ v
+                bounds[pid] = [
+                    s_plane,
+                    float(outward[0]), float(outward[1]), float(outward[2]),
+                    float(s_plane["normal"][0]), float(s_plane["normal"][1]), float(s_plane["normal"][2]),
+                    float(s_plane["origin"] @ s_plane["normal"]),
+                    u, v,
+                    float(pu.min()), float(pu.max()),
+                    float(pv.min()), float(pv.max()),
+                ]
+            else:
+                entry = bounds[pid]
+                rel = s_pts - s_plane["origin"]
+                pu = rel @ entry[8]
+                pv = rel @ entry[9]
+                u0, u1 = float(pu.min()), float(pu.max())
+                v0, v1 = float(pv.min()), float(pv.max())
+                if u0 < entry[10]:
+                    entry[10] = u0
+                if u1 > entry[11]:
+                    entry[11] = u1
+                if v0 < entry[12]:
+                    entry[12] = v0
+                if v1 > entry[13]:
+                    entry[13] = v1
+        _fallback_plane_bounds = list(bounds.values())
+        return _fallback_plane_bounds
+
+    def find_tolerant_plane(key, normal, points):
+        src_outward = normal if key[-1] else -normal
+        sx, sy, sz = float(src_outward[0]), float(src_outward[1]), float(src_outward[2])
+        p0x, p0y, p0z = float(points[0, 0]), float(points[0, 1]), float(points[0, 2])
+        tol = 1e-4
+        min_dot = 1.0 - 0.5 * tol * tol
+        best = None
+        best_score = None
+        for entry in _ensure_fallback_plane_bounds():
+            dot = entry[1] * sx + entry[2] * sy + entry[3] * sz
+            if dot <= 0.0 or dot < min_dot:
+                continue
+            if abs(entry[4] * p0x + entry[5] * p0y + entry[6] * p0z - entry[7]) > tol:
+                continue
+            cand = entry[0]
+            dist = float(np.max(np.abs((points - cand["origin"]) @ cand["normal"])))
+            if dist > tol:
+                continue
+            rel = points - cand["origin"]
+            pu = rel @ entry[8]
+            pv = rel @ entry[9]
+            if float(pu.max()) < entry[10] - tol or float(pu.min()) > entry[11] + tol:
+                continue
+            if float(pv.max()) < entry[12] - tol or float(pv.min()) > entry[13] + tol:
+                continue
+            ndiff = float(np.linalg.norm((entry[1], entry[2], entry[3]) - src_outward))
+            if ndiff > tol:
+                continue
+            score = (dist, ndiff)
+            if best_score is None or score < best_score:
+                best_score = score
+                best = cand
+        return best
+
     for si, tri in enumerate(source_triangles):
         points = source_verts[tri]
         try:
@@ -730,6 +880,8 @@ def subdivide_shell(verts, triangles, source_verts, source_triangles, source_mat
             continue
         else:
             plane = find_plane(key, normal, points)
+            if plane is None:
+                plane = find_tolerant_plane(key, normal, points)
         if plane is None:
             continue
         xy = np.column_stack((points @ plane["u"], points @ plane["v"]))
@@ -834,6 +986,7 @@ def subdivide_shell(verts, triangles, source_verts, source_triangles, source_mat
         output = remap[np.asarray(output)].tolist()
     output, labels = _collapse_zero_length_new_edges(pool, output, labels, len(verts))
     output, labels = _refine_long_slivers(pool, output, labels)
+    output, labels, redundant_zero_cells = _retire_redundant_zero_cells(pool.points, output, labels)
     vv, output, labels, contact_stats = split_geometric_tjunctions(pool.points, output, labels)
     if set(_edge_counts(output).values()) != {2}:
         raise ValueError("Planar subdivision changed closed-shell edge incidence")
@@ -846,6 +999,8 @@ def subdivide_shell(verts, triangles, source_verts, source_triangles, source_mat
     return vv, tt, np.asarray(labels), {
         "supporting_planes": len(planes), "planar_regions": region_count,
         "degenerate_shell_triangles": degenerate_shell,
+        "retained_pinch_zero_cells": len(pool.retained_zero_cells),
+        "redundant_zero_cells_retired": redundant_zero_cells,
         "degenerate_source_triangles": degenerate_source,
         "overlap_area_resolved": overlap_area,
         "long_slivers_remaining": remaining_slivers,

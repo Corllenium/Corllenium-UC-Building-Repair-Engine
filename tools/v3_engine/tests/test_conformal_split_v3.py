@@ -265,3 +265,62 @@ def test_projected_contacts_do_not_cascade_across_thin_triangle_fan_edges(contac
         np.testing.assert_allclose(np.linalg.norm(after[labels == i],axis=1).sum(),
                                    np.linalg.norm(before[i]), rtol=1e-12, atol=1e-14)
     assert stats['geometric_split_passes'] < 32
+
+
+@pytest.mark.parametrize("slat_count", [8, 32])
+def test_louver_contacts_are_split_once_with_linear_triangle_growth(slat_count):
+    from time import perf_counter
+    from tools.v3_engine.solid_rebuilder.conformal_split_v3 import split_geometric_tjunctions
+
+    vertices, triangles = [], []
+    for i in range(slat_count):
+        base = np.array([0., 0., float(i)])
+        v = base + np.array([[0,0,0],[2,0,0],[.1,2e-6,0],[0,0,.1]])
+        t = np.array([[0,2,1],[0,1,3],[1,2,3],[2,0,3]])
+        pieces = [(v,t)] + [_tetra_at(base+[x,y,0]) for x,y in
+                           ((.25,1e-7),(.5,5e-7),(1.,8e-7),(1.5,2e-7))]
+        for vv,tt in pieces:
+            triangles.append(tt + sum(len(p) for p in vertices))
+            vertices.append(vv)
+    v,t = np.vstack(vertices),np.vstack(triangles)
+    started = perf_counter()
+    out_v,out_t,labels,stats = split_geometric_tjunctions(v,t,np.arange(len(t)),max_passes=1)
+    assert perf_counter()-started < 10
+    assert stats['geometric_split_passes'] == 1
+    assert stats['geometric_edge_splits'] > 0
+    assert len(out_t) == len(t) + 2*stats['geometric_edge_splits']
+    assert len(out_t) < 8*len(t)
+    np.testing.assert_array_equal(out_v[:len(v)],v)
+    counts = Counter(tuple(sorted((int(a),int(b)))) for tri in out_t
+                     for a,b in zip(tri,np.roll(tri,-1)))
+    assert set(counts.values()) == {2}
+    _assert_positive_orientation(v,t,out_v,out_t,labels)
+    before = np.cross(v[t[:,1]]-v[t[:,0]],v[t[:,2]]-v[t[:,0]])
+    after = np.cross(out_v[out_t[:,1]]-out_v[out_t[:,0]],out_v[out_t[:,2]]-out_v[out_t[:,0]])
+    for i in range(len(t)):
+        np.testing.assert_allclose(after[labels==i].sum(axis=0),before[i],atol=1e-12)
+        np.testing.assert_allclose(np.linalg.norm(after[labels==i],axis=1).sum(),
+                                   np.linalg.norm(before[i]),rtol=1e-12,atol=1e-14)
+
+
+def test_opposite_indexed_triangles_do_not_share_a_new_fan_diagonal():
+    from tools.v3_engine.solid_rebuilder.conformal_split_v3 import split_geometric_tjunctions
+
+    sheet = np.array([[0.,0.,0.],[2.,0.,0.],[0.,2.,0.]])
+    tetra, tetra_tris = _tetra_at((1.,0.,0.))
+    vertices = np.vstack((sheet,tetra))
+    triangles = np.vstack(([[0,1,2],[0,2,1]],tetra_tris+3))
+    out, faces, labels, stats = split_geometric_tjunctions(
+        vertices,triangles,np.arange(len(triangles)))
+
+    counts = Counter(tuple(sorted((int(a),int(b)))) for tri in faces
+                     for a,b in zip(tri,np.roll(tri,-1)))
+    assert set(counts.values()) == {2}
+    np.testing.assert_array_equal(out[:len(vertices)],vertices)
+    _assert_positive_orientation(vertices,triangles,out,faces,labels)
+    before = np.cross(vertices[triangles[:,1]]-vertices[triangles[:,0]],
+                      vertices[triangles[:,2]]-vertices[triangles[:,0]])
+    after = np.cross(out[faces[:,1]]-out[faces[:,0]],out[faces[:,2]]-out[faces[:,0]])
+    for i in range(len(triangles)):
+        np.testing.assert_allclose(after[labels==i].sum(axis=0),before[i],atol=1e-12)
+    assert stats['geometric_protected_contacts'] > 0

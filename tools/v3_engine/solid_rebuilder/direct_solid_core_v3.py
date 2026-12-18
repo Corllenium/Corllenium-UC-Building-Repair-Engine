@@ -547,7 +547,7 @@ def rebuild_direct_solid_core(
     probes_m = _build_walkable_probes(v_loc * IN_PER_M, tri_arr, ok_c, c_probe, bmax_l * IN_PER_M) / IN_PER_M
     probe_tree = cKDTree(probes_m) if len(probes_m) > 0 else None
 
-    # 3. Probe inward depth per triangle (4 sample rays along -n)
+    # 3. Probe inward depth per triangle (centroid + mid-corner + near-corner clamp rays along -n)
     n_tris = len(tri_arr)
     s_pts = np.stack(
         [
@@ -555,15 +555,18 @@ def rebuild_direct_solid_core(
             0.85 * p0 + 0.15 * cent,
             0.85 * p1 + 0.15 * cent,
             0.85 * p2 + 0.15 * cent,
+            0.96 * p0 + 0.04 * cent,
+            0.96 * p1 + 0.04 * cent,
+            0.96 * p2 + 0.04 * cent,
         ],
         axis=1,
     )
     hid, ht = c_clean.first_hit(
         (s_pts - 1e-3 * n_all[:, None, :]).reshape(-1, 3).astype(np.float32),
-        np.broadcast_to(-n_all[:, None, :], (n_tris, 4, 3)).reshape(-1, 3).astype(np.float32),
+        np.broadcast_to(-n_all[:, None, :], (n_tris, 7, 3)).reshape(-1, 3).astype(np.float32),
     )
-    hid = hid.reshape(n_tris, 4)
-    ht = ht.reshape(n_tris, 4)
+    hid = hid.reshape(n_tris, 7)
+    ht = ht.reshape(n_tris, 7)
 
     mat_manis: dict[int, list[m3d.Manifold]] = collections.defaultdict(list)
     oid_to_mat: dict[int, int] = {}
@@ -635,11 +638,24 @@ def rebuild_direct_solid_core(
     for i in range(n_tris):
         if not ok[i] or passthrough_mask[i]:
             continue
-        # Non-grazing bound from hitting rays + centroid opposing-wall measurement
-        hit_ts = [float(ht[i, k]) + 1e-3 for k in range(4) if int(hid[i, k]) >= 0]
-        non_grazing = [t_m for t_m in hit_ts if t_m > 0.012]
+        # Non-grazing bound from hitting rays + near-corner exit clamp + centroid opposing-wall measurement
+        hit_ts = [
+            float(ht[i, k]) + 1e-3
+            for k in range(7)
+            if int(hid[i, k]) >= 0 and int(hid[i, k]) != i
+        ]
+        corner_exit_ts = [
+            float(ht[i, k]) + 1e-3
+            for k in range(4, 7)
+            if int(hid[i, k]) >= 0
+            and int(hid[i, k]) != i
+            and float(n_all[i] @ n_all[int(hid[i, k])]) < 0.5
+        ]
+        non_grazing = [t_m for t_m in hit_ts if t_m > 0.012] + [
+            t_m for t_m in corner_exit_ts if 0.003 < t_m <= 0.012
+        ]
         if non_grazing:
-            best_max = min(float(max_core_depth_m), max(0.005, min(non_grazing) - 0.004))
+            best_max = min(float(max_core_depth_m), max(0.004, min(non_grazing) - 0.004))
         elif hit_ts:
             best_max = min(float(max_core_depth_m), max(0.004, max(hit_ts) - 0.004))
         else:
