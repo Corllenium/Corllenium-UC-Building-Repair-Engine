@@ -646,14 +646,14 @@ def rebuild_direct_solid_core(
         ]
         corner_exit_ts = [
             float(ht[i, k]) + 1e-3
-            for k in range(4, 7)
+            for k in range(1, 7)
             if int(hid[i, k]) >= 0
             and int(hid[i, k]) != i
             and float(n_all[i] @ n_all[int(hid[i, k])]) < 0.5
         ]
         opposing_corner_ts = [
             float(ht[i, k]) + 1e-3
-            for k in range(4, 7)
+            for k in range(1, 7)
             if int(hid[i, k]) >= 0
             and int(hid[i, k]) != i
             and float(n_all[i] @ n_all[int(hid[i, k])]) < -0.15

@@ -962,3 +962,27 @@ def test_two_pass_reserved_edges_blocks_diagonal_colliding_with_later_patch_spli
     out, tris, labels, _ = subdivide_shell(vv, tt, sv, st, [1, 0, 0], [None] * 3)
     assert set(_edge_counts(tris).values()) == {2}
     assert np.all(labels >= -1)
+
+
+def test_direct_solid_core_clamps_zero_toe_ramp_via_085_opposing_ray():
+    """When ramp starts at z=0.0, 0.96*p clears the <1mm toe while 0.85*p hits ~3mm and must clamp."""
+    # Ramp spans x=0..0.3, z=0..0.06 (slope 0.2 -> at 0.96*p (x=0.012) z=0.0024? Make slope shallow
+    # enough (x=0..0.3, z=0..0.02 -> z=0.0008 at x=0.012, z=0.003 at x=0.045) so 0.96*p starts above it).
+    verts = [
+        [0.0, 0.0, 0.0],    # 0 ramp toe left (z=0.0 exact)
+        [0.0, 1.0, 0.0],    # 1 ramp toe right
+        [0.3, 0.5, 0.0],    # 2 deep bottom inner corner
+        [0.3, 0.5, 0.02],   # 3 ramp upper inner corner (slope = 0.02/0.3 = 0.0667 -> at x=0.045 z=0.003)
+    ]
+    faces = [
+        {"v": [0, 2, 1], "m": 0, "uv": [[0.0, 0.0], [0.3, 0.5], [0.0, 1.0]]},  # bottom n=(0,0,-1)
+        {"v": [0, 1, 3], "m": 0, "uv": [[0.0, 0.0], [0.0, 1.0], [0.3, 0.5]]},  # ramp top n=(-0.0665,0,0.9978)
+    ]
+    src = {"materials": ["Ramp"], "verts": verts, "faces": faces}
+    res = dsc.rebuild_direct_solid_core(src, src, max_core_depth_m=0.075)
+    v_out = np.asarray(res["payload"]["verts"], dtype=np.float64)
+    thin_edge = v_out[v_out[:, 0] <= 0.03]
+    assert len(thin_edge) > 0
+    assert float(thin_edge[:, 2].max()) <= 0.005, (
+        f"Bottom prism extruded past zero-toe slanted ramp: max z={float(thin_edge[:, 2].max())}"
+    )
