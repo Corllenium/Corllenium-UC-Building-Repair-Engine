@@ -773,11 +773,21 @@ def rebuild_direct_solid_core(
     out_faces = []
     exact_hits = 0
     clean_tree = cKDTree(cent)
-    for tri, source_id in zip(ut, source_ids):
+    uv_raw_n = np.cross(uv[ut[:, 1]] - uv[ut[:, 0]], uv[ut[:, 2]] - uv[ut[:, 0]])
+    uv_len = np.linalg.norm(uv_raw_n, axis=1, keepdims=True)
+    uv_normals = uv_raw_n / np.maximum(uv_len, 1e-12)
+    k_cand = min(12, len(cent))
+    for ti, (tri, source_id) in enumerate(zip(ut, source_ids)):
         matched = int(source_id)
         if matched < 0:
-            _, matched = clean_tree.query(uv[tri].mean(axis=0))
-            matched = int(matched)
+            _, cands = clean_tree.query(uv[tri].mean(axis=0), k=k_cand)
+            cand_arr = [int(cands)] if k_cand == 1 or np.ndim(cands) == 0 else [int(c) for c in cands]
+            tri_n = uv_normals[ti]
+            matched = cand_arr[0]
+            for c_idx in cand_arr:
+                if float(tri_n @ n_all[c_idx]) > 0.7:
+                    matched = c_idx
+                    break
         else:
             exact_hits += 1
         aff_info = tri_aff[matched]

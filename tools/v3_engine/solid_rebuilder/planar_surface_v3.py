@@ -786,12 +786,13 @@ def subdivide_shell(verts, triangles, source_verts, source_triangles, source_mat
         if np.linalg.norm(translation) <= _EPS and np.max(abs(source_verts + translation - verts)) <= roundoff:
             chart_verts = verts
     degenerate_source = 0
-    _fallback_plane_bounds = None
+    _DRIFT_BIN = 4e-3
+    _coarse_plane_bins = None
 
-    def _ensure_fallback_plane_bounds():
-        nonlocal _fallback_plane_bounds
-        if _fallback_plane_bounds is not None:
-            return _fallback_plane_bounds
+    def _ensure_coarse_plane_bins():
+        nonlocal _coarse_plane_bins
+        if _coarse_plane_bins is not None:
+            return _coarse_plane_bins
         bounds = {}
         for tri in triangles:
             s_pts = verts[tri]
@@ -818,6 +819,7 @@ def subdivide_shell(verts, triangles, source_verts, source_triangles, source_mat
                     u, v,
                     float(pu.min()), float(pu.max()),
                     float(pv.min()), float(pv.max()),
+                    float(s_plane["origin"] @ outward),
                 ]
             else:
                 entry = bounds[pid]
@@ -834,42 +836,73 @@ def subdivide_shell(verts, triangles, source_verts, source_triangles, source_mat
                     entry[12] = v0
                 if v1 > entry[13]:
                     entry[13] = v1
-        _fallback_plane_bounds = list(bounds.values())
-        return _fallback_plane_bounds
+        bins = defaultdict(list)
+        for entry in bounds.values():
+            bucket = (
+                int(entry[1] // _DRIFT_BIN),
+                int(entry[2] // _DRIFT_BIN),
+                int(entry[3] // _DRIFT_BIN),
+                int(entry[14] // _DRIFT_BIN),
+            )
+            bins[bucket].append(entry)
+        _coarse_plane_bins = bins
+        return _coarse_plane_bins
 
-    def find_tolerant_plane(key, normal, points):
+    def find_matching_planes(key, normal, points):
+        matched = []
+        seen = set()
+        exact = find_plane(key, normal, points)
+        if exact is not None:
+            matched.append(exact)
+            seen.add(id(exact))
+        bins = _ensure_coarse_plane_bins()
         src_outward = normal if key[-1] else -normal
         sx, sy, sz = float(src_outward[0]), float(src_outward[1]), float(src_outward[2])
         p0x, p0y, p0z = float(points[0, 0]), float(points[0, 1]), float(points[0, 2])
-        tol = 1e-4
-        min_dot = 1.0 - 0.5 * tol * tol
-        best = None
-        best_score = None
-        for entry in _ensure_fallback_plane_bounds():
-            dot = entry[1] * sx + entry[2] * sy + entry[3] * sz
-            if dot <= 0.0 or dot < min_dot:
-                continue
-            if abs(entry[4] * p0x + entry[5] * p0y + entry[6] * p0z - entry[7]) > tol:
-                continue
-            cand = entry[0]
-            dist = float(np.max(np.abs((points - cand["origin"]) @ cand["normal"])))
-            if dist > tol:
-                continue
-            rel = points - cand["origin"]
-            pu = rel @ entry[8]
-            pv = rel @ entry[9]
-            if float(pu.max()) < entry[10] - tol or float(pu.min()) > entry[11] + tol:
-                continue
-            if float(pv.max()) < entry[12] - tol or float(pv.min()) > entry[13] + tol:
-                continue
-            ndiff = float(np.linalg.norm((entry[1], entry[2], entry[3]) - src_outward))
-            if ndiff > tol:
-                continue
-            score = (dist, ndiff)
-            if best_score is None or score < best_score:
-                best_score = score
-                best = cand
-        return best
+        src_d = float(points[0] @ src_outward)
+        cell = (
+            int(sx // _DRIFT_BIN),
+            int(sy // _DRIFT_BIN),
+            int(sz // _DRIFT_BIN),
+            int(src_d // _DRIFT_BIN),
+        )
+        tol_norm = 1e-4
+        tol_dist = 2e-5
+        tol_uv = 1e-4
+        min_dot = 1.0 - 0.5 * tol_norm * tol_norm
+        for offset in product((-1, 0, 1), repeat=4):
+            bucket = (
+                cell[0] + offset[0],
+                cell[1] + offset[1],
+                cell[2] + offset[2],
+                cell[3] + offset[3],
+            )
+            for entry in bins.get(bucket, ()):
+                cand = entry[0]
+                pid = id(cand)
+                if pid in seen:
+                    continue
+                dot = entry[1] * sx + entry[2] * sy + entry[3] * sz
+                if dot <= 0.0 or dot < min_dot:
+                    continue
+                if abs(entry[4] * p0x + entry[5] * p0y + entry[6] * p0z - entry[7]) > tol_dist:
+                    continue
+                dist = float(np.max(np.abs((points - cand["origin"]) @ cand["normal"])))
+                if dist > tol_dist:
+                    continue
+                rel = points - cand["origin"]
+                pu = rel @ entry[8]
+                pv = rel @ entry[9]
+                if float(pu.max()) < entry[10] - tol_uv or float(pu.min()) > entry[11] + tol_uv:
+                    continue
+                if float(pv.max()) < entry[12] - tol_uv or float(pv.min()) > entry[13] + tol_uv:
+                    continue
+                ndiff = float(np.linalg.norm((entry[1], entry[2], entry[3]) - src_outward))
+                if ndiff > tol_norm:
+                    continue
+                seen.add(pid)
+                matched.append(cand)
+        return matched
 
     for si, tri in enumerate(source_triangles):
         points = source_verts[tri]
@@ -878,30 +911,31 @@ def subdivide_shell(verts, triangles, source_verts, source_triangles, source_mat
         except ValueError:
             degenerate_source += 1
             continue
-        else:
-            plane = find_plane(key, normal, points)
-            if plane is None:
-                plane = find_tolerant_plane(key, normal, points)
-        if plane is None:
-            continue
-        xy = np.column_stack((points @ plane["u"], points @ plane["v"]))
-        polygon = Polygon(xy)
-        if polygon.area == 0:
-            degenerate_source += 1
+        matched_planes = find_matching_planes(key, normal, points)
+        if not matched_planes:
             continue
         uv = source_uvs[si]
-        coeff = None
-        if uv is not None:
-            values = np.asarray(uv, dtype=float)
-            try:
-                gradient = np.linalg.solve(xy[1:] - xy[0], values[1:] - values[0])
-            except np.linalg.LinAlgError as exc:
-                raise ValueError(f"Source chart {si} has a singular local UV map") from exc
-            coeff = np.vstack((gradient, values[0] - xy[0] @ gradient))
-        chart_key = (int(source_mats[si]), None if coeff is None else tuple(np.round(coeff.ravel(), 9)))
-        chart = plane["charts"].setdefault(chart_key, {"source": si, "polys": []})
         footprint = chart_verts[tri]
-        chart["polys"].append(Polygon(np.column_stack((footprint @ plane["u"], footprint @ plane["v"]))))
+        valid_chart = False
+        for plane in matched_planes:
+            xy = np.column_stack((points @ plane["u"], points @ plane["v"]))
+            polygon = Polygon(xy)
+            if polygon.area == 0:
+                continue
+            valid_chart = True
+            coeff = None
+            if uv is not None:
+                values = np.asarray(uv, dtype=float)
+                try:
+                    gradient = np.linalg.solve(xy[1:] - xy[0], values[1:] - values[0])
+                except np.linalg.LinAlgError as exc:
+                    raise ValueError(f"Source chart {si} has a singular local UV map") from exc
+                coeff = np.vstack((gradient, values[0] - xy[0] @ gradient))
+            chart_key = (int(source_mats[si]), None if coeff is None else tuple(np.round(coeff.ravel(), 9)))
+            chart = plane["charts"].setdefault(chart_key, {"source": si, "polys": []})
+            chart["polys"].append(Polygon(np.column_stack((footprint @ plane["u"], footprint @ plane["v"]))))
+        if not valid_chart:
+            degenerate_source += 1
 
     pool = _VertexPool(verts)
     _register_zero_cells(pool, verts, triangles[degenerate_indices])
@@ -949,7 +983,12 @@ def subdivide_shell(verts, triangles, source_verts, source_triangles, source_mat
             region = region.difference(covered)
             covered = covered.union(region)
             regions.extend((polygon, chart["source"]) for polygon in _polygons(region) if polygon.area > 0)
-        regions.extend((polygon, -1) for polygon in _polygons(shell.difference(covered)) if polygon.area > 0)
+        sliver_tol = min(1e-11, shell.area * 1e-9) if regions else 0.0
+        regions.extend(
+            (polygon, -1)
+            for polygon in _polygons(shell.difference(covered))
+            if polygon.area > sliver_tol
+        )
         region_count += len(regions)
         unique_labels = {label for _, label in regions}
         if len(unique_labels) == 1 and not degenerate:

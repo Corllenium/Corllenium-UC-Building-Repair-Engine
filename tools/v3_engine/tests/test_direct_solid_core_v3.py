@@ -861,3 +861,41 @@ def test_direct_solid_core_clamps_angled_thin_lip_prism_growth():
     assert float(tip_verts[:, 2].min()) >= 0.009, (
         f"Prism sidewall extruded past thin 9mm underside lip: min z={float(tip_verts[:, 2].min())}"
     )
+
+
+def test_subdivision_broadcasts_source_chart_to_all_drifted_sibling_planes():
+    """Exact source chart hits must still broadcast to drifted sibling shell micro-planes."""
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import subdivide_shell, _edge_counts
+
+    box = _box_payload(0.0, 0.0, 0.0, 0.4, 0.4, 0.4, ["other", "angled_front"])
+    sv = np.asarray(box["verts"], dtype=np.float64)
+    # Rotate around Z so front face normal matches oblique exterior wall (~[-0.7772, 0.6292, 0]).
+    c, s = np.cos(0.68), np.sin(0.68)
+    rot = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+    sv = sv @ rot.T
+    st = np.asarray([f["v"] for f in box["faces"]], dtype=np.int64)
+    # Tag both triangles on local x=0 front face (quad 5: verts 2,0,4,6) as material 1 ("angled_front").
+    front_tris = np.array([all(v_idx in (0, 2, 4, 6) for v_idx in t) for t in st], dtype=bool)
+    mats = [1 if bool(is_f) else 0 for is_f in front_tris]
+
+    # Drift ONE vertex (index 6) along the angled normal by +3e-6 m in the shell mesh so one front
+    # triangle matches the source plane at 0m while its sibling sits 3e-6m away as a separate 1e-9 plane.
+    vv = sv.copy()
+    p0, p1, p2 = sv[st[np.flatnonzero(front_tris)[0]]]
+    n_front = np.cross(p1 - p0, p2 - p0)
+    n_front /= np.linalg.norm(n_front)
+    vv[6] += 3e-6 * n_front
+
+    out, tris, labels, stats = subdivide_shell(vv, st, sv, st, mats, [None] * len(st))
+    assert set(_edge_counts(tris).values()) == {2}
+    # Find output triangles near front corner vertex 6 & vertex 2 (both drifted & undrifted halves).
+    out_cents = out[tris].mean(axis=1)
+    out_front_tris = []
+    for ti, t in enumerate(tris):
+        tri_n = np.cross(out[t[1]] - out[t[0]], out[t[2]] - out[t[0]])
+        tri_n /= np.linalg.norm(tri_n)
+        if float(tri_n @ n_front) > 0.999 and abs(float((out_cents[ti] - p0) @ n_front)) < 1e-4:
+            out_front_tris.append(ti)
+    assert len(out_front_tris) >= 2
+    assert np.all(labels[out_front_tris] >= 0), f"Sibling drifted micro-plane dropped to -1: {labels[out_front_tris]}"
+    assert np.all(np.asarray(mats)[labels[out_front_tris]] == 1)
