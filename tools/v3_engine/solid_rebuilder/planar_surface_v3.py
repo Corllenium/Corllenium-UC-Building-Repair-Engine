@@ -1001,13 +1001,27 @@ def subdivide_shell(verts, triangles, source_verts, source_triangles, source_mat
     output, labels = [], []
     retriangulated_removed = 0
     reserved_edges = set(_edge_counts(triangles))
+    global_edge_counts = Counter()
+    staged_patches = []
     for patch in patches:
         if "uniform" in patch:
             tt, ll = _split_original_triangles(pool, patch["triangles"], patch["uniform"])
         else:
             tt, ll = _triangulate_cells(patch, pool)
+        patch_ec = _edge_counts(tt)
+        reserved_edges.update(patch_ec)
+        global_edge_counts.update(patch_ec)
+        staged_patches.append((patch, tt, ll, patch_ec))
+    for patch, tt, ll, patch_ec in staged_patches:
         previous_count = len(tt)
-        owned = {edge for edge, count in _edge_counts(patch["triangles"]).items() if count == 2}
+        owned = (
+            {edge for edge, count in patch_ec.items() if count == 2 and global_edge_counts[edge] == 2}
+            | {
+                edge
+                for edge, count in _edge_counts(patch["triangles"]).items()
+                if count == 2 and global_edge_counts[edge] == 0
+            }
+        )
         tt, ll = _minimal_chart_triangles(patch, pool, tt, ll,
                                          forbidden_edges=reserved_edges, owned_edges=owned)
         reserved_edges.update(_edge_counts(tt))

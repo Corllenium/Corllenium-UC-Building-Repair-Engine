@@ -651,6 +651,14 @@ def rebuild_direct_solid_core(
             and int(hid[i, k]) != i
             and float(n_all[i] @ n_all[int(hid[i, k])]) < 0.5
         ]
+        opposing_corner_ts = [
+            float(ht[i, k]) + 1e-3
+            for k in range(4, 7)
+            if int(hid[i, k]) >= 0
+            and int(hid[i, k]) != i
+            and float(n_all[i] @ n_all[int(hid[i, k])]) < -0.15
+            and 0.0011 < (float(ht[i, k]) + 1e-3) <= 0.012
+        ]
         non_grazing = [t_m for t_m in hit_ts if t_m > 0.012] + [
             t_m for t_m in corner_exit_ts if 0.003 < t_m <= 0.012
         ]
@@ -660,6 +668,8 @@ def rebuild_direct_solid_core(
             best_max = min(float(max_core_depth_m), max(0.004, max(hit_ts) - 0.004))
         else:
             best_max = float(max_core_depth_m)
+        if opposing_corner_ts:
+            best_max = min(best_max, max(0.002, min(opposing_corner_ts) - 0.0005))
 
         opp_ds: list[float] = []
         for k in range(4):

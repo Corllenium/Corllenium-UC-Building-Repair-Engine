@@ -899,3 +899,66 @@ def test_subdivision_broadcasts_source_chart_to_all_drifted_sibling_planes():
     assert len(out_front_tris) >= 2
     assert np.all(labels[out_front_tris] >= 0), f"Sibling drifted micro-plane dropped to -1: {labels[out_front_tris]}"
     assert np.all(np.asarray(mats)[labels[out_front_tris]] == 1)
+
+
+def test_direct_solid_core_clamps_bottom_prism_under_shallow_slanted_ramp():
+    """Opposing corner hits between 1.1mm and 3mm (z=0 bottom under shallow ramp) must clamp extrusion."""
+    # Ramp slopes z=0..0.06m (normal ~ [-0.287, 0, 0.958]) above a z=0 bottom plate, so at the
+    # shallow thin corner (0.96*p + 0.04*c) the ramp sits ~1.7mm above z=0 (below the old 3mm floor).
+    verts = [
+        [0.0, 0.0, 0.0],    # 0 thin front-left
+        [0.0, 1.0, 0.0],    # 1 thin front-right
+        [0.2, 0.5, 0.0],    # 2 deep inner corner
+        [0.0, 0.0, 0.0005], # 3 ramp toe left (above z=0)
+        [0.0, 1.0, 0.0005], # 4 ramp toe right
+        [0.2, 0.5, 0.06],   # 5 ramp upper edge (dot(n_bottom, n_ramp) ~ -0.958)
+    ]
+    faces = [
+        {"v": [0, 2, 1], "m": 0, "uv": [[0.0, 0.0], [0.2, 0.5], [0.0, 1.0]]},  # bottom n=(0,0,-1)
+        {"v": [3, 4, 5], "m": 0, "uv": [[0.0, 0.0], [0.0, 1.0], [0.2, 0.5]]},  # ramp top n=(-0.287,0,0.958)
+    ]
+    src = {"materials": ["Ramp"], "verts": verts, "faces": faces}
+    res = dsc.rebuild_direct_solid_core(src, src, max_core_depth_m=0.075)
+    v_out = np.asarray(res["payload"]["verts"], dtype=np.float64)
+    thin_edge = v_out[v_out[:, 0] <= 0.02]
+    assert len(thin_edge) > 0
+    assert float(thin_edge[:, 2].max()) <= 0.005, (
+        f"Bottom prism extruded past thin slanted ramp toe: max z={float(thin_edge[:, 2].max())}"
+    )
+
+
+def test_two_pass_reserved_edges_blocks_diagonal_colliding_with_later_patch_split_edge():
+    """Patch 1 retriangulation must not pick a split diagonal already created by a later patch."""
+    from tools.v3_engine.solid_rebuilder.planar_surface_v3 import subdivide_shell, _edge_counts
+
+    vv = np.array([
+        [0.0, 0.0, 0.0],   # 0
+        [0.4, 0.0, 0.0],   # 1
+        [0.25, 0.2, 0.0],  # 2
+        [0.0, 0.2, 0.0],   # 3
+        [0.15, 0.1, 0.0],  # 4 interior vertex on top patch
+    ], dtype=np.float64)
+    # Top patch (tris 0..3, z=+0) precedes bottom patch (tris 4..5, z=-0).
+    tt = np.array([
+        [0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4],
+        [1, 0, 2], [2, 0, 3],
+    ], dtype=np.int64)
+    assert set(_edge_counts(tt).values()) == {2}
+
+    # Source charts split top edge (0, 1) at m=(0.2, 0, 0) via triangle (0, m, 3) vs (m, 1, 2, 3),
+    # which splits bottom tri [1, 0, 2] along new edge (m, 2) on the later patch.
+    sv = np.array([
+        [0.0, 0.0, 0.0],
+        [0.2, 0.0, 0.0],
+        [0.4, 0.0, 0.0],
+        [0.25, 0.2, 0.0],
+        [0.0, 0.2, 0.0],
+    ], dtype=np.float64)
+    st = np.array([
+        [0, 1, 4],   # mat 1
+        [1, 2, 3],   # mat 0
+        [1, 3, 4],   # mat 0
+    ], dtype=np.int64)
+    out, tris, labels, _ = subdivide_shell(vv, tt, sv, st, [1, 0, 0], [None] * 3)
+    assert set(_edge_counts(tris).values()) == {2}
+    assert np.all(labels >= -1)
