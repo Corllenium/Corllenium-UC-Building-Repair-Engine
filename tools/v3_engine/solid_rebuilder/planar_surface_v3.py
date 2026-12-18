@@ -426,6 +426,54 @@ def _triangulate_cells(patch, pool):
 
 
 def _minimal_chart_triangles(patch, pool, triangles, labels, *, forbidden_edges=(), owned_edges=()):
+    result = _minimal_chart_component(patch, pool, triangles, labels,
+                                      forbidden_edges=forbidden_edges, owned_edges=owned_edges)
+    if len(result[0]) < len(triangles) or len(triangles) < 3:
+        return result
+    parents = list(range(len(triangles)))
+    edges = {}
+
+    def root(i):
+        while parents[i] != i:
+            parents[i] = parents[parents[i]]
+            i = parents[i]
+        return i
+
+    for fi, (tri, label) in enumerate(zip(triangles, labels)):
+        for a, b in zip(tri, np.roll(tri, -1)):
+            key = (int(min(a, b)), int(max(a, b)), int(label))
+            if key in edges:
+                parents[root(fi)] = root(edges[key])
+            else:
+                edges[key] = fi
+    groups = defaultdict(list)
+    for fi in range(len(triangles)):
+        groups[root(fi)].append(fi)
+    if len(groups) == 1:
+        return result
+    # A pinch in one chart must not block a separate chart's planar interior.
+    reserved = set(_edge_counts(triangles))
+    owned = set(owned_edges)
+    output, new_labels = [], []
+    for indices in groups.values():
+        chunk = [triangles[fi] for fi in indices]
+        chunk_labels = [labels[fi] for fi in indices]
+        chunk_owned = owned & {edge for edge, count in _edge_counts(chunk).items() if count == 2}
+        tt, ll = _minimal_chart_component(patch, pool, chunk, chunk_labels,
+                                         forbidden_edges=forbidden_edges, owned_edges=chunk_owned,
+                                         reserved_edges=reserved)
+        output.extend(tt)
+        new_labels.extend(ll)
+        reserved.update(_edge_counts(tt))
+    before, after = _edge_counts(triangles), _edge_counts(output)
+    if (len(output) >= len(triangles) or set(after.values()) - {1, 2}
+            or {e for e, n in before.items() if n == 1} != {e for e, n in after.items() if n == 1}):
+        return result
+    return output, new_labels
+
+
+def _minimal_chart_component(patch, pool, triangles, labels, *, forbidden_edges=(), owned_edges=(),
+                             reserved_edges=()):
     plane = patch["plane"]
     triangles = np.asarray(triangles, dtype=np.int64)
     if len(triangles) < 3:
@@ -500,7 +548,7 @@ def _minimal_chart_triangles(patch, pool, triangles, labels, *, forbidden_edges=
     if len(output) >= len(triangles):
         return triangles.tolist(), list(labels)
     out_counts = _edge_counts(output)
-    if any(edge in forbidden_edges and edge not in owned_edges
+    if any((edge in forbidden_edges or edge in reserved_edges) and edge not in owned_edges
            for edge, count in out_counts.items() if count == 2):
         return triangles.tolist(), list(labels)
     new_label_areas = defaultdict(Fraction)

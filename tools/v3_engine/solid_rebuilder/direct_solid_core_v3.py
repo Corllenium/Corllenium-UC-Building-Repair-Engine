@@ -666,7 +666,9 @@ def rebuild_direct_solid_core(
             d_raw = min(d_raw, 0.003)
         if d_raw >= 0.025:
             d_tier = min(math.floor(d_raw / 0.025) * 0.025, best_max)
-            if d_tier >= 0.020:
+            # Retain the computed reach when rounding alone would open a thin-wall gap.
+            loses_overlap = d_opp is not None and d_raw > 0.5 * d_opp >= d_tier
+            if d_tier >= 0.020 and not loses_overlap:
                 d_raw = d_tier
         if probe_tree is not None and d_raw > 0.04:
             for frac in (0.5, 1.0):

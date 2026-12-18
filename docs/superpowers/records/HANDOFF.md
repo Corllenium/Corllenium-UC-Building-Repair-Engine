@@ -25,6 +25,14 @@ run the latest `.skp` of each file must be in `OBJ FIXED RESULT/` for the owner 
 
 ## 2. Current state (2026-09-26 00:15, written by the Claude controller)
 
+### 18 December 2026 — Sprint 3 resumed after host restart
+
+Final frozen verification completed: tests 75 passed in 142.66s, components 11 passed in 0.71s, real CLI completed in 1436.855s with exit 1 for Stage 4 rejection; all three receipts source_unchanged true on the same 25 files. Actual real contact splitting converged in 24 passes. Saved candidate: 337,027 faces; open/non-manifold edges and vertices 0. Exterior preservation PASS (holes 0, fragment_removed 0, material_changed 231, moved_other 365, grown 455); full Guard26/Stage 4 FAIL. Remaining slivers 383, cracks/T-junctions 45,519, buried faces 50,903, coplanar edges 56,477 and flicker 40. Independent model/report/input/source readback agrees; root inspected all eight fresh images. Job V3-SPRINT3-CODEX-20261218 is awaiting-review on feat/v3-codex-planar-fix. Local source checkpoint only; no floor acceptance, push, merge, live-service change or owner publication. Full comparison and all 12 rows/24 Guard26 counters: [Sprint 3 record](2026-12-18-v3-sprint3.md).
+
+### 18 December 2026 — Sprint 3 in progress
+
+Job V3-SPRINT3-CODEX-20261218 claimed by Codex on feat/v3-codex-planar-fix, starting4ca9ec9e. Required four-file baseline passed58 tests; seven new Blender merge regressions reproduce precision, multi-face and shallow-convex failures and now pass with existing rejection cases. Read-only cavity and split forensics identify depth-rounding gaps and off-edge contact splitting. Changes remain uncommitted pending the full real-floor run and independent verification. Details: [Sprint 3 record](2026-12-18-v3-sprint3.md). Sprint 2 remains the latest measured final candidate, rejected by Stage4.
+
 ### 18 December 2026 — Sprint 2 source checkpoint; floor rejected
 
 Local source commit: 9dfa77f8. No push or merge.

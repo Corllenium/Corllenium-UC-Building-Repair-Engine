@@ -20,6 +20,7 @@ def split_geometric_tjunctions(verts, triangles, labels, *, tol=1e-6, max_passes
     tree = cKDTree(coordinates)
     split_count = 0
     protected_contacts = set()
+    contact_sources = {}
     clear_edges = set()
     def finish(pass_index):
         used = np.unique(triangles)
@@ -64,18 +65,17 @@ def split_geometric_tjunctions(verts, triangles, labels, *, tol=1e-6, max_passes
             offsets = candidates-start
             fractions = offsets @ delta / length2
             residuals = offsets-fractions[:,None]*delta
-            keep = ((fractions > 0) & (fractions < 1)
+            keep = ((fractions * length > tol) & ((1 - fractions) * length > tol)
                     & (np.einsum('ij,ij->i',residuals,residuals) <= tol*tol)
                     & (np.einsum('ij,ij->i',offsets,offsets) > tol*tol)
                     & (np.sum((candidates-end)**2,axis=1) > tol*tol))
             if not np.any(keep):
                 clear_edges.add(edge)
                 continue
-            incident_corners = vertices[opposite[order[incident_offsets[ei]:incident_offsets[ei+1]]]]
+            incident_ids = opposite[order[incident_offsets[ei]:incident_offsets[ei+1]]]
+            incident_corners = vertices[incident_ids]
+            represented_contacts = {contact_sources[vi] for vi in incident_ids if vi in contact_sources}
             own_corner = np.any(np.all(candidates[:,None,:] == incident_corners[None,:,:],axis=2),axis=1)
-            for ci in np.flatnonzero(keep & own_corner):
-                protected_contacts.add((int(a),int(b),tuple(candidates[ci])))
-            keep &= ~own_corner
             chosen = np.flatnonzero(keep)
             if not len(chosen):
                 continue
@@ -88,17 +88,32 @@ def split_geometric_tjunctions(verts, triangles, labels, *, tol=1e-6, max_passes
             normals = np.cross(delta,incident_corners-start)
             chain = []
             previous = start
+            previous_fraction = 0.
+            roundoff = 8 * np.finfo(float).eps * max(1., np.max(np.abs(start)), np.max(np.abs(end)))
             for _,i in (by_fraction[t] for t in sorted(by_fraction)):
+                if (fractions[i] - previous_fraction) * length <= tol:
+                    continue
                 point = candidates[i]
+                # Near contacts split the receiving edge, never bend it toward another surface.
+                if own_corner[i] or residuals[i] @ residuals[i] > roundoff * roundoff:
+                    point = start + fractions[i] * delta
+                    # Repeated contacts and their coordinate aliases must not grow new fan edges.
+                    generated_corners = incident_corners[incident_ids >= len(verts)]
+                    if (candidate_ids[i] in represented_contacts
+                            or np.any(np.sum((generated_corners-point)**2,axis=1) <= tol*tol)):
+                        protected_contacts.add((*edge,tuple(point)))
+                        continue
                 left = np.cross(point-previous,incident_corners-previous)
                 right = np.cross(end-point,incident_corners-point)
                 if (np.any(np.einsum('ij,ij->i',left,normals) <= 0)
                         or np.any(np.einsum('ij,ij->i',right,normals) <= 0)):
                     protected_contacts.add((*edge,tuple(point)))
                     continue
+                contact_sources[len(points)] = candidate_ids[i]
                 chain.append(len(points))
                 points.append(point.copy())
                 previous = point
+                previous_fraction = fractions[i]
             if chain:
                 pending_splits[edge] = chain
         if not pending_splits:

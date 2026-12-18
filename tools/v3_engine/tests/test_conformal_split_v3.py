@@ -1,6 +1,7 @@
 from collections import Counter
 
 import numpy as np
+import pytest
 
 from tools.v3_engine.solid_rebuilder import verify_zero_error as vze
 
@@ -175,3 +176,92 @@ def test_rejected_trial_copies_do_not_leave_new_loose_vertices():
     out_v,out_t,labels,_ = split_geometric_tjunctions(v,t,np.arange(len(t)))
     assert set(range(len(v),len(out_v))).issubset(set(out_t.ravel()))
     np.testing.assert_array_equal(out_v[:len(v)],v)
+
+
+def test_near_contact_is_projected_without_bending_receiving_surfaces():
+    from tools.v3_engine.solid_rebuilder.conformal_split_v3 import split_geometric_tjunctions
+    v,t = _touching_boxes()
+    v[8:,1] -= 5e-7
+    out_v,out_t,labels,stats = split_geometric_tjunctions(v,t,np.arange(len(t)))
+    assert stats['geometric_edge_splits'] > 0
+    _assert_preserved(v,t,out_v,out_t,labels)
+    assert np.any(np.all(out_v[len(v):] == [.5,0,0],axis=1))
+
+
+def test_sliver_opposite_corner_projects_to_edge_without_losing_finite_area():
+    from tools.v3_engine.solid_rebuilder.conformal_split_v3 import split_geometric_tjunctions
+    v = np.array([[0,0,0],[2,0,0],[1,5e-7,0],[0,0,1]],dtype=float)
+    t = np.array([[0,2,1],[0,1,3],[1,2,3],[2,0,3]])
+    before_contacts = vze.count_tjunctions(v.tolist(),_faces(t))
+    out_v,out_t,labels,stats = split_geometric_tjunctions(v,t,np.arange(len(t)))
+    assert stats['geometric_edge_splits'] > 0
+    assert vze.count_tjunctions(out_v.tolist(),_faces(out_t)) < before_contacts
+    _assert_preserved(v,t,out_v,out_t,labels)
+
+
+def test_near_endpoint_projection_does_not_create_sub_tolerance_edge():
+    from tools.v3_engine.solid_rebuilder.conformal_split_v3 import split_geometric_tjunctions
+    v = np.array([[0,0,0],[2,0,0],[0,1,0],
+                  [5e-7,9e-7,0],[-1,-1,-1],[-2,-1,-1]],dtype=float)
+    t = np.array([[0,1,2],[3,4,5]])
+    out_v,out_t,labels,stats = split_geometric_tjunctions(v,t,np.arange(len(t)))
+    assert stats['geometric_edge_splits'] == 0
+    np.testing.assert_array_equal(out_v,v)
+    np.testing.assert_array_equal(out_t,t)
+
+
+def test_neighboring_contact_projections_do_not_create_sub_tolerance_chain():
+    from tools.v3_engine.solid_rebuilder.conformal_split_v3 import split_geometric_tjunctions
+    v = np.array([[0,0,0],[2,0,0],[0,1,0],
+                  [1,5e-7,0],[1+5e-7,-5e-7,0],[1,-1,-1]],dtype=float)
+    t = np.array([[0,1,2],[3,4,5]])
+    out_v,out_t,labels,stats = split_geometric_tjunctions(v,t,np.arange(len(t)))
+    projected = out_v[len(v):]
+    on_receiving_edge = projected[(projected[:,1] == 0) & (projected[:,2] == 0)]
+    assert len(on_receiving_edge) == 1
+    np.testing.assert_array_equal(out_v[:len(v)],v)
+    _assert_positive_orientation(v,t,out_v,out_t,labels)
+
+
+@pytest.mark.parametrize("contact_alias_offset", [None, 1e-7])
+def test_projected_contacts_do_not_cascade_across_thin_triangle_fan_edges(contact_alias_offset):
+    from tools.v3_engine.solid_rebuilder.conformal_split_v3 import split_geometric_tjunctions
+
+    v = np.array([
+        [11.609294468987509, 5.565576676922157, -1.125],
+        [11.604166674154254, 5.5625000000222045, -1.125],
+        [11.81250000745058, 5.6874980000000015, -1.125],
+        [11.779294468987509, 5.795576676922157, -.555],
+    ])
+    t = np.array([[0,2,1], [0,1,3], [1,2,3], [2,0,3]])
+    contacts = [
+        [11.624999174139468, 5.574999500013333, -1.125],
+        [11.62500000745058, 5.575000833288891, -1.125],
+        [11.708333340783915, 5.625, -1.125],
+        [11.708336673903927, 5.625001999872008, -1.125],
+        [11.718748007514577, 5.6312488000383984, -1.125],
+        [11.71875000745058, 5.63125, -1.125],
+    ]
+    if contact_alias_offset is not None:
+        contacts += [[x+contact_alias_offset,y,z] for x,y,z in contacts]
+    vertices, triangles = [v], [t]
+    for i, point in enumerate(contacts, start=1):
+        vv, tt = _tetra_at(point)
+        vertices.append(vv)
+        triangles.append(tt + 4*i)
+    v, t = np.vstack(vertices), np.vstack(triangles)
+    out_v, out_t, labels, stats = split_geometric_tjunctions(v,t,np.arange(len(t)))
+
+    np.testing.assert_array_equal(out_v[:len(v)], v)
+    counts = Counter(tuple(sorted((int(a),int(b)))) for tri in out_t
+                     for a,b in zip(tri,np.roll(tri,-1)))
+    assert set(counts.values()) == {2}
+    _assert_positive_orientation(v,t,out_v,out_t,labels)
+    before = np.cross(v[t[:,1]]-v[t[:,0]], v[t[:,2]]-v[t[:,0]])
+    after = np.cross(out_v[out_t[:,1]]-out_v[out_t[:,0]],
+                     out_v[out_t[:,2]]-out_v[out_t[:,0]])
+    for i in range(len(t)):
+        np.testing.assert_allclose(after[labels == i].sum(axis=0), before[i], atol=1e-12)
+        np.testing.assert_allclose(np.linalg.norm(after[labels == i],axis=1).sum(),
+                                   np.linalg.norm(before[i]), rtol=1e-12, atol=1e-14)
+    assert stats['geometric_split_passes'] < 32

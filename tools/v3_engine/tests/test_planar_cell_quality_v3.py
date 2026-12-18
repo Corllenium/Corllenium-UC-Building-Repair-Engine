@@ -62,3 +62,30 @@ def test_actual_coordinate_collision_cannot_create_degenerate_triangles():
     points,ring,_ = _square_cell()
     points[1] = points[0]
     assert planar._constrained_cell_triangles(ring,planar._VertexPool(points)) is None
+
+
+def test_touching_chart_components_keep_distinct_corner_ids_and_remove_interiors():
+    points = np.array([[0,0,0],[2,0,0],[2,2,0],[0,2,0],[1,1,0],
+                       [2,2,0],[3,2,0],[3,3,0],[2,3,0]],dtype=float)
+    triangles = [[0,1,4],[1,2,4],[2,3,4],[3,0,4],[5,6,7],[5,7,8]]
+    plane = {'u':np.array([1.,0.,0.]),'v':np.array([0.,1.,0.])}
+    before = planar._edge_counts(triangles)
+    for second_label in (7,8):
+        labels = [7]*4+[second_label]*2
+        pool = planar._VertexPool(points)
+        output,out_labels = planar._minimal_chart_triangles(
+            {'plane':plane},pool,triangles,labels)
+        assert len(output) == 4
+        after = planar._edge_counts(output)
+        assert {e for e,n in after.items() if n == 1} == {e for e,n in before.items() if n == 1}
+        assert set(after.values()) == {1,2}
+        assert 2 in np.asarray(output) and 5 in np.asarray(output)
+        assert all(set(t).issubset({0,1,2,3}) or set(t).issubset({5,6,7,8}) for t in output)
+        assert out_labels.count(7) == (4 if second_label == 7 else 2)
+        for label in set(labels):
+            original_area = sum(planar._exact_area([tuple(map(Fraction,points[v,:2])) for v in t])
+                                for t,mat in zip(triangles,labels) if mat == label)
+            output_area = sum(planar._exact_area([tuple(map(Fraction,points[v,:2])) for v in t])
+                              for t,mat in zip(output,out_labels) if mat == label)
+            assert output_area == original_area
+        np.testing.assert_array_equal(pool.points,points)

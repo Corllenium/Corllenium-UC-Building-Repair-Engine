@@ -866,7 +866,7 @@ def _resolve_tex(rel_or_abs: str):
                 return cand
     return None
 
-def _is_convex_2d_safe(pts):
+def _is_convex_2d_safe(pts, min_sine=0.02, min_length=1e-6):
     k = len(pts)
     if k < 3:
         return False
@@ -877,11 +877,11 @@ def _is_convex_2d_safe(pts):
         cx, cy = pts[(i + 2) % k]
         l1 = math.hypot(bx - ax, by - ay)
         l2 = math.hypot(cx - bx, cy - by)
-        if l1 <= 1e-6 or l2 <= 1e-6:
+        if l1 <= min_length or l2 <= min_length:
             return False
         cr = (bx - ax) * (cy - by) - (by - ay) * (cx - bx)
         sin_a = cr / (l1 * l2)
-        if abs(sin_a) < 0.02:
+        if abs(sin_a) <= min_sine:
             return False
         if sign == 0.0:
             sign = sin_a
@@ -1251,33 +1251,41 @@ def _bisect_sliver_tris(bm, uv_l):
 
 
 def _uv_safe_quad_merge(bm, uv_l):
-    """Merge convex triangle pairs only when material and the full affine UV map agree."""
+    """Merge convex face pairs only when material and every loop's affine UV map agree."""
     def _affine_uvs_agree(f0, f1):
-        if len(f0.verts) != 3 or len(f1.verts) != 3 or f0.material_index != f1.material_index:
+        if f0.material_index != f1.material_index:
             return False
         if f0.normal.dot(f1.normal) <= 0:
             return False
         origin = f0.verts[0].co
         normal = f0.normal.normalized()
         span = max((v.co - origin).length for f in (f0, f1) for v in f.verts)
-        if any(abs((v.co - origin).dot(normal)) > 1e-7 * max(1., span) for v in f1.verts):
+        # Bound float32 coordinate rounding along the face normal.
+        axis_ulp = [max(math.ldexp(1., max(-149, math.frexp(abs(float(v.co[a])))[1] - 24))
+                        if v.co[a] else math.ldexp(1., -149)
+                        for f in (f0, f1) for v in f.verts) for a in range(3)]
+        plane_tol = max(1e-7 * max(1., span),
+                        2 * sum(abs(normal[a]) * axis_ulp[a] for a in range(3)))
+        if any(abs((v.co - origin).dot(normal)) > plane_tol for f in (f0, f1) for v in f.verts):
             return False
         axes = [a for a in range(3) if a != max(range(3), key=lambda a: abs(normal[a]))]
         loops = list(f0.loops)
         base = loops[0].vert.co
         xy = [(float(lp.vert.co[axes[0]]) - float(base[axes[0]]),
                float(lp.vert.co[axes[1]]) - float(base[axes[1]])) for lp in loops]
-        x1, y1 = xy[1]
-        x2, y2 = xy[2]
+        i, j = max(((i, j) for i in range(1, len(xy)) for j in range(i + 1, len(xy))),
+                   key=lambda ij: abs(xy[ij[0]][0] * xy[ij[1]][1] - xy[ij[1]][0] * xy[ij[0]][1]))
+        x1, y1 = xy[i]
+        x2, y2 = xy[j]
         det = x1 * y2 - x2 * y1
         if abs(det) <= 1e-14:
             return False
         for channel in (0, 1):
             offset = float(loops[0][uv_l].uv[channel])
-            d1 = float(loops[1][uv_l].uv[channel]) - offset
-            d2 = float(loops[2][uv_l].uv[channel]) - offset
+            d1 = float(loops[i][uv_l].uv[channel]) - offset
+            d2 = float(loops[j][uv_l].uv[channel]) - offset
             a, b = (d1 * y2 - d2 * y1) / det, (x1 * d2 - x2 * d1) / det
-            for lp in f1.loops:
+            for lp in list(f0.loops) + list(f1.loops):
                 x = float(lp.vert.co[axes[0]]) - float(base[axes[0]])
                 y = float(lp.vert.co[axes[1]]) - float(base[axes[1]])
                 if abs(a * x + b * y + offset - float(lp[uv_l].uv[channel])) > 1e-6:
@@ -1344,11 +1352,28 @@ def _uv_safe_quad_merge(bm, uv_l):
             nn = f0.normal.normalized()
             _, u_ax, v_ax = mpr._plane_basis(nn)
             o = comb[0].co
-            if len(comb) < 3 or len(comb) > 4:
-                continue
-            o = comb[0].co
             pts2 = [((vt.co - o).dot(u_ax), (vt.co - o).dot(v_ax)) for vt in comb]
-            if not _is_convex_2d_safe(pts2):
+            kept, kept_pts = [], []
+            for k, vt in enumerate(comb):
+                prev, cur, nxt = pts2[k - 1], pts2[k], pts2[(k + 1) % len(comb)]
+                dx1, dy1 = cur[0] - prev[0], cur[1] - prev[1]
+                dx2, dy2 = nxt[0] - cur[0], nxt[1] - cur[1]
+                l1, l2 = math.hypot(dx1, dy1), math.hypot(dx2, dy2)
+                collinear = (l1 > 1e-6 and l2 > 1e-6
+                             and all((float(vt.co[a])-float(comb[k-1].co[a]))
+                                     * (float(comb[(k+1) % len(comb)].co[b])-float(vt.co[b]))
+                                     == (float(vt.co[b])-float(comb[k-1].co[b]))
+                                     * (float(comb[(k+1) % len(comb)].co[a])-float(vt.co[a]))
+                                     for a, b in ((0,1), (0,2), (1,2)))
+                             and dx1 * dx2 + dy1 * dy2 > 0)
+                if collinear and set(vt.link_faces) == {f0, f1} and len(vt.link_edges) == 3:
+                    continue
+                kept.append(vt)
+                kept_pts.append(cur)
+            comb, pts2 = kept, kept_pts
+            if not 3 <= len(comb) <= 4:
+                continue
+            if not _is_convex_2d_safe(pts2, min_sine=1e-5, min_length=1e-7):
                 continue
             _, qme, qval = mpr._face_q_2d(pts2)
             if qme > 0.5 and qval < 0.055:
