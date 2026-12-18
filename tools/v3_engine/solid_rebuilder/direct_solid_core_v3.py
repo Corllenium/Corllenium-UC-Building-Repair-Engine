@@ -458,44 +458,41 @@ def _extract_clean_positive_shells(
                     mani = cand_m
 
     if drop_fully_buried:
-        parts = mani.decompose()
-        if len(parts) > 1:
-            um_d = mani.to_mesh64()
-            uv_d = np.asarray(um_d.vert_properties, dtype=np.float64)[:, :3]
-            ut_d = np.asarray(um_d.tri_verts, dtype=np.int64)
+        um_d = mani.to_mesh64()
+        uv_d = np.asarray(um_d.vert_properties, dtype=np.float64)[:, :3]
+        ut_d = np.asarray(um_d.tri_verts, dtype=np.int64)
+        pos_d, _ = _split_pos_shells(uv_d, ut_d, min_vol=min_vol)
+        if len(pos_d) > 1:
             ok_d = _tri_geom(uv_d, ut_d)[3]
             in_d = uv_d * IN_PER_M
             fd, bd = compute_side_exposure(in_d, ut_d, ok_d, n_dirs=128)
             intd, _ = interior_visibility(in_d, ut_d, ok_d)
             tb_d = np.where(ok_d, buried_cavity_mask(fd + bd, intd), True)
             tb_d = tb_d & ~_views26_hit_mask(uv_d, ut_d)
-            pos_d, _ = _split_pos_shells(uv_d, ut_d, min_vol=min_vol)
             buried_bboxes: list[tuple[np.ndarray, np.ndarray]] = []
             for sh in pos_d:
                 if bool(np.all(tb_d[sh])):
                     pts_s = uv_d[np.unique(ut_d[sh])]
                     buried_bboxes.append((pts_s.min(axis=0), pts_s.max(axis=0)))
 
-            kept_parts: list[m3d.Manifold] = []
-            for pm in parts:
-                if float(pm.volume()) <= min_vol:
-                    buried_dropped += 1
-                    continue
-                pm_v = np.asarray(pm.to_mesh64().vert_properties, dtype=np.float64)[:, :3]
-                if len(pm_v) == 0:
-                    continue
-                plo, phi = pm_v.min(axis=0), pm_v.max(axis=0)
-                if any(
-                    float(np.max(np.abs(plo - slo))) < 1e-3 and float(np.max(np.abs(phi - shi))) < 1e-3
-                    for slo, shi in buried_bboxes
-                ):
-                    buried_dropped += 1
-                    continue
-                kept_parts.append(pm)
-            if kept_parts and len(kept_parts) < len(parts):
-                re_m = _chunked_union(kept_parts, chunk_size=32)
-                if re_m is not None and not re_m.is_empty():
-                    mani = re_m
+            if buried_bboxes:
+                parts = mani.decompose()
+                kept_parts: list[m3d.Manifold] = []
+                for pm in parts:
+                    pm_v = np.asarray(pm.to_mesh64().vert_properties, dtype=np.float64)[:, :3]
+                    if len(pm_v) > 0:
+                        plo, phi = pm_v.min(axis=0), pm_v.max(axis=0)
+                        if any(
+                            float(np.max(np.abs(plo - slo))) < 1e-3 and float(np.max(np.abs(phi - shi))) < 1e-3
+                            for slo, shi in buried_bboxes
+                        ):
+                            buried_dropped += 1
+                            continue
+                    kept_parts.append(pm)
+                if kept_parts and len(kept_parts) < len(parts):
+                    re_m = _chunked_union(kept_parts, chunk_size=32)
+                    if re_m is not None and not re_m.is_empty() and re_m.status() == m3d.Error.NoError:
+                        mani = re_m
 
     um_f = mani.to_mesh64()
     uv_f = np.asarray(um_f.vert_properties, dtype=np.float64)[:, :3]

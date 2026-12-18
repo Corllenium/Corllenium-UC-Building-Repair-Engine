@@ -1107,3 +1107,22 @@ def test_edge_third_ray_clamps_wall_hypotenuse_before_interior_opening():
     # Front wall at y=-48.2 must stop strictly before interior opening y=-47.0 (none between -47.0 and -46.0).
     protruding = v_out[(v_out[:, 0] < 34.74) & (v_out[:, 2] < 0.49) & (v_out[:, 1] > -47.0 + 1e-4) & (v_out[:, 1] < -46.0)]
     assert len(protruding) == 0, f"Wall prism protruded past interior opening y=-47.0: {protruding}"
+
+
+def test_extract_clean_positive_shells_skips_decompose_when_no_buried_positive_shells(monkeypatch):
+    """When buried_bboxes is empty, skip decompose() and never drop pm.volume() <= min_vol slivers."""
+    import manifold3d as m3d
+
+    c1 = m3d.Manifold.cube([1.0, 1.0, 1.0])
+    # Tiny visible island whose volume (8e-6) is below min_vol=1e-4; must survive when not buried!
+    c_tiny = m3d.Manifold.cube([0.02, 0.02, 0.02]).translate([2.0, 0.0, 0.0])
+    combined = m3d.Manifold.batch_boolean([c1, c_tiny], m3d.OpType.Add)
+
+    def _forbid_chunked_union(*_args, **_kwargs):
+        raise AssertionError("_chunked_union() must not run when buried_bboxes is empty")
+
+    monkeypatch.setattr(dsc, "_chunked_union", _forbid_chunked_union)
+    res_m, uv, ut, stats = dsc._extract_clean_positive_shells(combined, drop_fully_buried=True, min_vol=1e-4)
+    assert stats["buried_shells_dropped"] == 0
+    assert float(uv[:, 0].max()) >= 2.01, "Visible island with vol <= min_vol was falsely dropped"
+    assert len(ut) > 0 and res_m.status() == m3d.Error.NoError
