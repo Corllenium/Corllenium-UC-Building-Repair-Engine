@@ -21,7 +21,7 @@ Whenever Engine V3 closes an open boundary loop, seals a doorway jamb (`U3-08`),
    - Step C (`fallback_floor_category`): Never spawn an orphan `Cube.001`; assign to `<FLOOR_ID>__Floor_Slab__<MaterialSlug>` (if `|nz| >= 0.85`) or `<FLOOR_ID>__Wall_Interior__<MaterialSlug>`.
 2. **Inherit Original Texture & Affine UV:** Inherit the owner's `source_material`, clone or share ONLY its dedicated `MAT__<FLOOR_ID>__<Category>__<MaterialSlug>` datablock, and project UVs from neighbor source polygons via `fit_uv_affine_2d`.
 3. **Stamp Traceability Metadata:** Record custom properties `v3_floor_id`, `v3_building`, `v3_semantic_role`, `v3_material_slug`, `v3_source_material`, `v3_scoped_material`, `v3_rebuilt_patch=True`, `v3_patch_reason`, and `v3_playbook_id="P-05"`.
-4. **Purge Covered Interior Twins:** After capping, re-check Embree visibility so the newly sealed volume leaves `buried_cavity_trash == 0`.
+4. **Purge Covered Interior Twins & Preserve Closed-Shell Incidence:** After capping, enforce two-pass `reserved_edges` + `global_edge_counts` during patch retriangulation (`V3-L13`), re-check Embree visibility (`buried_cavity_trash == 0`), and keep the centroid fallback normal-aligned (`dot > 0.7`, `uc-engine-v3-repair`).
 
 ## Verification Gates
 - `open_edges == 0`, `non_manifold == 0`, `buried_cavity_trash == 0`, `GroupingAudit.passed == True` (`orphan_names == []`, `cross_floor_leaks == []`, `shared_material_bleeds == []`).

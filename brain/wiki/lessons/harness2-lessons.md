@@ -40,3 +40,15 @@
 ## Lesson V3-L10 (2026-12-17): Clamp Inward Inside `[bmin, bmax]` & Isolate Materials by Section + Color
 - **Failure observed:** Unclamped floor extrusions caused `max_bbox_delta_m = 0.033239 m` drift (`v3-adaptive-zero-4f-v2`), and shared raw SketchUp material slots caused exterior/interior/column texture edits to bleed across unrelated parts.
 - **Mandatory rule:** Clamp every solidified vertex strictly inside source `[bmin, bmax]`, purge buried internal faces (`buried_cavity_trash == 0`), and isolate every section's material datablock under `<FLOOR_ID>__<Category>__<MaterialSlug>` -> `MAT__<FLOOR_ID>__<Category>__<MaterialSlug>`.
+
+## Lesson V3-L11 (2026-12-18): Broadcast Source Charts to All Manifold-Drifted Sibling Micro-Planes
+- **Failure observed (`ARCHI_Floor_4F` / `ARCHI_Floor_6F` pre-fix):** `manifold3d` float drift (`1e-6 .. 5e-6 m`, normal drift `1.5e-6 .. 1e-5`) shatters an angled wall into multiple strict `1e-9` supporting planes. Calling `find_plane()` matched only one exact plane and left drifted sibling planes at `source_id = -1`, causing pale-grey centroid bleed over exterior dark-green trim (`4,586 px` / `0.1346%` `material_changed`).
+- **Mandatory rule (`planar_surface_v3.py` & `direct_solid_core_v3.py`):** Keep `find_plane()` strict (`1e-9`) for shell partitioning, broadcast every source chart across all matching drifted sibling planes via `find_matching_planes()` (`_DRIFT_BIN = 4e-3`, `tol_dist = 2e-5`, `tol_norm = 1e-4`), filter pure floating-point projection dust (`sliver_tol = min(1e-11, shell.area * 1e-9)` when `regions` is non-empty), and use normal-aligned `clean_tree.query(..., k=12)` fallback (`dot > 0.7`) for `matched < 0`.
+
+## Lesson V3-L12 (2026-12-18): Clamp Thin Bevels, Louvers & Slanted Ramp Toes With Opposing Near-Corner Rays
+- **Failure observed (`ARCHI_Floor_4F` `grown=692px`, `ARCHI_Floor_6F` `moved_other=513px`):** Center + `0.85 * p_k` inward rays miss thin outer edges, letting `25–75 mm` prisms poke sideways through slanted louvers/bevels or letting a `z=0` bottom plate extrude upward through a `1.7 mm` slanted ramp toe (`x = 8.4375..8.451`).
+- **Mandatory rule (`direct_solid_core_v3.py`):** Cast 7 inward rays per triangle (`cent`, 3× `0.85 * p_k`, 3× `0.96 * p_k`) and clamp `best_max` with both `corner_exit_ts` (`0.003 < t <= 0.012`, `dot < 0.5`) and `opposing_corner_ts` (`0.0011 < t <= 0.012`, `dot < -0.15` -> `max(0.002, min - 0.0005)`).
+
+## Lesson V3-L13 (2026-12-18): Two-Pass `reserved_edges` & `global_edge_counts` Closed-Shell Guard
+- **Failure observed (`ARCHI_Floor_5F` crash):** Seeding `reserved_edges` only with original `triangles` edges missed split diagonals created on later patches by `_split_original_triangles` / `_triangulate_cells`, allowing an earlier patch's `_minimal_chart_triangles` to create a colliding `deg=4` edge (`ValueError: Planar subdivision changed closed-shell edge incidence`).
+- **Mandatory rule (`planar_surface_v3.py`):** Run Pass 1 across all patches first to populate `reserved_edges` + `global_edge_counts` with every patch's post-split edges before running Pass 2 `_minimal_chart_triangles`.

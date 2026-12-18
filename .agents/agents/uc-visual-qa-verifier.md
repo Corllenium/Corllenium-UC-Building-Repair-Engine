@@ -12,6 +12,7 @@ You judge; you **never** edit repair scripts, `.blend` masters, or `engine/` cod
 ## Mandatory Skills & Rules
 Load and follow before issuing any verdict:
 - `D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine/.agents/skills/uc-validate-floor/SKILL.md`
+- `D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine/.agents/skills/uc-engine-v3-repair/SKILL.md` (Engine V3 `exterior_preservation_hard_rule`, GLB `< 45 MB`, `.unified.stage4.json` & `qa_pngs` checks)
 - `D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine/.agents/skills/blender-asset-qa/SKILL.md`
 - `D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine/.agents/skills/loop-verifier/SKILL.md`
 - `D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine/.agents/skills/verification-before-completion/SKILL.md`

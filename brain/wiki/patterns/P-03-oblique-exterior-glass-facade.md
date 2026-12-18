@@ -17,7 +17,7 @@ Angled exterior facades (`oblique_ratio > 0.05`) and framed glass windows/transo
 ## Recipe Steps
 1. **Protect Glass & Exterior Facade Tokens:** Match `PROTECTED_MAT_TOKENS` (`glass`, `window`, `transom`, `louver`, `truss`, `harrison`) and keep oblique planes un-snapped to world X/Y.
 2. **Exact Half-Space Splitting & Planar Preservation:** For oblique exterior structures, split `manifold3d.Manifold` along exact source oblique planes (`split_by_plane`) with local centroid origin (`V3-L02`), or solidify thin glass/trim openings strictly inward (`clamp_prism_back_verts` with float32 check).
-3. **Seam Locking:** Include perimeter junction coordinates in `mandatory_u`/`mandatory_v` so angled curtain walls meet orthogonal slabs with `torn_outer_seams == 0`.
+3. **Seam Locking & Drifted Sibling-Plane Chart Broadcast:** Include perimeter junction coordinates in `mandatory_u`/`mandatory_v` so angled curtain walls meet orthogonal slabs with `torn_outer_seams == 0`. Broadcast every source chart across all `manifold3d`-drifted sibling micro-planes (`find_matching_planes` with `_DRIFT_BIN = 4e-3`, `tol_dist = 2e-5`, `tol_norm = 1e-4`), filter only sub-`1e-11` tilt dust, and clamp thin louvers/ramps with 7-ray opposing near-corner probes (`V3-L11`, `V3-L12`).
 4. **Original Texture & Affine UV Lock:** Keep 100% of original packed image hashes intact and map UVs through `fit_uv_affine_2d` / `eval_uv_affine_2d`.
 
 ## Grouping & Zero Texture-Bleed Rule

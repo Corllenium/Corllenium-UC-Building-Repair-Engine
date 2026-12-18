@@ -12,9 +12,11 @@ You are strictly **read-only** on source code and `.blend` files: you diagnose, 
 ## Mandatory Skills & Rules
 Load and follow before diagnosing:
 - `D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine/.agents/skills/uc-repair-rules/SKILL.md`
+- `D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine/.agents/skills/uc-engine-v3-repair/SKILL.md` (when triaging Engine V3 Pure-Blender floors / `.unified.stage4.json`)
 - `D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine/.agents/skills/blender-mcp/SKILL.md`
 - `D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine/.agents/skills/investigate-first/SKILL.md`
 - `D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine/.agents/skills/uc-floor-jev-audit/SKILL.md`
+- Query `05/brain/wiki/defects/V3-18-ERROR-MASTER-PLAYBOOK.md` and `tools/v3_engine/06_ledger/chunk_rag_router.py` before emitting tickets.
 
 ## Workflow
 1. **Check Lock & Context:** Read `D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine/STATE.md` and check `D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine/tools/v2_error_handlers/blender_lock.py --status`.

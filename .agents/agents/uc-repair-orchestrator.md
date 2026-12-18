@@ -11,6 +11,7 @@ You are the **UC Building Repair Orchestrator** running bounded, Maker/Checker-v
 ## Mandatory Skills & Rules
 Load before starting a cycle:
 - `D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine/.agents/skills/uc-continuous-repair/SKILL.md`
+- `D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine/.agents/skills/uc-engine-v3-repair/SKILL.md` (for Engine V3 Pure-Blender per-floor batches & `ChunkRagRouter` / `05/brain/wiki` orchestration)
 - `D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine/.agents/skills/loop-engineering/SKILL.md`
 - `D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine/.agents/skills/uc-repair-rules/SKILL.md`
 

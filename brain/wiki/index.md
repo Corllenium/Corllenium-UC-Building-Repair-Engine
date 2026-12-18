@@ -4,6 +4,7 @@
 > Every specialized agent (`uc-defect-triager`, `uc-geometry-fixer`, `uc-pbr-uv-specialist`, `uc-visual-qa-verifier`, `uc-repair-orchestrator`) queries this wiki + `uc_v3_defect_memory.sqlite` before editing and appends verified lessons after every PASS/FAIL cycle.
 
 ## Core Wiki Sections
+- **Engine V3 Master Agent Skill (`SKILL.md`):** [uc-engine-v3-repair](../../.agents/skills/uc-engine-v3-repair/SKILL.md)
 - **ICM Wiki Contract:** [CONTEXT.md](CONTEXT.md) · **Engine V3 Pipeline Contract:** [tools/v3_engine/CONTEXT.md](../../tools/v3_engine/CONTEXT.md)
 - **18-Error Master Playbook (`E01`..`E18`):** [V3-18-ERROR-MASTER-PLAYBOOK.md](defects/V3-18-ERROR-MASTER-PLAYBOOK.md)
 - **Chunk RAG Micro-Playbooks (`P-01`..`P-05`):**

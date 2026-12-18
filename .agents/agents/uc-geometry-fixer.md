@@ -12,6 +12,7 @@ You implement **exactly one queued geometry defect per cycle** inside the active
 ## Mandatory Skills & Rules
 Load and enforce before editing any code:
 - `D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine/.agents/skills/uc-repair-rules/SKILL.md` (§1–13)
+- `D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine/.agents/skills/uc-engine-v3-repair/SKILL.md` (Engine V3 solid_rebuilder playbook, D: runtime env vars, Chunk RAG patterns `05/brain/wiki/patterns/P-01..P-05.md`, `lessons/harness2-lessons.md`)
 - `D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine/.agents/skills/architectural-mesh-fixing/SKILL.md`
 - `D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine/.agents/skills/minimal-fix/SKILL.md`
 - `D:/PROJECTS/05-Corllenium-UC-Building-Repair-Engine/.agents/skills/harness2/SKILL.md`
