@@ -44,6 +44,29 @@ _PRISM_TV = np.asarray(
 _PRISM_FIDS = np.asarray([0, 1, 2, 2, 2, 2, 2, 2], dtype=np.uint32)
 
 
+def _safe_boolean_add_batch(batch: Sequence[m3d.Manifold]) -> m3d.Manifold | None:
+    """Union a batch of manifolds, recursively splitting on empty/error boolean results."""
+    valid = [m for m in batch if m is not None and not m.is_empty()]
+    if not valid:
+        return None
+    if len(valid) == 1:
+        return valid[0]
+    res = m3d.Manifold.batch_boolean(valid, m3d.OpType.Add)
+    if res.status() == m3d.Error.NoError and not res.is_empty():
+        return res
+    mid = len(valid) // 2
+    left = _safe_boolean_add_batch(valid[:mid])
+    right = _safe_boolean_add_batch(valid[mid:])
+    if left is None or left.is_empty():
+        return right
+    if right is None or right.is_empty():
+        return left
+    comb = m3d.Manifold.batch_boolean([left, right], m3d.OpType.Add)
+    if comb.status() == m3d.Error.NoError and not comb.is_empty():
+        return comb
+    return left if float(left.volume()) >= float(right.volume()) else right
+
+
 def _chunked_union(manis: Sequence[m3d.Manifold], chunk_size: int = 64) -> m3d.Manifold | None:
     """Balanced binary/k-ary boolean union so large prism sets never stall manifold3d."""
     cur = [m for m in manis if m is not None and not m.is_empty()]
@@ -53,8 +76,8 @@ def _chunked_union(manis: Sequence[m3d.Manifold], chunk_size: int = 64) -> m3d.M
         nxt: list[m3d.Manifold] = []
         for s in range(0, len(cur), chunk_size):
             batch = cur[s : s + chunk_size]
-            res = batch[0] if len(batch) == 1 else m3d.Manifold.batch_boolean(batch, m3d.OpType.Add)
-            if not res.is_empty():
+            res = batch[0] if len(batch) == 1 else _safe_boolean_add_batch(batch)
+            if res is not None and not res.is_empty():
                 nxt.append(res)
         if not nxt:
             return None
@@ -635,6 +658,19 @@ def rebuild_direct_solid_core(
             prisms_count += 1
             passthrough_mask[c_arr] = True
 
+    pos_to_tris: dict[tuple[int, int, int], list[int]] = collections.defaultdict(list)
+    for t_idx in range(n_tris):
+        if not ok[t_idx]:
+            continue
+        for k_v in range(3):
+            pv = v_loc[int(tri_arr[t_idx, k_v])]
+            vk = (
+                int(round(float(pv[0]) * 1e4)),
+                int(round(float(pv[1]) * 1e4)),
+                int(round(float(pv[2]) * 1e4)),
+            )
+            pos_to_tris[vk].append(t_idx)
+
     for i in range(n_tris):
         if not ok[i] or passthrough_mask[i]:
             continue
@@ -703,16 +739,87 @@ def rebuild_direct_solid_core(
                     d_raw = min(d_raw, max(0.004, frac * d_raw * 0.45))
 
         pts_i = np.stack([p0[i], p1[i], p2[i]], axis=0)
-        for ax in range(3):
-            c_ax = float(n_all[i, ax])
-            if c_ax > 1e-6:
-                d_raw = min(d_raw, float(pts_i[:, ax].min() - bmin_l[ax]) / c_ax)
-            elif c_ax < -1e-6:
-                d_raw = min(d_raw, float(bmax_l[ax] - pts_i[:, ax].max()) / (-c_ax))
+        acute_norms: list[list[np.ndarray]] = [[], [], []]
+        for k_v in range(3):
+            pk = pts_i[k_v]
+            vk = (
+                int(round(float(pk[0]) * 1e4)),
+                int(round(float(pk[1]) * 1e4)),
+                int(round(float(pk[2]) * 1e4)),
+            )
+            seen_nj: set[tuple[int, int, int]] = set()
+            norms_k: list[np.ndarray] = []
+            for j in pos_to_tris.get(vk, ()):
+                if j == i or not ok[j]:
+                    continue
+                nj = n_all[j]
+                if float(np.dot(n_all[i], nj)) >= -1e-4:
+                    continue
+                if float(np.dot(cent[j] - pk, n_all[i])) >= -1e-6:
+                    continue
+                if float(np.dot(cent[i] - pk, nj)) >= -1e-6:
+                    continue
+                nk_key = (
+                    int(round(float(nj[0]) * 1e4)),
+                    int(round(float(nj[1]) * 1e4)),
+                    int(round(float(nj[2]) * 1e4)),
+                )
+                if nk_key not in seen_nj:
+                    seen_nj.add(nk_key)
+                    norms_k.append(nj)
+            acute_norms[k_v] = norms_k
 
-        if d_raw < 3e-4:
-            # Bbox-flush single-sided sheet fallback: extrude inward along +n clamped < depth_tol_in (3.81 mm)
-            d_flip = 0.0025
+        def _project_back_pts(depth: float) -> np.ndarray:
+            back_pts = pts_i - depth * n_all[i]
+            for k_v in range(3):
+                bk = back_pts[k_v]
+                norms_k = acute_norms[k_v]
+                pk = pts_i[k_v]
+                for _ in range(4):
+                    bk = np.minimum(np.maximum(bk, bmin_l), bmax_l)
+                    for nj in norms_k:
+                        ex = float(np.dot(bk - pk, nj))
+                        if ex > 0.0:
+                            bk = bk - ex * nj
+                back_pts[k_v] = np.minimum(np.maximum(bk, bmin_l), bmax_l)
+            return back_pts
+
+        pm: m3d.Manifold | None = None
+        depth_trials = [d_raw]
+        if d_raw > 0.005:
+            depth_trials.append(min(d_raw, 0.004))
+        for d_try in depth_trials:
+            if d_try < 3e-4:
+                continue
+            back_pts = _project_back_pts(d_try)
+            inward_depths = (pts_i - back_pts) @ n_all[i]
+            back_n = np.cross(back_pts[1] - back_pts[0], back_pts[2] - back_pts[0])
+            if (
+                float(inward_depths.min()) >= 1e-5
+                and float(inward_depths.mean()) >= 1e-4
+                and float(np.dot(back_n, n_all[i])) > 1e-10
+            ):
+                cand = _make_prism_manifold(
+                    pts_i[0],
+                    pts_i[1],
+                    pts_i[2],
+                    back_pts[0],
+                    back_pts[1],
+                    back_pts[2],
+                    tag_original=False,
+                )
+                if (
+                    cand is not None
+                    and cand.status() == m3d.Error.NoError
+                    and not cand.is_empty()
+                    and float(cand.volume()) > 1e-9
+                ):
+                    pm = cand
+                    break
+
+        if pm is None:
+            # Bbox-flush single-sided sheet fallback: extrude inward along +n clamped <= 1.0 mm
+            d_flip = 0.001
             for ax in range(3):
                 c_ax = float(n_all[i, ax])
                 if c_ax > 1e-6:
@@ -720,7 +827,7 @@ def rebuild_direct_solid_core(
                 elif c_ax < -1e-6:
                     d_flip = min(d_flip, float(pts_i[:, ax].min() - (bmin_l[ax] - 0.0005)) / (-c_ax))
             if d_flip < 3e-4:
-                d_flip = 0.002
+                d_flip = 0.001
             pm = _make_prism_manifold(
                 p0[i] + d_flip * n_all[i],
                 p1[i] + d_flip * n_all[i],
@@ -728,16 +835,6 @@ def rebuild_direct_solid_core(
                 p0[i],
                 p1[i],
                 p2[i],
-                tag_original=False,
-            )
-        else:
-            pm = _make_prism_manifold(
-                p0[i],
-                p1[i],
-                p2[i],
-                p0[i] - d_raw * n_all[i],
-                p1[i] - d_raw * n_all[i],
-                p2[i] - d_raw * n_all[i],
                 tag_original=False,
             )
         if pm is not None:

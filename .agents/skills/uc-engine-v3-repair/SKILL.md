@@ -63,6 +63,7 @@ Note: `unified_zero_error_v3` exits `1` when any of the 15 full-grid gates (e.g.
 - **Canonical Fix (`direct_solid_core_v3.py`):**
   - Cast **7** inward probe rays per triangle (`cent`, `0.85 * p_k + 0.15 * cent`, and near-corner `0.96 * p_k + 0.04 * cent`).
   - Clamp `best_max` across all 6 corner rays (`k in 1..6`, both `0.85 * p` and `0.96 * p`) with `corner_exit_ts` (`0.003 < t <= 0.012`, `dot < 0.5`) AND `opposing_corner_ts` (`0.0011 < t <= 0.012`, `dot < -0.15` -> `max(0.002, min - 0.0005)`), so zero-toe `< 1 mm` ramps cleared by `0.96 * p` are still caught by `0.85 * p`.
+  - Use **per-vertex acute-corner & bbox half-space POCS projection** on prism back vertices (`_project_back_pts`) instead of scalar `d_raw` bbox collapse + outward `+n` flip, so slanted louvers meeting vertical fascias never poke past the fascia (`y=-48` / `y=-7`) and slanted `z=0` ramps preserve their exact `0.000 mm` front plane. Also harden `_chunked_union` with recursive split fallback on failed/empty `batch_boolean` calls.
 
 ### Error 3: `ValueError: Planar subdivision changed closed-shell edge incidence` (`deg=4`)
 - **Symptom:** `subdivide_shell` crashes at the final `set(_edge_counts(output).values()) != {2}` check with 1 or more `deg=4` edges.

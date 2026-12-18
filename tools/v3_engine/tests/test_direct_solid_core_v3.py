@@ -986,3 +986,70 @@ def test_direct_solid_core_clamps_zero_toe_ramp_via_085_opposing_ray():
     assert float(thin_edge[:, 2].max()) <= 0.005, (
         f"Bottom prism extruded past zero-toe slanted ramp: max z={float(thin_edge[:, 2].max())}"
     )
+
+
+def test_slanted_louver_acute_corner_never_protrudes_past_fascia():
+    """Slanted underside face meeting vertical front fascia must project back vertices inside fascia."""
+    # Fascia plane y = -48.0, z in [2.125, 2.25], normal (0, -1, 0).
+    # Slanted louver underside slopes up/inward from y=-48.0, z=2.125 to y=-47.0, z=2.375
+    # with normal ~ (0, +0.2425, -0.9701), making an acute corner with the vertical fascia.
+    verts = [
+        [0.0, -48.0, 2.125],  # 0 front-left bottom
+        [1.0, -48.0, 2.125],  # 1 front-right bottom
+        [0.0, -48.0, 2.250],  # 2 front-left top fascia
+        [1.0, -48.0, 2.250],  # 3 front-right top fascia
+        [0.0, -47.0, 2.375],  # 4 back-left underside
+        [1.0, -47.0, 2.375],  # 5 back-right underside
+        [0.0, -47.0, 2.500],  # 6 back-left top
+        [1.0, -47.0, 2.500],  # 7 back-right top
+    ]
+    faces = [
+        # Front vertical fascia n = (0, -1, 0)
+        {"v": [0, 1, 3], "m": 0, "uv": [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]},
+        {"v": [0, 3, 2], "m": 0, "uv": [[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]},
+        # Slanted underside n = (0, +0.2425, -0.9701)
+        {"v": [1, 0, 4], "m": 0, "uv": [[1.0, 0.0], [0.0, 0.0], [0.0, 1.0]]},
+        {"v": [1, 4, 5], "m": 0, "uv": [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]},
+        # Slanted top n = (0, -0.2425, +0.9701)
+        {"v": [2, 3, 7], "m": 0, "uv": [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]},
+        {"v": [2, 7, 6], "m": 0, "uv": [[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]},
+    ]
+    src = {"materials": ["Louver"], "verts": verts, "faces": faces}
+    res = dsc.rebuild_direct_solid_core(src, src, max_core_depth_m=0.05)
+    v_out = np.asarray(res["payload"]["verts"], dtype=np.float64)
+    assert len(v_out) > 0
+    assert float(v_out[:, 1].min()) >= -48.0 - 1e-5, (
+        f"Acute slanted louver underside protruded past fascia y=-48.0: min y={float(v_out[:, 1].min())}"
+    )
+
+
+def test_slanted_ramp_touching_z_min_preserves_front_plane():
+    """A slanted z=0 ramp must clamp back vertices into bbox rather than flipping +2.5mm outward."""
+    # Ramp edge (0,1) lies on bmin_l[2] = 0.0 while rising to z=0.125 at y=0.5 (n ~ (0, -0.2425, +0.9701)).
+    verts = [
+        [0.0, 0.0, 0.0],    # 0 ramp toe left on z=0
+        [1.0, 0.0, 0.0],    # 1 ramp toe right on z=0
+        [1.0, 0.5, 0.125],  # 2 ramp top right
+        [0.0, 0.5, 0.125],  # 3 ramp top left
+        [0.0, 0.5, 0.0],    # 4 back-bottom left
+        [1.0, 0.5, 0.0],    # 5 back-bottom right
+    ]
+    faces = [
+        {"v": [0, 1, 2], "m": 0, "uv": [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]},
+        {"v": [0, 2, 3], "m": 0, "uv": [[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]},
+        {"v": [4, 5, 1], "m": 0, "uv": [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]},
+        {"v": [4, 1, 0], "m": 0, "uv": [[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]},
+    ]
+    src = {"materials": ["Ramp"], "verts": verts, "faces": faces}
+    res = dsc.rebuild_direct_solid_core(src, src, max_core_depth_m=0.05)
+    v_out = np.asarray(res["payload"]["verts"], dtype=np.float64)
+    f_out = np.asarray([f["v"] for f in res["payload"]["faces"]], dtype=np.int64)
+    assert len(v_out) > 0 and len(f_out) > 0
+    # Ramp upper surface z(y) = 0.25 * y; no output vertex should exceed z(y) + 0.0005m.
+    excess = v_out[:, 2] - (0.25 * v_out[:, 1])
+    assert float(excess.max()) <= 5e-4, (
+        f"Slanted z=0 ramp flipped outward along +n: max plane overshoot={float(excess.max()):.6f}m"
+    )
+    assert float(v_out[:, 2].min()) >= -1e-5, (
+        f"Ramp back vertices escaped z=0 bbox min: min z={float(v_out[:, 2].min()):.6f}m"
+    )
