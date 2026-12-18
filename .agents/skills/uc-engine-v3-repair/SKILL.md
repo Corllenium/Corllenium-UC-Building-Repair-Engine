@@ -61,9 +61,10 @@ Note: `unified_zero_error_v3` exits `1` when any of the 15 full-grid gates (e.g.
 - **Symptom:** Solidification prism sidewalls protrude `25–75 mm` through shallow tapered bevels, thin window louvers, or slanted ramp toes (`ARCHI_Floor_4F` `grown = 692 px`, `ARCHI_Floor_6F` `moved_other = 513 px` at a `z=0` bottom face extruding past a `1.7 mm` ramp toe).
 - **Root Cause:** Casting only centroid + `0.85 * p_k + 0.15 * cent` misses shallow opposing faces near outer triangle corners, and ignoring `<= 12 mm` opposing hits lets thick-core depths shoot past thin edges.
 - **Canonical Fix (`direct_solid_core_v3.py`):**
-  - Cast **7** inward probe rays per triangle (`cent`, `0.85 * p_k + 0.15 * cent`, and near-corner `0.96 * p_k + 0.04 * cent`).
+  - Cast **13** inward probe rays per triangle (`cent`, `0.85 * p_k + 0.15 * cent`, near-corner `0.96 * p_k + 0.04 * cent`, and 6 edge-third interior rays `0.98 * edge_third + 0.02 * cent` so right-triangle wall hypotenuses never poke past interior openings).
   - Clamp `best_max` across all 6 corner rays (`k in 1..6`, both `0.85 * p` and `0.96 * p`) with `corner_exit_ts` (`0.003 < t <= 0.012`, `dot < 0.5`) AND `opposing_corner_ts` (`0.0011 < t <= 0.012`, `dot < -0.15` -> `max(0.002, min - 0.0005)`), so zero-toe `< 1 mm` ramps cleared by `0.96 * p` are still caught by `0.85 * p`.
-  - Use **per-vertex acute-corner & bbox half-space POCS projection** on prism back vertices (`_project_back_pts`) instead of scalar `d_raw` bbox collapse + outward `+n` flip, so slanted louvers meeting vertical fascias never poke past the fascia (`y=-48` / `y=-7`) and slanted `z=0` ramps preserve their exact `0.000 mm` front plane. Also harden `_chunked_union` with recursive split fallback on failed/empty `batch_boolean` calls.
+  - Use **per-vertex acute-corner & bbox half-space POCS projection** on prism back vertices (`_project_back_pts`) instead of scalar `d_raw` bbox collapse + outward `+n` flip, with strict `[bmin_l, bmax_l]` fallback clamp (`max_bbox_delta_m == 0.0`).
+  - Protect every `VIEWS_26`-visible island/niche in `_extract_clean_positive_shells` (`~_views26_hit_mask(...)`) so coarse 128-ray `buried_shells_dropped` never deletes stacked exterior louvers or shadowed roof strips, and harden `_chunked_union` with recursive split fallback on failed/empty `batch_boolean` calls.
 
 ### Error 3: `ValueError: Planar subdivision changed closed-shell edge incidence` (`deg=4`)
 - **Symptom:** `subdivide_shell` crashes at the final `set(_edge_counts(output).values()) != {2}` check with 1 or more `deg=4` edges.

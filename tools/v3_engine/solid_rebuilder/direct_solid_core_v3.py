@@ -387,6 +387,31 @@ def _clean_degenerate_manifold_tris(
     return verts[used], inv.reshape(-1, 3).astype(np.int64), out_o
 
 
+def _views26_hit_mask(
+    uv: np.ndarray,
+    ut: np.ndarray,
+    size: tuple[int, int] = (900, 600),
+) -> np.ndarray:
+    """Return bool mask of triangles hit by at least one pixel across all 26 orthographic guard views."""
+    hit_mask = np.zeros(len(ut), dtype=bool)
+    if len(uv) == 0 or len(ut) == 0:
+        return hit_mask
+    from engine.guard.views import VIEWS_26, ortho_first_hit
+    from engine.rays.caster import ReusableCaster
+
+    center = 0.5 * (uv.min(axis=0) + uv.max(axis=0))
+    uv_in = np.ascontiguousarray((uv - center) * IN_PER_M, dtype=np.float64)
+    ut_i64 = np.ascontiguousarray(ut, dtype=np.int64)
+    face_ids = np.arange(len(ut_i64), dtype=np.int64)
+    caster = ReusableCaster()
+    for view in VIEWS_26:
+        hb = ortho_first_hit(uv_in, ut_i64, face_ids, view, uv_in, size=size, caster_factory=caster)
+        hits = hb.tri[hb.tri >= 0]
+        if len(hits):
+            hit_mask[hits] = True
+    return hit_mask
+
+
 def _extract_clean_positive_shells(
     mani: m3d.Manifold,
     *,
@@ -410,6 +435,7 @@ def _extract_clean_positive_shells(
         fn, bn = compute_side_exposure(in_n, ut, ok_n, n_dirs=128)
         intn, _ = interior_visibility(in_n, ut, ok_n)
         tb_n = np.where(ok_n, buried_cavity_mask(fn + bn, intn), True)
+        tb_n = tb_n & ~_views26_hit_mask(uv, ut)
         neg_plugs: list[m3d.Manifold] = []
         for sh in neg_shells:
             if bool(np.all(tb_n[sh])):
@@ -442,6 +468,7 @@ def _extract_clean_positive_shells(
             fd, bd = compute_side_exposure(in_d, ut_d, ok_d, n_dirs=128)
             intd, _ = interior_visibility(in_d, ut_d, ok_d)
             tb_d = np.where(ok_d, buried_cavity_mask(fd + bd, intd), True)
+            tb_d = tb_d & ~_views26_hit_mask(uv_d, ut_d)
             pos_d, _ = _split_pos_shells(uv_d, ut_d, min_vol=min_vol)
             buried_bboxes: list[tuple[np.ndarray, np.ndarray]] = []
             for sh in pos_d:
@@ -570,7 +597,7 @@ def rebuild_direct_solid_core(
     probes_m = _build_walkable_probes(v_loc * IN_PER_M, tri_arr, ok_c, c_probe, bmax_l * IN_PER_M) / IN_PER_M
     probe_tree = cKDTree(probes_m) if len(probes_m) > 0 else None
 
-    # 3. Probe inward depth per triangle (centroid + mid-corner + near-corner clamp rays along -n)
+    # 3. Probe inward depth per triangle (centroid + mid-corner + near-corner + edge-third rays along -n)
     n_tris = len(tri_arr)
     s_pts = np.stack(
         [
@@ -581,15 +608,21 @@ def rebuild_direct_solid_core(
             0.96 * p0 + 0.04 * cent,
             0.96 * p1 + 0.04 * cent,
             0.96 * p2 + 0.04 * cent,
+            0.98 * ((2.0 * p0 + p1) / 3.0) + 0.02 * cent,
+            0.98 * ((p0 + 2.0 * p1) / 3.0) + 0.02 * cent,
+            0.98 * ((2.0 * p1 + p2) / 3.0) + 0.02 * cent,
+            0.98 * ((p1 + 2.0 * p2) / 3.0) + 0.02 * cent,
+            0.98 * ((2.0 * p2 + p0) / 3.0) + 0.02 * cent,
+            0.98 * ((p2 + 2.0 * p0) / 3.0) + 0.02 * cent,
         ],
         axis=1,
     )
     hid, ht = c_clean.first_hit(
         (s_pts - 1e-3 * n_all[:, None, :]).reshape(-1, 3).astype(np.float32),
-        np.broadcast_to(-n_all[:, None, :], (n_tris, 7, 3)).reshape(-1, 3).astype(np.float32),
+        np.broadcast_to(-n_all[:, None, :], (n_tris, 13, 3)).reshape(-1, 3).astype(np.float32),
     )
-    hid = hid.reshape(n_tris, 7)
-    ht = ht.reshape(n_tris, 7)
+    hid = hid.reshape(n_tris, 13)
+    ht = ht.reshape(n_tris, 13)
 
     mat_manis: dict[int, list[m3d.Manifold]] = collections.defaultdict(list)
     oid_to_mat: dict[int, int] = {}
@@ -677,7 +710,7 @@ def rebuild_direct_solid_core(
         # Non-grazing bound from hitting rays + near-corner exit clamp + centroid opposing-wall measurement
         hit_ts = [
             float(ht[i, k]) + 1e-3
-            for k in range(7)
+            for k in range(13)
             if int(hid[i, k]) >= 0 and int(hid[i, k]) != i
         ]
         corner_exit_ts = [
@@ -817,26 +850,53 @@ def rebuild_direct_solid_core(
                     pm = cand
                     break
 
+        if pm is None and any(acute_norms):
+            d_fallback = min(max(d_raw, 0.001), 0.002)
+            bp_fb = np.minimum(np.maximum(pts_i - d_fallback * n_all[i], bmin_l), bmax_l)
+            inw_fb = (pts_i - bp_fb) @ n_all[i]
+            bn_fb = np.cross(bp_fb[1] - bp_fb[0], bp_fb[2] - bp_fb[0])
+            if (
+                float(inw_fb.min()) >= 1e-5
+                and float(inw_fb.mean()) >= 1e-4
+                and float(np.dot(bn_fb, n_all[i])) > 1e-10
+            ):
+                cand = _make_prism_manifold(
+                    pts_i[0],
+                    pts_i[1],
+                    pts_i[2],
+                    bp_fb[0],
+                    bp_fb[1],
+                    bp_fb[2],
+                    tag_original=False,
+                )
+                if (
+                    cand is not None
+                    and cand.status() == m3d.Error.NoError
+                    and not cand.is_empty()
+                    and float(cand.volume()) > 1e-9
+                ):
+                    pm = cand
+
         if pm is None:
-            # Bbox-flush single-sided sheet fallback: extrude inward along +n clamped <= 1.0 mm
+            # Bbox-flush single-sided sheet fallback: extrude strictly within [bmin_l, bmax_l]
             d_flip = 0.001
             for ax in range(3):
                 c_ax = float(n_all[i, ax])
                 if c_ax > 1e-6:
-                    d_flip = min(d_flip, float(bmax_l[ax] + 0.0005 - pts_i[:, ax].max()) / c_ax)
+                    d_flip = min(d_flip, float(bmax_l[ax] - pts_i[:, ax].max()) / c_ax)
                 elif c_ax < -1e-6:
-                    d_flip = min(d_flip, float(pts_i[:, ax].min() - (bmin_l[ax] - 0.0005)) / (-c_ax))
-            if d_flip < 3e-4:
-                d_flip = 0.001
-            pm = _make_prism_manifold(
-                p0[i] + d_flip * n_all[i],
-                p1[i] + d_flip * n_all[i],
-                p2[i] + d_flip * n_all[i],
-                p0[i],
-                p1[i],
-                p2[i],
-                tag_original=False,
-            )
+                    d_flip = min(d_flip, float(pts_i[:, ax].min() - bmin_l[ax]) / (-c_ax))
+            if d_flip >= 3e-4:
+                front_pts = np.minimum(np.maximum(pts_i + d_flip * n_all[i], bmin_l), bmax_l)
+                pm = _make_prism_manifold(
+                    front_pts[0],
+                    front_pts[1],
+                    front_pts[2],
+                    p0[i],
+                    p1[i],
+                    p2[i],
+                    tag_original=False,
+                )
         if pm is not None:
             mat_manis[int(mat_arr[i])].append(pm)
             prisms_count += 1

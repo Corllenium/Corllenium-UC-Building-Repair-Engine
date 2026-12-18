@@ -1053,3 +1053,57 @@ def test_slanted_ramp_touching_z_min_preserves_front_plane():
     assert float(v_out[:, 2].min()) >= -1e-5, (
         f"Ramp back vertices escaped z=0 bbox min: min z={float(v_out[:, 2].min()):.6f}m"
     )
+
+
+def test_extract_clean_positive_shells_preserves_views26_visible_shadowed_island(monkeypatch):
+    """Positive islands seen by any of VIEWS_26 must never be dropped as buried_shells_dropped."""
+    import manifold3d as m3d
+
+    # Large exterior overhang cube + small positive louver island underneath it.
+    overhang = m3d.Manifold.cube([2.0, 2.0, 0.2]).translate([0.0, 0.0, 1.0])
+    louver = m3d.Manifold.cube([0.5, 0.5, 0.1]).translate([0.75, 0.0, 0.5])
+    combined = m3d.Manifold.batch_boolean([overhang, louver], m3d.OpType.Add)
+
+    # Simulate 128-ray exposure falsely classifying all faces as hidden / buried (front+back == 0, interior == 0).
+    monkeypatch.setattr(dsc, "compute_side_exposure", lambda _v, t, *_a, **_k: (np.zeros(len(t)), np.zeros(len(t))))
+    monkeypatch.setattr(dsc, "interior_visibility", lambda _v, t, *_a, **_k: (np.zeros(len(t), dtype=bool), 0))
+
+    _res_m, _uv, _ut, stats = dsc._extract_clean_positive_shells(combined, drop_fully_buried=True)
+    assert stats["buried_shells_dropped"] == 0, f"VIEWS_26 visible island was falsely dropped: {stats}"
+    assert stats["pos_shells"] == 2
+
+
+def test_edge_third_ray_clamps_wall_hypotenuse_before_interior_opening():
+    """Edge-third probes catch interior opening walls missed by 0.85*p and 0.96*p corner rays."""
+    # Wall at y=-48.2 facing -Y as a 1m x 1m triangle in x=[34..35], z=[0..1]:
+    # (34,-48.2,1), (35,-48.2,0), (35,-48.2,1) -> 0.85*p and 0.96*p sit near the top-right/corners,
+    # while edge-third points along the hypotenuse enter the room opening behind y=-47.0 at x<34.75, z<0.5.
+    verts = [
+        [34.0, -48.2, 1.0],  # 0 wall top-left
+        [35.0, -48.2, 0.0],  # 1 wall bottom-right
+        [35.0, -48.2, 1.0],  # 2 wall top-right
+        # Interior opening wall at y=-47.0 facing +Y (opposing wall hit when extruding +Y from -48.2)
+        [34.0, -47.0, 0.0],  # 3
+        [34.75, -47.0, 0.0], # 4
+        [34.75, -47.0, 0.5], # 5
+        [34.0, -47.0, 0.5],  # 6
+        # Far back wall at y=-44.0 so max_core_depth=2.0 would blow past y=-47.0 if unclamped
+        [34.0, -44.0, 0.0],  # 7
+        [35.0, -44.0, 0.0],  # 8
+        [35.0, -44.0, 1.0],  # 9
+        [34.0, -44.0, 1.0],  # 10
+    ]
+    faces = [
+        {"v": [0, 1, 2], "m": 0, "uv": [[0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]},   # n = (0, -1, 0)
+        {"v": [3, 5, 4], "m": 0, "uv": [[0.0, 0.0], [1.0, 1.0], [1.0, 0.0]]},   # n = (0, +1, 0)
+        {"v": [3, 6, 5], "m": 0, "uv": [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0]]},   # n = (0, +1, 0)
+        {"v": [7, 8, 9], "m": 0, "uv": [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]},   # n = (0, +1, 0)
+        {"v": [7, 9, 10], "m": 0, "uv": [[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]},  # n = (0, +1, 0)
+    ]
+    src = {"materials": ["Wall"], "verts": verts, "faces": faces}
+    res = dsc.rebuild_direct_solid_core(src, src, max_core_depth_m=2.0)
+    v_out = np.asarray(res["payload"]["verts"], dtype=np.float64)
+    assert len(v_out) > 0
+    # Front wall at y=-48.2 must stop strictly before interior opening y=-47.0 (none between -47.0 and -46.0).
+    protruding = v_out[(v_out[:, 0] < 34.74) & (v_out[:, 2] < 0.49) & (v_out[:, 1] > -47.0 + 1e-4) & (v_out[:, 1] < -46.0)]
+    assert len(protruding) == 0, f"Wall prism protruded past interior opening y=-47.0: {protruding}"
