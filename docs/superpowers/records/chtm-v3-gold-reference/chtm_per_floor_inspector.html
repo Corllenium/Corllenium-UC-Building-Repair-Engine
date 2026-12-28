@@ -2,12 +2,12 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>CHTM Gold V3 · Per-Floor Inspector</title>
+<title>CHTM Gold V3 · Full Per-Floor Control Filters Report</title>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <style>
   :root {
     --bg:#07111f; --panel:#0d182a; --hdr:#101c2e; --border:#253a54;
-    --text:#e4eef8; --muted:#97aec7; --accent:#38c7ef; --good:#34d399; --warn:#fbbf24;
+    --text:#e4eef8; --muted:#97aec7; --accent:#38c7ef; --good:#34d399; --warn:#fbbf24; --bad:#fb7185;
   }
   * { box-sizing:border-box; }
   html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.35 "Segoe UI",-apple-system,Roboto,sans-serif; overflow:hidden; }
@@ -15,6 +15,7 @@
   header { grid-column:1/-1; background:var(--hdr); border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; padding:0 10px; gap:6px; white-space:nowrap; overflow:hidden; }
   .brand { display:flex; align-items:center; gap:6px; font-weight:700; font-size:12.5px; white-space:nowrap; flex-shrink:0; }
   .pill { font-size:10px; padding:2px 7px; border-radius:99px; background:#0b2c22; color:var(--good); border:1px solid #1d5b46; font-weight:600; }
+  .pill.warn { background:#2e220a; color:#fcd34d; border-color:#785012; }
   .btns { display:flex; gap:3px; align-items:center; flex-wrap:nowrap; }
   button, select {
     background:#16253b; color:var(--text); border:1px solid #304968;
@@ -54,17 +55,21 @@
   thead th:first-child { text-align:left; padding-left:9px; }
   tr.grp-hdr td { background:#0f1d31; color:#8ec2e6; font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:.6px; padding:5px 9px; border-top:1px solid #294260; border-bottom:1px solid #1c2e45; }
   tr.frow { border-bottom:1px solid #1a2a3f; }
+  tr.frow:hover { background:rgba(56,199,239,0.06); }
   tr.frow.on { background:rgba(25,58,86,0.65); }
   tr.frow td { padding:3px 4px; text-align:right; vertical-align:middle; }
   tr.frow td:first-child { text-align:left; padding-left:9px; }
   .flbl { display:flex; align-items:center; gap:6px; cursor:pointer; }
-  .flbl input { margin:0; accent-color:var(--accent); cursor:pointer; width:13px; height:13px; }
+  .flbl input { margin:0; accent-color:var(--accent); cursor:pointer; width:13px; height:13px; flex-shrink:0; }
+  .flbl input:disabled { opacity:.3; cursor:not-allowed; }
   .dot { width:8px; height:8px; border-radius:50%; flex-shrink:0; }
   .fsub { display:block; font-size:9.5px; color:var(--muted); }
   .cnt-btn { min-width:44px; padding:2px 5px; font:600 10.5px/1.3 Consolas,monospace; background:#0b2a3e; border:1px solid #21516e; color:#7de3ff; border-radius:4px; cursor:pointer; }
   .cnt-btn.zero { background:transparent; border-color:transparent; color:#5b7490; cursor:default; }
   .cnt-btn.good { background:#0c2d23; border-color:#1c5b46; color:#34d399; }
   .cnt-btn.warn { background:#2e220a; border-color:#785012; color:#fcd34d; }
+  .cnt-btn.dash { background:transparent; border-color:transparent; color:#48607a; cursor:default; }
+  .side-foot { border-top:1px solid var(--border); background:#081323; padding:6px 10px; font-size:10px; color:var(--muted); display:flex; justify-content:space-between; gap:6px; font-family:Consolas,monospace; }
   #loading { position:fixed; inset:0; background:rgba(7,17,31,0.92); z-index:50; display:flex; flex-direction:column; gap:10px; align-items:center; justify-content:center; font-size:13.5px; }
   .spinner { width:26px; height:26px; border:3px solid #263e59; border-top-color:var(--accent); border-radius:50%; animation:sp .7s linear infinite; }
   @keyframes sp { to { transform:rotate(360deg); } }
@@ -79,7 +84,7 @@
   <header>
     <div class="brand">
       <span id="hdr-title">CHTM</span>
-      <span class="pill">A: Map · B: Nav</span>
+      <span class="pill" id="hdr-gate">A: Map · B: Nav</span>
       <a class="navlink" href="./index.html">← All 12</a>
       <select id="sel-floor" title="Jump to CHTM floor"></select>
     </div>
@@ -94,6 +99,7 @@
       <button id="cam-top">Top</button>
       <button id="cam-under">Under</button>
       <button id="cam-facade">Façade</button>
+      <button id="cam-wall">Seam</button>
     </div>
   </header>
   <div class="viewer">
@@ -146,6 +152,10 @@
         <tbody id="filter-tbody"></tbody>
       </table>
     </div>
+    <div class="side-foot" id="side-foot">
+      <span>SHA256 loading...</span>
+      <a id="lnk-json" href="#" target="_blank" style="color:#7dd3fc;text-decoration:none">checklist.json</a>
+    </div>
   </aside>
 </div>
 <script type="module">
@@ -156,17 +166,17 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 const ALL_FLOORS = ['1B','2B','3B','4B','4F','5F','6F','7F','8F','9F','9M','RF'];
 const params = new URLSearchParams(location.search);
 const FL = (params.get('floor') || '5F').toUpperCase();
-const VQ = '?v=1';
+const VQ = '?t=' + Date.now();
 
-// Redirect 4F straight to its dedicated Gold Reference full-overlay inspector!
 if (FL === '4F') {
   location.replace('../viewer/chtm4f_inspector.html?v=20');
 }
 
-document.title = `CHTM ${FL} Gold V3 · Error Filters Inspector`;
-document.getElementById('hdr-title').textContent = `CHTM ${FL}★ Gold`;
-document.getElementById('sub-floor').textContent = `(CHTM ${FL} · Gold V3)`;
+document.title = `CHTM ${FL} · Engine V3 Gold Report`;
+document.getElementById('hdr-title').textContent = `CHTM ${FL}★ V3`;
+document.getElementById('sub-floor').textContent = `(CHTM ${FL} · Engine V3 Gold)`;
 document.getElementById('load-msg').textContent = `Loading CHTM ${FL} (A · Map, B · Nav, Orig)...`;
+document.getElementById('lnk-json').href = `./viewer_data/${FL}/checklist.json`;
 
 const selFl = document.getElementById('sel-floor');
 ALL_FLOORS.forEach(f => {
@@ -182,8 +192,9 @@ selFl.onchange = () => {
 const GROUPS = [
   { name: 'Surface checks', rows: [
     { id:'cracks',          label:'Cracks',                       color:'#ec4899', type:'zero' },
-    { id:'open_edges',      label:'Export open edges',            color:'#10de9c', type:'zero' },
+    { id:'open_edges',      label:'Export open edges',            sub:'Live emerald ribbons — click to zoom', color:'#10de9c', isEdge:true, type:'zero', ov:'ov_B_open_edges.glb' },
     { id:'blender_open',    label:'Blender open edges',           color:'#22d3ee', type:'zero' },
+    { id:'coplanar_zfight', label:'Coplanar Z-fight overlaps',    sub:'Live red highlights — click to zoom', color:'#ff404d', type:'zero', ov:'ov_B_zfight.glb' },
     { id:'flicker_diff',    label:'Flicker · different finishes', color:'#ff404d', type:'zero' },
     { id:'flicker_same',    label:'Flicker · same finish',        color:'#ff9826', type:'zero' },
     { id:'zfight_rm',       label:'Z-Fight skirts rm (A)',        color:'#ff8c0d', type:'good' },
@@ -191,6 +202,11 @@ const GROUPS = [
     { id:'zero_area',       label:'Zero-area slivers',            color:'#f43f5e', type:'zero' },
     { id:'wire_edges',      label:'Wire edges',                   color:'#eab308', type:'zero' },
     { id:'loose',           label:'Loose vertices',               color:'#ffe24d', type:'zero' },
+  ]},
+  { name: 'Coverage', rows: [
+    { id:'under_wall_ok',   label:'A under-wall flooring sheet',  sub:'Required for Unity Map / Floorplan display', color:'#44edd2', type:'bool' },
+    { id:'bbox_drift_mm',   label:'BBox drift (mm)',              color:'#38bdf8', type:'zero' },
+    { id:'broken_uv_sum',   label:'Broken UVs (zero/col/str)',    color:'#f97316', type:'zero' },
   ]},
   { name: 'Panel edges (live overlays)', rows: [
     { id:'flat_splits',     label:'Flat surface splits',          sub:'Coplanar mat borders + hole bridges', color:'#ffb450', isEdge:true, ov:'ov_B_flat_splits.glb' },
@@ -285,15 +301,21 @@ function prepModel(root, maxAniso) {
 async function ensureOv(id) {
   const r = ROW_MAP[id]; if (!r || !r.ov) return;
   const u = `./viewer_data/${FL}/${r.ov}${VQ}`;
-  if (!ovCache[u]) ovCache[u] = (await loadG(u)).scene;
-  const tmpl = ovCache[u];
+  if (!ovCache[u]) {
+    try { ovCache[u] = (await loadG(u)).scene; }
+    catch { ovCache[u] = null; return; }
+  }
+  const tmpl = ovCache[u]; if (!tmpl) return;
   for (const vpKey of ['L', 'R']) {
     if (ovLive[vpKey][id]) { (vpKey==='L'?eL:eR).sc.remove(ovLive[vpKey][id]); delete ovLive[vpKey][id]; }
     const cl = tmpl.clone(true);
     cl.traverse(o => {
       if (o.isMesh) {
         o.userData.isOv = true;
-        o.material = new THREE.MeshBasicMaterial({ color:new THREE.Color(r.color), side:THREE.DoubleSide, polygonOffset:true, polygonOffsetFactor:-2, polygonOffsetUnits:-2 });
+        o.material = new THREE.MeshBasicMaterial({
+          color: new THREE.Color(r.color), transparent: !r.isEdge, opacity: r.isEdge ? 1.0 : 0.78,
+          side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+        });
       }
     });
     cl.visible = !!checked[id];
@@ -320,36 +342,59 @@ function applyDisplay() {
   }));
   ALL_ROWS.forEach(r => {
     const on = !!checked[r.id];
-    if (ovLive.L[r.id]) ovLive.L[r.id].visible = on && blinkPhase;
-    if (ovLive.R[r.id]) ovLive.R[r.id].visible = on && blinkPhase;
+    const blinkOff = (r.id === 'coplanar_zfight' || r.id === 'open_edges') ? !blinkPhase : false;
+    if (ovLive.L[r.id]) ovLive.L[r.id].visible = on && !blinkOff;
+    if (ovLive.R[r.id]) ovLive.R[r.id].visible = on && !blinkOff;
     const tr = document.getElementById('tr-'+r.id); if (tr) tr.classList.toggle('on', on);
+  });
+  Object.values(ovLive.L).concat(Object.values(ovLive.R)).forEach(obj => {
+    obj.traverse(o => { if (o.isMesh && o.material) { o.material.depthTest = !xray; o.material.needsUpdate = true; } });
   });
 }
 
 function buildTable() {
   const B = chkData.B, A = chkData.A, O = chkData.Orig;
-  const pct = Math.round((B.mats_after - O.mats_after) / Math.max(1, O.mats_after) * 100);
+  const fMeta = chkData.files || {};
+  const uvObj = B.broken_uv || { zero_uv:0, collapsed:0, stretched:0 };
+  const uvSum = (uvObj.zero_uv||0) + (uvObj.collapsed||0) + (uvObj.stretched||0);
+  B.broken_uv_sum = uvSum; A.broken_uv_sum = uvSum; O.broken_uv_sum = null;
+  B.bbox_drift_mm = fMeta.B_drift_mm ?? B.bbox_drift_mm ?? 0; A.bbox_drift_mm = B.bbox_drift_mm; O.bbox_drift_mm = null;
+  A.under_wall_ok = fMeta.A_has_under_wall ? 1 : 0; B.under_wall_ok = null; O.under_wall_ok = null;
+
+  const gatePass = B.open_edges===0 && (B.coplanar_zfight||0)===0 && (B.zero_area||0)===0 && (B.wire_edges||0)===0 && (B.loose||0)===0 && uvSum===0 && fMeta.A_has_under_wall;
+  const gp = document.getElementById('hdr-gate');
+  gp.textContent = gatePass ? 'V3 GOLD PASS' : 'NEEDS FIX -> 0';
+  gp.classList.toggle('warn', !gatePass);
+
   document.getElementById('kpi-mats').textContent = `${B.mats_after} / ${O.mats_after}`;
   const kOpen = document.getElementById('kpi-open'); kOpen.textContent = `${B.open_edges} / ${B.cracks}`;
   if (B.open_edges > 0) kOpen.classList.add('warn');
-  document.getElementById('kpi-zf').textContent = `${B.zero_area} / ${B.coplanar_zfight}`;
-  if (B.zero_area > 0 || B.coplanar_zfight > 0) document.getElementById('kpi-zf').classList.add('warn');
+  document.getElementById('kpi-zf').textContent = `${B.zero_area} / ${B.coplanar_zfight||0}`;
+  if ((B.zero_area||0) > 0 || (B.coplanar_zfight||0) > 0) document.getElementById('kpi-zf').classList.add('warn');
   document.getElementById('kpi-wl').textContent = `${B.wire_edges} / ${B.loose}`;
 
+  if (fMeta.B_glb_sha) {
+    document.getElementById('side-foot').firstElementChild.textContent = `A:${(fMeta.A_glb_sha||'').slice(0,10)} · B:${fMeta.B_glb_sha.slice(0,10)}`;
+  }
+
+  const ovAvail = chkData.overlays || {};
   const tb = document.getElementById('filter-tbody'); tb.innerHTML = '';
   for (const g of GROUPS) {
     const gh = document.createElement('tr'); gh.className = 'grp-hdr'; gh.innerHTML = `<td colspan="4">${g.name}</td>`; tb.appendChild(gh);
     for (const r of g.rows) {
-      const hasOv = !!(r.ov || r.type === 'cull');
+      let hasOv = !!(r.ov || r.type === 'cull');
+      if (r.id === 'open_edges' && ovAvail.open_edges === false) hasOv = false;
+      if (r.id === 'coplanar_zfight' && ovAvail.coplanar_zfight === false) hasOv = false;
       const tr = document.createElement('tr'); tr.className = 'frow'; tr.id = 'tr-' + r.id;
       const cell = (obj, k) => {
         const v = obj[r.id];
-        if (v === undefined || v === null) return `<td><span class="cnt-btn zero">—</span></td>`;
+        if (v === undefined || v === null) return `<td><span class="cnt-btn dash">—</span></td>`;
+        if (r.type === 'bool') return `<td><span class="cnt-btn ${v?'good':'warn'}">${v?'YES ✓':'MISSING'}</span></td>`;
         if (v === 0) return `<td><span class="cnt-btn zero">${r.type==='zero'?'0 ✓':'0'}</span></td>`;
         const cls = r.type==='good' ? 'cnt-btn good' : (r.type==='zero' && k==='B' ? 'cnt-btn warn' : 'cnt-btn');
         return `<td><button class="${cls}" data-zoom="${r.id}">${Number(v).toLocaleString()}</button></td>`;
       };
-      tr.innerHTML = `<td><label class="flbl"><input type="checkbox" id="fc-${r.id}" ${hasOv?'':'disabled'} /><span class="dot" style="background:${r.color}"></span><span>${r.label}${r.sub?`<span class="fsub">${r.sub}</span>`:''}</span></label></td>${cell(O,'O')}${cell(A,'A')}${cell(B,'B')}`;
+      tr.innerHTML = `<td><label class="flbl"><input type="checkbox" id="fc-${r.id}" ${hasOv?'':'disabled'} /><span class="dot" style="background:${r.color};${hasOv?'':'opacity:.4'}"></span><span>${r.label}${r.sub?`<span class="fsub">${r.sub}</span>`:''}</span></label></td>${cell(O,'O')}${cell(A,'A')}${cell(B,'B')}`;
       tb.appendChild(tr);
       const cb = tr.querySelector('input');
       if (hasOv) cb.onchange = async () => {
@@ -357,7 +402,7 @@ function buildTable() {
         checked[r.id] = cb.checked; if (cb.checked) await ensureOv(r.id); applyDisplay();
       };
       tr.querySelectorAll('button[data-zoom]').forEach(btn => btn.onclick = async () => {
-        if (r.ov) { checked[r.id] = true; cb.checked = true; await ensureOv(r.id); applyDisplay(); }
+        if (hasOv && r.ov) { checked[r.id] = true; cb.checked = true; await ensureOv(r.id); applyDisplay(); }
         const list = (chkData.spots && chkData.spots.B && chkData.spots.B[r.id]) || [];
         if (list.length) { spotState = { id:r.id, list, idx:0 }; showSpot(); }
       });
@@ -365,7 +410,7 @@ function buildTable() {
   }
 }
 
-const spotMarker = new THREE.Mesh(new THREE.SphereGeometry(0.35, 16, 16), new THREE.MeshBasicMaterial({ color:0xffff00, wireframe:true, depthTest:false }));
+const spotMarker = new THREE.Mesh(new THREE.SphereGeometry(0.45, 16, 16), new THREE.MeshBasicMaterial({ color:0xffff00, wireframe:true, depthTest:false }));
 spotMarker.visible = false; eR.sc.add(spotMarker);
 function showSpot() {
   if (!spotState || !spotState.list.length) return;
@@ -376,7 +421,7 @@ function showSpot() {
   document.getElementById('spot-idx').textContent = `${spotState.idx+1} / ${spotState.list.length}`;
   document.getElementById('spot-pos').textContent = `(${p[0].toFixed(2)}, ${p[1].toFixed(2)}, ${p[2].toFixed(2)}) m`;
   spotMarker.position.set(p[0], p[1], p[2]); spotMarker.visible = true;
-  eL.ctl.target.set(p[0], p[1], p[2]); eL.cam.position.set(p[0]+6.5, p[1]+5.5, p[2]+6.5); eL.ctl.update();
+  eL.ctl.target.set(p[0], p[1], p[2]); eL.cam.position.set(p[0]+6.0, p[1]+5.0, p[2]+6.0); eL.ctl.update();
 }
 
 function setMode(mode) {
@@ -412,7 +457,6 @@ async function init() {
   models.O_L = gO.scene; prepModel(models.O_L, maxA); models.O_L.visible=false; eL.sc.add(models.O_L);
   models.B_R = gB.scene; prepModel(models.B_R, maxA); eR.sc.add(models.B_R);
 
-  // Frame camera to exact model bbox
   const box = new THREE.Box3().setFromObject(models.B_R);
   const ctr = box.getCenter(new THREE.Vector3()), sz = box.getSize(new THREE.Vector3());
   const dist = Math.max(sz.x, sz.y, sz.z) * 1.15;
@@ -440,6 +484,7 @@ async function init() {
   document.getElementById('cam-top').onclick = () => { eL.ctl.target.copy(ctr); eL.cam.position.set(ctr.x, ctr.y+dist*1.35, ctr.z+0.5); eL.ctl.update(); };
   document.getElementById('cam-under').onclick = () => { eL.ctl.target.copy(ctr); eL.cam.position.set(ctr.x+4, ctr.y-dist*0.75, ctr.z+dist*0.45); eL.ctl.update(); };
   document.getElementById('cam-facade').onclick = () => { eL.ctl.target.copy(ctr); eL.cam.position.set(ctr.x, ctr.y+sz.y*0.6, ctr.z+dist*1.05); eL.ctl.update(); };
+  document.getElementById('cam-wall').onclick = () => { eL.ctl.target.copy(ctr); eL.cam.position.set(ctr.x+8, ctr.y+12, ctr.z-12); eL.ctl.update(); };
 }
 (function anim() {
   requestAnimationFrame(anim);
