@@ -1,0 +1,87 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>CHTM All 12 Floors · Gold V3 Organized Results Hub</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  :root { --bg:#07111f; --panel:#0d182a; --card:#101e33; --border:#253a54; --text:#e4eef8; --muted:#97aec7; --accent:#38c7ef; --good:#34d399; --warn:#fbbf24; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:13.5px/1.4 "Segoe UI",-apple-system,Roboto,sans-serif; padding:22px 26px; }
+  h1 { margin:0 0 6px; font-size:22px; display:flex; align-items:center; gap:10px; }
+  .pill { font-size:11px; padding:3px 10px; border-radius:99px; background:#0b2c22; color:var(--good); border:1px solid #1d5b46; font-weight:700; }
+  .sub { color:var(--muted); margin:0 0 18px; font-size:13px; }
+  .roles { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:20px; }
+  .role { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:12px 16px; }
+  .role b { color:var(--accent); font-size:13.5px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(290px, 1fr)); gap:12px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:14px 16px; display:flex; flex-direction:column; gap:10px; transition:border-color .15s, transform .12s; text-decoration:none; color:inherit; }
+  .card:hover { border-color:var(--accent); transform:translateY(-1px); }
+  .card.gold { border-color:#1d5b46; background:#0c2026; }
+  .card-top { display:flex; align-items:center; justify-content:space-between; }
+  .fl { font-size:18px; font-weight:800; }
+  .badge { font-size:10.5px; padding:2px 8px; border-radius:99px; font-weight:700; background:#0b2c22; color:var(--good); border:1px solid #1d5b46; }
+  .badge.warn { background:#2e220a; color:#fcd34d; border-color:#785012; }
+  .kpis { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; font-size:11px; }
+  .kpis div { background:#081322; border:1px solid #1a2d44; border-radius:6px; padding:5px 7px; text-align:center; }
+  .kpis b { display:block; font-size:12.5px; color:#e4eef8; font-variant-numeric:tabular-nums; }
+  .kpis span { color:var(--muted); font-size:10px; }
+  .foot { font-size:11px; color:var(--accent); display:flex; justify-content:space-between; }
+  .summary { margin-top:18px; background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:12px 16px; font-size:12px; color:var(--muted); }
+</style>
+</head>
+<body>
+  <h1>CHTM · All 12 Floors Gold V3 Organized Hub <span class="pill">A: Map · B: Nav</span></h1>
+  <p class="sub">Every floor processed separately with the locked <b>CHTM 4F★ Gold V3</b> recipe. Click any floor card to open its dedicated side-by-side Gold Control Filters result page.</p>
+  <div class="roles">
+    <div class="role"><b>A · A_WITH_FULL_FLOOR_UNDER_WALLS</b><br/>Mapping &amp; specific floorplan 3D display inside Unity game (exact Gold V3 building + cleaned continuous under-wall flooring, 0 Z-fight skirts).</div>
+    <div class="role"><b>B · B_3D_MODEL_ONLY (Gold V3)</b><br/>Indoor Navigation inside Unity game (compact V3_NonDestruct_CleanPlanar structural 3D model, deduped materials, 0/0/0 broken UV).</div>
+  </div>
+  <div class="grid" id="grid">Loading manifest...</div>
+  <div class="summary" id="summary"></div>
+<script>
+const ORDER = ['1B','2B','3B','4B','4F','5F','6F','7F','8F','9F','9M','RF'];
+fetch('./CHTM_ALL12_GOLD_MANIFEST.json?v=1').then(r => r.json()).then(m => {
+  const g = document.getElementById('grid'); g.innerHTML = '';
+  let sumM0=0, sumM1=0, sumT=0, sumE=0, sumZF=0, zeroOpen=0;
+  for (const fl of ORDER) {
+    const e = m.floors[fl]; if (!e) continue;
+    const B = e.B, A = e.A;
+    const bm = B.metrics || B;
+    const mAfter = bm.mats_after;
+    const mBefore = bm.mats_before || (fl==='4F'?62:mAfter);
+    const open = bm.open_edges;
+    const tris = bm.tris;
+    const ee = bm.editable_edges;
+    const zf = bm.coplanar_zfight;
+    const za = bm.zero_area ?? bm.zero_area_edit ?? 0;
+    const flrA = A.flooring_area_m2 || 0;
+    const zfRm = A.zfight_skirts_removed || 0;
+    sumM0 += mBefore; sumM1 += mAfter; sumT += tris; sumE += ee; sumZF += zfRm;
+    if (open === 0) zeroOpen++;
+    const href = fl === '4F' ? '../viewer/chtm4f_inspector.html?v=20' : `./floor_view.html?floor=${fl}`;
+    const card = document.createElement('a');
+    card.href = href; card.className = 'card' + (fl==='4F'?' gold':'');
+    card.innerHTML = `
+      <div class="card-top">
+        <span class="fl">CHTM ${fl}${fl==='4F'?' ★':''}</span>
+        <span class="badge ${open===0?'':'warn'}">${fl==='4F'?'LOCKED GOLD REF':(open===0?'open=0 PASS':`open=${open}`)}</span>
+      </div>
+      <div class="kpis">
+        <div><b>${mAfter}/${mBefore}</b><span>Mats</span></div>
+        <div><b>${open}</b><span>Open edges</span></div>
+        <div><b>${za}/${zf}</b><span>ZeroA/ZF</span></div>
+        <div><b>${tris.toLocaleString()}</b><span>B Tris</span></div>
+        <div><b>${ee.toLocaleString()}</b><span>B Edges</span></div>
+        <div><b>${flrA>0?flrA.toFixed(0)+'m²':'—'}</b><span>A Under-Wall</span></div>
+      </div>
+      <div class="foot"><span>A: ${zfRm} skirts rm · 0/0/0 UV</span><span>Open Inspector →</span></div>
+    `;
+    g.appendChild(card);
+  }
+  document.getElementById('summary').innerHTML =
+    `<b>Total across ${m.floors_processed}/12 CHTM floors:</b> Material slots <b>${sumM0} → ${sumM1}</b> · B Triangles <b>${sumT.toLocaleString()}</b> · B Edit Edges <b>${sumE.toLocaleString()}</b> · A Z-Fight skirts removed <b>${sumZF.toLocaleString()}</b> · Watertight <code>open=0</code> floors: <b>${zeroOpen}/${m.floors_processed}</b> · <i>Source blends untouched; MAIN_INFRA on hold; floors kept separate.</i>`;
+});
+</script>
+</body>
+</html>

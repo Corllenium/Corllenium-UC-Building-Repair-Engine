@@ -1,0 +1,48 @@
+{
+  "status": "LOCKED_GOLD_REFERENCE_V2",
+  "floor": "CHTM_4F",
+  "metrics": {
+    "mats_after": 13,
+    "open_edges": 0,
+    "blender_open": 0,
+    "cracks": 0,
+    "flicker_diff": 0,
+    "flicker_same": 0,
+    "reversed": 0,
+    "loose": 0,
+    "wire_edges": 0,
+    "zero_area_edit": 0,
+    "coplanar_zfight": 0,
+    "edges_3plus": 301,
+    "editable_edges": 4192,
+    "render_edges": 8414,
+    "flat_splits": 902,
+    "flat_splits_same_mat": 142,
+    "flat_splits_diff_mat": 760,
+    "diagonals": 124,
+    "tris": 5731,
+    "bbox_drift_mm": 0.0,
+    "area_delta_m2": -0.000659,
+    "barcode_uv_after_modifier": {
+      "zero_uv": 0,
+      "collapsed": 0,
+      "stretched": 0
+    }
+  },
+  "vs_untouched_B": {
+    "mats": "62 -> 13 (-79.0%)",
+    "editable_edges": "9533 -> 4192 (-56.0%)",
+    "render_edges": "24726 -> 8414 (-66.0%)",
+    "tris": "17081 -> 5731 (-66.4%)",
+    "flat_splits": "1812 -> 902 (-50.2%)",
+    "diagonals": "108 -> 124"
+  },
+  "files": {
+    "CHTM_4F_GOLD_REF.blend": "d5309167ad024798e8fb9ba61a126bdb41d224f06f9d4771b6a8bd4426c9be3c",
+    "CHTM_4F_FINAL.glb": "efa5037f84e62513a98aac9f5ac301563e3b68d6fe0c53208aaa059b103c63af",
+    "CHTM_4F_FINAL.fbx": "81a0f7c3fea4990d93e5a69486042ffebb8a6eb21373c0f41995a599df0db53d",
+    "CHTM_4F_MAP_SYNC.glb": "efa5037f84e62513a98aac9f5ac301563e3b68d6fe0c53208aaa059b103c63af",
+    "CHTM_4F_INDOOR_NAV.glb": "efa5037f84e62513a98aac9f5ac301563e3b68d6fe0c53208aaa059b103c63af"
+  },
+  "inspector_url": "http://127.0.0.1:8765/viewer/chtm4f_inspector.html?v=17"
+}

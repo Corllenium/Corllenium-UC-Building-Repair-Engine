@@ -1,0 +1,455 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>CHTM Gold V3 · Per-Floor Inspector</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  :root {
+    --bg:#07111f; --panel:#0d182a; --hdr:#101c2e; --border:#253a54;
+    --text:#e4eef8; --muted:#97aec7; --accent:#38c7ef; --good:#34d399; --warn:#fbbf24;
+  }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.35 "Segoe UI",-apple-system,Roboto,sans-serif; overflow:hidden; }
+  .app { display:grid; grid-template-columns:minmax(0,1fr) 440px; grid-template-rows:48px 1fr; height:100vh; }
+  header { grid-column:1/-1; background:var(--hdr); border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; padding:0 10px; gap:6px; white-space:nowrap; overflow:hidden; }
+  .brand { display:flex; align-items:center; gap:6px; font-weight:700; font-size:12.5px; white-space:nowrap; flex-shrink:0; }
+  .pill { font-size:10px; padding:2px 7px; border-radius:99px; background:#0b2c22; color:var(--good); border:1px solid #1d5b46; font-weight:600; }
+  .btns { display:flex; gap:3px; align-items:center; flex-wrap:nowrap; }
+  button, select {
+    background:#16253b; color:var(--text); border:1px solid #304968;
+    border-radius:5px; padding:3px 7px; font-size:11px; font-weight:600; cursor:pointer; font-family:inherit; white-space:nowrap;
+  }
+  button:hover, select:hover { background:#1f3552; border-color:#4b719c; }
+  button.active { background:#0b4259; border-color:var(--accent); color:#8eeaff; }
+  a.navlink { color:#7dd3fc; font-size:11px; text-decoration:none; padding:3px 7px; border:1px solid #244663; border-radius:5px; background:#0d2133; }
+  a.navlink:hover { border-color:var(--accent); }
+  .viewer { display:flex; flex-direction:column; position:relative; overflow:hidden; min-width:0; }
+  .stage { flex:1; display:grid; grid-template-columns:1fr 1fr; position:relative; overflow:hidden; min-height:0; }
+  .stage.single { grid-template-columns:1fr; }
+  .vp { position:relative; width:100%; height:100%; overflow:hidden; min-width:0; }
+  .vp + .vp { border-left:1px solid var(--border); }
+  .vplbl {
+    position:absolute; top:9px; left:9px; z-index:5; pointer-events:none;
+    background:rgba(7,17,31,0.88); border:1px solid var(--border); border-radius:6px;
+    padding:4px 9px; font-size:11.5px; font-weight:700; display:flex; align-items:center; gap:7px;
+  }
+  .vplbl small { font-weight:500; color:var(--muted); font-size:10.5px; }
+  .inspect-bar { height:40px; background:#0a1524; border-top:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; padding:0 12px; gap:8px; font-size:11.5px; }
+  .inspect-bar .grp { display:flex; align-items:center; gap:6px; }
+  .coords { font-family:Consolas,monospace; color:#93c5fd; font-size:11px; }
+  aside { background:var(--panel); border-left:1px solid var(--border); display:flex; flex-direction:column; min-height:0; overflow:hidden; }
+  .side-top { padding:8px 10px; border-bottom:1px solid var(--border); background:#0a1524; display:flex; flex-direction:column; gap:7px; }
+  .side-title { display:flex; align-items:center; justify-content:space-between; gap:6px; }
+  .side-title h2 { margin:0; font-size:13px; }
+  .ctrl-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:11.5px; }
+  .ctrl-row label { display:flex; align-items:center; gap:4px; cursor:pointer; color:#d5e4f5; }
+  .unity-bar { display:grid; grid-template-columns:repeat(4,1fr); gap:4px; font-size:10px; background:#0c1c2e; border:1px solid #1f3c56; border-radius:6px; padding:5px 7px; text-align:center; }
+  .unity-bar b { display:block; font-size:11.5px; color:var(--good); font-variant-numeric:tabular-nums; }
+  .unity-bar b.warn { color:var(--warn); }
+  .unity-bar span { color:var(--muted); }
+  .table-wrap { flex:1; overflow-y:auto; min-height:0; }
+  table { width:100%; border-collapse:collapse; font-size:11.5px; }
+  thead th { position:sticky; top:0; z-index:4; background:#081323; color:#b2c8de; font-size:10.5px; font-weight:700; padding:6px 5px; border-bottom:1px solid var(--border); text-align:right; }
+  thead th:first-child { text-align:left; padding-left:9px; }
+  tr.grp-hdr td { background:#0f1d31; color:#8ec2e6; font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:.6px; padding:5px 9px; border-top:1px solid #294260; border-bottom:1px solid #1c2e45; }
+  tr.frow { border-bottom:1px solid #1a2a3f; }
+  tr.frow.on { background:rgba(25,58,86,0.65); }
+  tr.frow td { padding:3px 4px; text-align:right; vertical-align:middle; }
+  tr.frow td:first-child { text-align:left; padding-left:9px; }
+  .flbl { display:flex; align-items:center; gap:6px; cursor:pointer; }
+  .flbl input { margin:0; accent-color:var(--accent); cursor:pointer; width:13px; height:13px; }
+  .dot { width:8px; height:8px; border-radius:50%; flex-shrink:0; }
+  .fsub { display:block; font-size:9.5px; color:var(--muted); }
+  .cnt-btn { min-width:44px; padding:2px 5px; font:600 10.5px/1.3 Consolas,monospace; background:#0b2a3e; border:1px solid #21516e; color:#7de3ff; border-radius:4px; cursor:pointer; }
+  .cnt-btn.zero { background:transparent; border-color:transparent; color:#5b7490; cursor:default; }
+  .cnt-btn.good { background:#0c2d23; border-color:#1c5b46; color:#34d399; }
+  .cnt-btn.warn { background:#2e220a; border-color:#785012; color:#fcd34d; }
+  #loading { position:fixed; inset:0; background:rgba(7,17,31,0.92); z-index:50; display:flex; flex-direction:column; gap:10px; align-items:center; justify-content:center; font-size:13.5px; }
+  .spinner { width:26px; height:26px; border:3px solid #263e59; border-top-color:var(--accent); border-radius:50%; animation:sp .7s linear infinite; }
+  @keyframes sp { to { transform:rotate(360deg); } }
+</style>
+<script type="importmap">
+{ "imports": { "three":"../viewer/vendor/build/three.module.js", "three/addons/":"../viewer/vendor/examples/jsm/" } }
+</script>
+</head>
+<body>
+<div id="loading"><div class="spinner"></div><div id="load-msg">Loading floor...</div></div>
+<div class="app">
+  <header>
+    <div class="brand">
+      <span id="hdr-title">CHTM</span>
+      <span class="pill">A: Map · B: Nav</span>
+      <a class="navlink" href="./index.html">← All 12</a>
+      <select id="sel-floor" title="Jump to CHTM floor"></select>
+    </div>
+    <div class="btns">
+      <button id="m-abgold" class="active">A vs B</button>
+      <button id="m-origa">Orig/A</button>
+      <button id="m-origb">Orig/B</button>
+      <button id="m-a">A Only</button>
+      <button id="m-b">B Only</button>
+      <select id="sel-finish"><option value="tex">Textures</option><option value="clay">Clay</option><option value="uv">UV</option></select>
+      <button id="cam-iso">Iso</button>
+      <button id="cam-top">Top</button>
+      <button id="cam-under">Under</button>
+      <button id="cam-facade">Façade</button>
+    </div>
+  </header>
+  <div class="viewer">
+    <main class="stage" id="stage">
+      <div class="vp" id="vp-l"><div class="vplbl" id="lbl-l">A · Mapping / Floorplan 3D</div></div>
+      <div class="vp" id="vp-r"><div class="vplbl" id="lbl-r">B · Indoor Navigation (Gold V3)</div></div>
+    </main>
+    <div class="inspect-bar">
+      <span id="inspect-help" style="color:var(--muted)">Click any colored count badge to zoom to a real spot on this floor. Drag to orbit · Scroll to zoom.</span>
+      <div class="grp" id="inspect-nav" style="display:none">
+        <b id="spot-title" style="color:#8eeaff"></b>
+        <button id="spot-prev">Prev</button>
+        <span id="spot-idx">1 / 1</span>
+        <button id="spot-next">Next</button>
+        <span class="coords" id="spot-pos"></span>
+        <button id="spot-wide">Whole floor</button>
+      </div>
+    </div>
+  </div>
+  <aside>
+    <div class="side-top">
+      <div class="side-title">
+        <h2>Error filters <span id="sub-floor" style="font-size:10.5px;font-weight:500;color:var(--muted)"></span></h2>
+        <button id="btn-clear" style="padding:2px 8px;font-size:10.5px">Clear filters</button>
+      </div>
+      <div class="unity-bar">
+        <div><b id="kpi-mats">-</b><span>Mat slots</span></div>
+        <div><b id="kpi-open">-</b><span>Open / Cracks</span></div>
+        <div><b id="kpi-zf">-</b><span>Zero-A / Z-Fight</span></div>
+        <div><b id="kpi-wl">-</b><span>Wire / Loose</span></div>
+      </div>
+      <div class="ctrl-row">
+        <label><input type="checkbox" id="chk-outline" /> Outline</label>
+        <label><input type="checkbox" id="chk-isolate" /> Isolate</label>
+        <label><input type="checkbox" id="chk-xray" /> X-ray</label>
+        <label><input type="checkbox" id="chk-cull" /> Backface cull</label>
+        <label><input type="checkbox" id="chk-blink" /> Blink</label>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Show on all</th>
+            <th style="width:54px">Orig</th>
+            <th style="width:60px">A · Map</th>
+            <th style="width:58px">B · Nav</th>
+          </tr>
+        </thead>
+        <tbody id="filter-tbody"></tbody>
+      </table>
+    </div>
+  </aside>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const ALL_FLOORS = ['1B','2B','3B','4B','4F','5F','6F','7F','8F','9F','9M','RF'];
+const params = new URLSearchParams(location.search);
+const FL = (params.get('floor') || '5F').toUpperCase();
+const VQ = '?v=1';
+
+// Redirect 4F straight to its dedicated Gold Reference full-overlay inspector!
+if (FL === '4F') {
+  location.replace('../viewer/chtm4f_inspector.html?v=20');
+}
+
+document.title = `CHTM ${FL} Gold V3 · Error Filters Inspector`;
+document.getElementById('hdr-title').textContent = `CHTM ${FL}★ Gold`;
+document.getElementById('sub-floor').textContent = `(CHTM ${FL} · Gold V3)`;
+document.getElementById('load-msg').textContent = `Loading CHTM ${FL} (A · Map, B · Nav, Orig)...`;
+
+const selFl = document.getElementById('sel-floor');
+ALL_FLOORS.forEach(f => {
+  const op = document.createElement('option');
+  op.value = f; op.textContent = f === '4F' ? '4F ★ Ref' : f;
+  if (f === FL) op.selected = true;
+  selFl.appendChild(op);
+});
+selFl.onchange = () => {
+  location.href = selFl.value === '4F' ? '../viewer/chtm4f_inspector.html?v=20' : `./floor_view.html?floor=${selFl.value}`;
+};
+
+const GROUPS = [
+  { name: 'Surface checks', rows: [
+    { id:'cracks',          label:'Cracks',                       color:'#ec4899', type:'zero' },
+    { id:'open_edges',      label:'Export open edges',            color:'#10de9c', type:'zero' },
+    { id:'blender_open',    label:'Blender open edges',           color:'#22d3ee', type:'zero' },
+    { id:'flicker_diff',    label:'Flicker · different finishes', color:'#ff404d', type:'zero' },
+    { id:'flicker_same',    label:'Flicker · same finish',        color:'#ff9826', type:'zero' },
+    { id:'zfight_rm',       label:'Z-Fight skirts rm (A)',        color:'#ff8c0d', type:'good' },
+    { id:'reversed',        label:'Reversed faces',               color:'#b97cff', type:'cull' },
+    { id:'zero_area',       label:'Zero-area slivers',            color:'#f43f5e', type:'zero' },
+    { id:'wire_edges',      label:'Wire edges',                   color:'#eab308', type:'zero' },
+    { id:'loose',           label:'Loose vertices',               color:'#ffe24d', type:'zero' },
+  ]},
+  { name: 'Panel edges (live overlays)', rows: [
+    { id:'flat_splits',     label:'Flat surface splits',          sub:'Coplanar mat borders + hole bridges', color:'#ffb450', isEdge:true, ov:'ov_B_flat_splits.glb' },
+    { id:'diagonals',       label:'Coplanar diagonals',           sub:'True coplanar 2-face diagonals only', color:'#ff662b', isEdge:true, ov:'ov_B_diagonals.glb' },
+    { id:'edges_3plus',     label:'Edges shared by 3+ faces',     color:'#ff7094', isEdge:true, ov:'ov_B_3plus_edges.glb' },
+  ]},
+  { name: 'Reference layers', rows: [
+    { id:'mats_after',      label:'Material slots (deduped)',     color:'#34d399', type:'good' },
+    { id:'editable_edges',  label:'All editable edges',           color:'#63dae3', isEdge:true, ov:'ov_B_editable_edges.glb' },
+    { id:'render_edges',    label:'Render triangle edges',        sub:'GPU triangles (turn OFF to declutter)', color:'#afabff', isEdge:true, ov:'ov_B_render_edges.glb' },
+    { id:'tris',            label:'Total triangles',              color:'#94a3b8' },
+  ]},
+];
+const ALL_ROWS = GROUPS.flatMap(g => g.rows);
+const ROW_MAP = Object.fromEntries(ALL_ROWS.map(r => [r.id, r]));
+
+function makeCheckerTex() {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 256;
+  const ctx = c.getContext('2d');
+  for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+    ctx.fillStyle = (x + y) % 2 ? '#1e293b' : '#cbd5e1';
+    ctx.fillRect(x * 32, y * 32, 32, 32);
+    ctx.strokeStyle = '#38bdf8'; ctx.strokeRect(x * 32 + 1, y * 32 + 1, 30, 30);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.NearestFilter; t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const uvCheckerMat = new THREE.MeshStandardMaterial({ map: makeCheckerTex(), roughness:0.75, side:THREE.DoubleSide });
+const clayMat = new THREE.MeshStandardMaterial({ color:0xc4cdd8, roughness:0.82, side:THREE.DoubleSide });
+
+function makeEng(el) {
+  const sc = new THREE.Scene(); sc.background = new THREE.Color(0x07111f);
+  const cam = new THREE.PerspectiveCamera(40, Math.max(1, el.clientWidth) / Math.max(1, el.clientHeight), 0.1, 400);
+  cam.position.set(34, 32, 36);
+  const ren = new THREE.WebGLRenderer({ antialias:true, preserveDrawingBuffer:true });
+  ren.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  ren.setSize(el.clientWidth, el.clientHeight);
+  ren.outputColorSpace = THREE.SRGBColorSpace;
+  ren.toneMapping = THREE.ACESFilmicToneMapping;
+  ren.toneMappingExposure = 1.06;
+  el.appendChild(ren.domElement);
+  const ctl = new OrbitControls(cam, ren.domElement);
+  ctl.enableDamping = true; ctl.target.set(0, 2.0, 0); ctl.update();
+  sc.add(new THREE.HemisphereLight(0xeef6ff, 0x6b7f99, 1.15));
+  const d1 = new THREE.DirectionalLight(0xffffff, 1.1); d1.position.set(35, 65, 35); sc.add(d1);
+  const d2 = new THREE.DirectionalLight(0x9ec5fe, 0.65); d2.position.set(-40, 25, -35); sc.add(d2);
+  const d3 = new THREE.DirectionalLight(0xdbeafe, 0.72); d3.position.set(10, -55, -15); sc.add(d3);
+  const grid = new THREE.GridHelper(64, 32, 0x243850, 0x121d2b); grid.position.y = -0.08; sc.add(grid);
+  return { el, sc, cam, ren, ctl, grid };
+}
+const vpL = document.getElementById('vp-l'), vpR = document.getElementById('vp-r');
+const eL = makeEng(vpL), eR = makeEng(vpR);
+let sync = false;
+const bind = (a, b) => a.ctl.addEventListener('change', () => {
+  if (sync) return; sync = true;
+  b.cam.position.copy(a.cam.position); b.cam.quaternion.copy(a.cam.quaternion);
+  b.ctl.target.copy(a.ctl.target); b.ctl.update(); sync = false;
+});
+bind(eL, eR); bind(eR, eL);
+
+const loader = new GLTFLoader();
+const loadG = u => new Promise((res, rej) => loader.load(u, res, undefined, rej));
+const models = {}, ovCache = {}, ovLive = { L:{}, R:{} }, checked = {};
+let activeMode = 'abgold', chkData = null, spotState = null, blinkPhase = true, blinkTimer = null;
+
+function prepModel(root, maxAniso) {
+  const outlines = [];
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    o.userData.origMat = o.material;
+    (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => {
+      if (!m) return;
+      m.side = THREE.DoubleSide;
+      if (m.map) {
+        m.map.colorSpace = THREE.SRGBColorSpace;
+        m.map.wrapS = THREE.RepeatWrapping; m.map.wrapT = THREE.RepeatWrapping;
+        const iw = (m.map.image && (m.map.image.width || m.map.image.naturalWidth)) || 0;
+        const isPx = iw > 0 && iw <= 64;
+        m.map.magFilter = isPx ? THREE.NearestFilter : THREE.LinearFilter;
+        m.map.minFilter = THREE.LinearMipmapLinearFilter;
+        if (maxAniso) m.map.anisotropy = maxAniso;
+        m.map.needsUpdate = true;
+      }
+    });
+    const ln = new THREE.LineSegments(new THREE.EdgesGeometry(o.geometry, 25), new THREE.LineBasicMaterial({ color:0x38bdf8, transparent:true, opacity:0.32 }));
+    ln.visible = false; ln.userData.isOutline = true; o.add(ln); outlines.push(ln);
+  });
+  root.userData.outlines = outlines;
+}
+
+async function ensureOv(id) {
+  const r = ROW_MAP[id]; if (!r || !r.ov) return;
+  const u = `./viewer_data/${FL}/${r.ov}${VQ}`;
+  if (!ovCache[u]) ovCache[u] = (await loadG(u)).scene;
+  const tmpl = ovCache[u];
+  for (const vpKey of ['L', 'R']) {
+    if (ovLive[vpKey][id]) { (vpKey==='L'?eL:eR).sc.remove(ovLive[vpKey][id]); delete ovLive[vpKey][id]; }
+    const cl = tmpl.clone(true);
+    cl.traverse(o => {
+      if (o.isMesh) {
+        o.userData.isOv = true;
+        o.material = new THREE.MeshBasicMaterial({ color:new THREE.Color(r.color), side:THREE.DoubleSide, polygonOffset:true, polygonOffsetFactor:-2, polygonOffsetUnits:-2 });
+      }
+    });
+    cl.visible = !!checked[id];
+    (vpKey==='L'?eL:eR).sc.add(cl);
+    ovLive[vpKey][id] = cl;
+  }
+}
+
+function applyDisplay() {
+  const finish = document.getElementById('sel-finish').value;
+  const outline = document.getElementById('chk-outline').checked;
+  const isolate = document.getElementById('chk-isolate').checked;
+  const xray = document.getElementById('chk-xray').checked;
+  const cull = document.getElementById('chk-cull').checked;
+  const anyOv = Object.values(checked).some(Boolean);
+  [eL.sc, eR.sc].forEach(sc => sc.traverse(o => {
+    if (o.userData.isOutline) { o.visible = outline && !isolate; return; }
+    if (o.isMesh && o.userData.origMat && !o.userData.isOv) {
+      o.visible = !(isolate && anyOv);
+      const bm = finish==='tex' ? o.userData.origMat : (finish==='clay' ? clayMat : uvCheckerMat);
+      o.material = bm;
+      (Array.isArray(bm)?bm:[bm]).forEach(m => { if (!m) return; m.side = cull?THREE.FrontSide:THREE.DoubleSide; m.transparent=xray; m.opacity=xray?0.28:1; m.depthWrite=!xray; m.needsUpdate=true; });
+    }
+  }));
+  ALL_ROWS.forEach(r => {
+    const on = !!checked[r.id];
+    if (ovLive.L[r.id]) ovLive.L[r.id].visible = on && blinkPhase;
+    if (ovLive.R[r.id]) ovLive.R[r.id].visible = on && blinkPhase;
+    const tr = document.getElementById('tr-'+r.id); if (tr) tr.classList.toggle('on', on);
+  });
+}
+
+function buildTable() {
+  const B = chkData.B, A = chkData.A, O = chkData.Orig;
+  const pct = Math.round((B.mats_after - O.mats_after) / Math.max(1, O.mats_after) * 100);
+  document.getElementById('kpi-mats').textContent = `${B.mats_after} / ${O.mats_after}`;
+  const kOpen = document.getElementById('kpi-open'); kOpen.textContent = `${B.open_edges} / ${B.cracks}`;
+  if (B.open_edges > 0) kOpen.classList.add('warn');
+  document.getElementById('kpi-zf').textContent = `${B.zero_area} / ${B.coplanar_zfight}`;
+  if (B.zero_area > 0 || B.coplanar_zfight > 0) document.getElementById('kpi-zf').classList.add('warn');
+  document.getElementById('kpi-wl').textContent = `${B.wire_edges} / ${B.loose}`;
+
+  const tb = document.getElementById('filter-tbody'); tb.innerHTML = '';
+  for (const g of GROUPS) {
+    const gh = document.createElement('tr'); gh.className = 'grp-hdr'; gh.innerHTML = `<td colspan="4">${g.name}</td>`; tb.appendChild(gh);
+    for (const r of g.rows) {
+      const hasOv = !!(r.ov || r.type === 'cull');
+      const tr = document.createElement('tr'); tr.className = 'frow'; tr.id = 'tr-' + r.id;
+      const cell = (obj, k) => {
+        const v = obj[r.id];
+        if (v === undefined || v === null) return `<td><span class="cnt-btn zero">—</span></td>`;
+        if (v === 0) return `<td><span class="cnt-btn zero">${r.type==='zero'?'0 ✓':'0'}</span></td>`;
+        const cls = r.type==='good' ? 'cnt-btn good' : (r.type==='zero' && k==='B' ? 'cnt-btn warn' : 'cnt-btn');
+        return `<td><button class="${cls}" data-zoom="${r.id}">${Number(v).toLocaleString()}</button></td>`;
+      };
+      tr.innerHTML = `<td><label class="flbl"><input type="checkbox" id="fc-${r.id}" ${hasOv?'':'disabled'} /><span class="dot" style="background:${r.color}"></span><span>${r.label}${r.sub?`<span class="fsub">${r.sub}</span>`:''}</span></label></td>${cell(O,'O')}${cell(A,'A')}${cell(B,'B')}`;
+      tb.appendChild(tr);
+      const cb = tr.querySelector('input');
+      if (hasOv) cb.onchange = async () => {
+        if (r.type === 'cull') { document.getElementById('chk-cull').checked = cb.checked; applyDisplay(); return; }
+        checked[r.id] = cb.checked; if (cb.checked) await ensureOv(r.id); applyDisplay();
+      };
+      tr.querySelectorAll('button[data-zoom]').forEach(btn => btn.onclick = async () => {
+        if (r.ov) { checked[r.id] = true; cb.checked = true; await ensureOv(r.id); applyDisplay(); }
+        const list = (chkData.spots && chkData.spots.B && chkData.spots.B[r.id]) || [];
+        if (list.length) { spotState = { id:r.id, list, idx:0 }; showSpot(); }
+      });
+    }
+  }
+}
+
+const spotMarker = new THREE.Mesh(new THREE.SphereGeometry(0.35, 16, 16), new THREE.MeshBasicMaterial({ color:0xffff00, wireframe:true, depthTest:false }));
+spotMarker.visible = false; eR.sc.add(spotMarker);
+function showSpot() {
+  if (!spotState || !spotState.list.length) return;
+  const p = spotState.list[spotState.idx];
+  document.getElementById('inspect-help').style.display = 'none';
+  document.getElementById('inspect-nav').style.display = 'flex';
+  document.getElementById('spot-title').textContent = ROW_MAP[spotState.id]?.label || spotState.id;
+  document.getElementById('spot-idx').textContent = `${spotState.idx+1} / ${spotState.list.length}`;
+  document.getElementById('spot-pos').textContent = `(${p[0].toFixed(2)}, ${p[1].toFixed(2)}, ${p[2].toFixed(2)}) m`;
+  spotMarker.position.set(p[0], p[1], p[2]); spotMarker.visible = true;
+  eL.ctl.target.set(p[0], p[1], p[2]); eL.cam.position.set(p[0]+6.5, p[1]+5.5, p[2]+6.5); eL.ctl.update();
+}
+
+function setMode(mode) {
+  activeMode = mode;
+  ['m-abgold','m-origa','m-origb','m-a','m-b'].forEach(i => document.getElementById(i).classList.remove('active'));
+  const st = document.getElementById('stage');
+  [models.A_L, models.A_R, models.O_L, models.B_R].forEach(o => { if (o) o.visible = false; });
+  const A = chkData.A, B = chkData.B, O = chkData.Orig;
+  const lA = `A · Mapping / Floorplan 3D <small>${A.mats_after} mats · +${A.flooring_area_m2}m² floor · ${A.zfight_rm} skirts rm</small>`;
+  const lB = `B · Indoor Navigation (Gold V3) <small>${B.mats_after} mats · open=${B.open_edges} · ${B.editable_edges.toLocaleString()} edges · ${B.tris.toLocaleString()} tris</small>`;
+  const lO = `Orig · Untouched V3 Source <small>${O.mats_after} mats · ${O.editable_edges.toLocaleString()} edges · ${O.tris.toLocaleString()} tris</small>`;
+  if (mode==='abgold') { document.getElementById('m-abgold').classList.add('active'); st.classList.remove('single'); vpL.style.display=''; vpR.style.display=''; models.A_L.visible=true; models.B_R.visible=true; document.getElementById('lbl-l').innerHTML=lA; document.getElementById('lbl-r').innerHTML=lB; }
+  else if (mode==='origa') { document.getElementById('m-origa').classList.add('active'); st.classList.remove('single'); vpL.style.display=''; vpR.style.display=''; models.O_L.visible=true; models.A_R.visible=true; document.getElementById('lbl-l').innerHTML=lO; document.getElementById('lbl-r').innerHTML=lA; }
+  else if (mode==='origb') { document.getElementById('m-origb').classList.add('active'); st.classList.remove('single'); vpL.style.display=''; vpR.style.display=''; models.O_L.visible=true; models.B_R.visible=true; document.getElementById('lbl-l').innerHTML=lO; document.getElementById('lbl-r').innerHTML=lB; }
+  else if (mode==='a') { document.getElementById('m-a').classList.add('active'); st.classList.add('single'); vpL.style.display='none'; vpR.style.display=''; models.A_R.visible=true; document.getElementById('lbl-r').innerHTML=lA; }
+  else { document.getElementById('m-b').classList.add('active'); st.classList.add('single'); vpL.style.display='none'; vpR.style.display=''; models.B_R.visible=true; document.getElementById('lbl-r').innerHTML=lB; }
+  resize(); applyDisplay();
+}
+function resize() { [eL,eR].forEach(e => { const w=Math.max(1,e.el.clientWidth), h=Math.max(1,e.el.clientHeight); e.cam.aspect=w/h; e.cam.updateProjectionMatrix(); e.ren.setSize(w,h); }); }
+window.addEventListener('resize', resize);
+
+async function init() {
+  chkData = await (await fetch(`./viewer_data/${FL}/checklist.json${VQ}`)).json();
+  buildTable();
+  const [gA, gB, gO] = await Promise.all([
+    loadG(`./A_WITH_FULL_FLOOR_UNDER_WALLS/Floor_${FL}/CHTM_${FL}_A_FULL_FLOOR.glb${VQ}`),
+    loadG(`./B_3D_MODEL_ONLY/Floor_${FL}/CHTM_${FL}_B_3D_MODEL.glb${VQ}`),
+    loadG(`./viewer_data/${FL}/orig_B.glb${VQ}`),
+  ]);
+  const maxA = eR.ren.capabilities.getMaxAnisotropy();
+  models.A_L = gA.scene; prepModel(models.A_L, maxA); eL.sc.add(models.A_L);
+  models.A_R = gA.scene.clone(true); prepModel(models.A_R, maxA); models.A_R.visible=false; eR.sc.add(models.A_R);
+  models.O_L = gO.scene; prepModel(models.O_L, maxA); models.O_L.visible=false; eL.sc.add(models.O_L);
+  models.B_R = gB.scene; prepModel(models.B_R, maxA); eR.sc.add(models.B_R);
+
+  // Frame camera to exact model bbox
+  const box = new THREE.Box3().setFromObject(models.B_R);
+  const ctr = box.getCenter(new THREE.Vector3()), sz = box.getSize(new THREE.Vector3());
+  const dist = Math.max(sz.x, sz.y, sz.z) * 1.15;
+  const resetCam = () => { spotMarker.visible=false; eL.ctl.target.copy(ctr); eL.cam.position.set(ctr.x+dist*0.72, ctr.y+dist*0.62, ctr.z+dist*0.75); eL.ctl.update(); };
+  resetCam();
+
+  setMode('abgold');
+  document.getElementById('loading').style.display = 'none';
+  ['abgold','origa','origb','a','b'].forEach(m => document.getElementById('m-'+m).onclick = () => setMode(m));
+  document.getElementById('sel-finish').onchange = applyDisplay;
+  ['chk-outline','chk-isolate','chk-xray','chk-cull'].forEach(i => document.getElementById(i).onchange = applyDisplay);
+  document.getElementById('chk-blink').onchange = e => {
+    if (e.target.checked && !blinkTimer) blinkTimer = setInterval(() => { blinkPhase=!blinkPhase; applyDisplay(); }, 450);
+    else if (!e.target.checked && blinkTimer) { clearInterval(blinkTimer); blinkTimer=null; blinkPhase=true; applyDisplay(); }
+  };
+  document.getElementById('btn-clear').onclick = () => {
+    ALL_ROWS.forEach(r => { checked[r.id]=false; const cb=document.getElementById('fc-'+r.id); if (cb) cb.checked=false; });
+    document.getElementById('chk-cull').checked=false; spotMarker.visible=false;
+    document.getElementById('inspect-nav').style.display='none'; document.getElementById('inspect-help').style.display=''; applyDisplay();
+  };
+  document.getElementById('spot-prev').onclick = () => { if (!spotState) return; spotState.idx=(spotState.idx-1+spotState.list.length)%spotState.list.length; showSpot(); };
+  document.getElementById('spot-next').onclick = () => { if (!spotState) return; spotState.idx=(spotState.idx+1)%spotState.list.length; showSpot(); };
+  document.getElementById('spot-wide').onclick = resetCam;
+  document.getElementById('cam-iso').onclick = resetCam;
+  document.getElementById('cam-top').onclick = () => { eL.ctl.target.copy(ctr); eL.cam.position.set(ctr.x, ctr.y+dist*1.35, ctr.z+0.5); eL.ctl.update(); };
+  document.getElementById('cam-under').onclick = () => { eL.ctl.target.copy(ctr); eL.cam.position.set(ctr.x+4, ctr.y-dist*0.75, ctr.z+dist*0.45); eL.ctl.update(); };
+  document.getElementById('cam-facade').onclick = () => { eL.ctl.target.copy(ctr); eL.cam.position.set(ctr.x, ctr.y+sz.y*0.6, ctr.z+dist*1.05); eL.ctl.update(); };
+}
+(function anim() {
+  requestAnimationFrame(anim);
+  eL.ctl.update(); eR.ctl.update();
+  eL.grid.visible = eL.cam.position.y >= 0.0;
+  eR.grid.visible = eR.cam.position.y >= 0.0;
+  if (vpL.style.display!=='none') eL.ren.render(eL.sc, eL.cam);
+  if (vpR.style.display!=='none') eR.ren.render(eR.sc, eR.cam);
+})();
+init().catch(e => { document.getElementById('load-msg').textContent = 'Error: ' + e.message; console.error(e); });
+</script>
+</body>
+</html>

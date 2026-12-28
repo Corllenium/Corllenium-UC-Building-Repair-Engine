@@ -1,0 +1,97 @@
+{
+  "program": "CHTM_ORGANIZED_GOLD_OUTPUT",
+  "floor": "CHTM_4F",
+  "definition_locked_2026_12_28": {
+    "A_WITH_FULL_FLOOR_UNDER_WALLS": "Fixed Gold V2 model + cleaned continuous flooring built under entire floor (incl. under walls & columns), 0 Z-fight skirts",
+    "B_3D_MODEL_ONLY": "Fixed Gold V2 3D structural model only (open_edges=0, no extra under-wall floor sheet)"
+  },
+  "A": {
+    "output": "A_WITH_FULL_FLOOR_UNDER_WALLS",
+    "floor": "CHTM_4F",
+    "role": "Exact Gold V2 B building + cleaned continuous under-wall/under-column flooring layer (0 Z-fight skirts)",
+    "objects": [
+      "CHTM_4F_Building",
+      "CHTM_4F_Flooring_UnderWalls"
+    ],
+    "unique_mats": 13,
+    "building_open_edges": 0,
+    "flooring_sheet_rim_edges_note": 1202,
+    "flooring_area_m2": 385.84,
+    "zfight_skirts_removed": 582,
+    "residual_zfight_skirts": 0,
+    "flooring_broken_uv": {
+      "zero_uv": 0,
+      "collapsed": 0,
+      "stretched": 0
+    },
+    "flooring_wire": 0,
+    "flooring_loose": 0,
+    "flooring_zero_area": 0,
+    "total_edit_edges": 5529,
+    "total_tris": 7059,
+    "bbox_drift_mm": 0.0,
+    "files": {
+      "CHTM_4F_A_FULL_FLOOR.blend": {
+        "sha256": "70624d651b151fee414c8e84bbb13bdf7480c6fbbe045c77276ec3b99381d959",
+        "size_kb": 925.5
+      },
+      "CHTM_4F_A_FULL_FLOOR.glb": {
+        "sha256": "86c24962beab912b002618ca49432d8b607363ffd006193058fbf045ce925f75",
+        "size_kb": 946.8
+      },
+      "CHTM_4F_A_FULL_FLOOR.fbx": {
+        "sha256": "f4e70163a188f2953458919ec186ad0bb0d67319b3ba82098f392430d1368143",
+        "size_kb": 732.0
+      }
+    },
+    "unity_usage": "Mapping / specific floorplan 3D display inside Unity game (full floor incl. under walls & columns)"
+  },
+  "B": {
+    "output": "B_3D_MODEL_ONLY",
+    "floor": "CHTM_4F",
+    "role": "Structural 3D model only (no extra under-wall flooring sheet)",
+    "metrics": {
+      "mats_after": 13,
+      "open_edges": 0,
+      "blender_open": 0,
+      "cracks": 0,
+      "flicker_diff": 0,
+      "flicker_same": 0,
+      "reversed": 0,
+      "loose": 0,
+      "wire_edges": 0,
+      "zero_area_edit": 0,
+      "coplanar_zfight": 0,
+      "edges_3plus": 301,
+      "editable_edges": 4192,
+      "render_edges": 8414,
+      "flat_splits": 902,
+      "flat_splits_same_mat": 142,
+      "flat_splits_diff_mat": 760,
+      "diagonals": 124,
+      "tris": 5731,
+      "bbox_drift_mm": 0.0,
+      "area_delta_m2": -0.000659,
+      "barcode_uv_after_modifier": {
+        "zero_uv": 0,
+        "collapsed": 0,
+        "stretched": 0
+      }
+    },
+    "files": {
+      "CHTM_4F_B_3D_MODEL.blend": {
+        "sha256": "d5309167ad024798e8fb9ba61a126bdb41d224f06f9d4771b6a8bd4426c9be3c",
+        "size_kb": 908.4
+      },
+      "CHTM_4F_B_3D_MODEL.glb": {
+        "sha256": "efa5037f84e62513a98aac9f5ac301563e3b68d6fe0c53208aaa059b103c63af",
+        "size_kb": 892.5
+      },
+      "CHTM_4F_B_3D_MODEL.fbx": {
+        "sha256": "81a0f7c3fea4990d93e5a69486042ffebb8a6eb21373c0f41995a599df0db53d",
+        "size_kb": 706.7
+      }
+    },
+    "unity_usage": "Indoor Navigation inside Unity game (Gold V2 3D structural model only, open=0)"
+  }
+}
