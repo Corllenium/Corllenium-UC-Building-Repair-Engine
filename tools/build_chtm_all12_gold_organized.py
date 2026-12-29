@@ -495,8 +495,8 @@ def process_floor(fl):
     bld.data.materials.clear()
     for cm in new_mats:
         bld.data.materials.append(cm)
-    for p, ni in zip(bld.data.polygons, new_pi):
-        p.material_index = ni
+    bld.data.polygons.foreach_set("material_index", new_pi)
+    bld.data.update()
     # Remove any completely unused slots
     used_mi = {p.material_index for p in bld.data.polygons}
     if len(used_mi) < len(bld.material_slots):
@@ -509,8 +509,8 @@ def process_floor(fl):
         bld.data.materials.clear()
         for km in keep_mats:
             bld.data.materials.append(km)
-        for p, ni in zip(bld.data.polygons, npi):
-            p.material_index = ni
+        bld.data.polygons.foreach_set("material_index", npi)
+        bld.data.update()
 
     white_tile_mat = next(
         (sl.material for sl in bld.material_slots if sl.material and "littletiles_ltcolored6" in sl.material.name),
