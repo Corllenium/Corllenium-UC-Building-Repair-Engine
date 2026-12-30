@@ -937,12 +937,25 @@ def measure_mesh_health(obj):
 
 
 def cleanup_zero_area_for_glb(obj):
-    """triangulate(EAR_CLIP) + dissolve_degenerate(5e-4) + remove_doubles(5e-4) -> zero_area=0, open_edges=0."""
+    """triangulate(EAR_CLIP) + dissolve_degenerate(5e-4) + remove_doubles(5e-4) +
+    join_triangles(0.5 deg, 25 deg, cmp_seam/sharp/uvs/materials=True) -> clean convex quads,
+    zero_area=0, open_edges=0."""
+    import math
     bm = bmesh.new()
     bm.from_mesh(obj.data)
     bmesh.ops.triangulate(bm, faces=bm.faces, quad_method="BEAUTY", ngon_method="EAR_CLIP")
     bmesh.ops.dissolve_degenerate(bm, edges=bm.edges, dist=5e-4)
     bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=5e-4)
+    bmesh.ops.join_triangles(
+        bm,
+        faces=bm.faces,
+        cmp_seam=True,
+        cmp_sharp=True,
+        cmp_uvs=True,
+        cmp_materials=True,
+        angle_face_threshold=math.radians(0.5),
+        angle_shape_threshold=math.radians(25.0),
+    )
     bm.to_mesh(obj.data)
     bm.free()
     obj.data.update()
