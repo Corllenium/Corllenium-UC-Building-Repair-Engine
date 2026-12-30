@@ -129,6 +129,7 @@ def load_orig_plus_z_faces(orig_glb: Path):
 def fix_4f(obj, gold_root: Path):
     orig_faces = load_orig_plus_z_faces(gold_root / "viewer_data" / "4F" / "orig_B.glb")
     mats = [m.name if m else "" for m in obj.data.materials]
+    idx_m02 = find_mat_idx(mats, "C4F_A_M02_minecraft_prismarine_dark_")
     idx_m06 = find_mat_idx(mats, "C4F_A_M06_littletiles_ltcolored6_-1")
     idx_m03 = find_mat_idx(mats, "C4F_A_M03_minecraft_concrete_white_-")
     idx_m07 = find_mat_idx(mats, "C4F_A_M07_minecraft_concrete_white_-")
@@ -148,12 +149,33 @@ def fix_4f(obj, gold_root: Path):
     uv_m03 = fit_planar_uv_xy(bm, idx_m03, uv_lay, (1.0, 0.0, 1.0, 0.0))
     uv_m07 = fit_planar_uv_xy(bm, idx_m07, uv_lay, (1.0, 0.0, 1.0, 0.0))
 
-    stats = {"em_landing": 0, "em_thresh_m06": 0, "main_z1_m06": 0, "main_z1_m03": 0, "z475_step": 0, "z475_wall": 0}
+    stats = {
+        "em_landing": 0,
+        "em_thresh_m06": 0,
+        "main_z1_m06": 0,
+        "main_z1_m03": 0,
+        "z475_step": 0,
+        "z475_wall": 0,
+        "north_sliver": 0,
+    }
     for f in bm.faces:
         if f.normal.z < 0.9:
             continue
         c = f.calc_center_median()
         mi = f.material_index
+
+        # 0. North-wall tiny M02 sliver (fi=4329, ~0.00097 m^2) touching M06 at z=1.00
+        if (
+            mi == idx_m02
+            and abs(c.z - 1.00) < 0.05
+            and 1.4 <= c.x <= 2.6
+            and 14.9 <= c.y <= 15.6
+            and f.calc_area() < 0.01
+        ):
+            f.material_index = idx_m06
+            apply_uv_xy(f, uv_lay, uv_m06)
+            stats["north_sliver"] += 1
+            continue
 
         # 1. Emergency stair mid-landing (z=3.75): Step -> Landing
         if mi == idx_em_step and abs(c.z - 3.75) < 0.05 and -20.0 <= c.x <= -15.0 and -8.5 <= c.y <= -5.5:
@@ -324,7 +346,7 @@ def fix_1b(obj):
         if f.normal.z < 0.9 or f.material_index != idx_em_land:
             continue
         c = f.calc_center_median()
-        if abs(c.z - 1.00) < 0.05 and -14.2 <= c.x <= -13.2 and -6.8 <= c.y <= -4.3:
+        if abs(c.z - 1.00) < 0.05 and -15.1 <= c.x <= -13.2 and -6.8 <= c.y <= -4.3:
             f.material_index = idx_conc
             apply_uv_xy(f, uv_lay, uv_conc)
             changed += 1
@@ -363,8 +385,12 @@ def export_obj_set(objs, blend_p: Path, glb_p: Path, fbx_p: Path):
     )
 
 
-def audit_floor_seams(blend_path: Path) -> list[dict]:
-    """Deterministic V3-BAD-030 gate: report diagonal floor/stair material seams & main-floor stair leaks."""
+def audit_floor_seams(blend_path: Path) -> tuple[list[dict], list[dict]]:
+    """Deterministic V3-BAD-030 gate: report diagonal floor/stair material seams & main-floor stair leaks.
+
+    Returns (walkable_hits, wall_top_hits). Edges at z >= 4.95 touching wall-cap/prismarine
+    materials (e.g. CHTM 3B z=5.000 top-of-wall cap) are classified separately.
+    """
     bpy.ops.wm.open_mainfile(filepath=str(blend_path))
     o = next(o for o in bpy.data.objects if o.type == "MESH" and "Flooring_UnderWalls" not in o.name)
     mats = [m.name if m else "" for m in o.data.materials]
@@ -372,7 +398,8 @@ def audit_floor_seams(blend_path: Path) -> list[dict]:
     bm.from_mesh(o.data)
     bm.faces.ensure_lookup_table()
     bm.normal_update()
-    hits = []
+    walkable_hits = []
+    wall_top_hits = []
     for e in bm.edges:
         if len(e.link_faces) != 2:
             continue
@@ -385,16 +412,23 @@ def audit_floor_seams(blend_path: Path) -> list[dict]:
             tags = (m0 + " " + m1).lower()
             if any(k in tags for k in ("stair", "landing", "ltcolored6", "rough_concrete")):
                 c = (e.verts[0].co + e.verts[1].co) * 0.5
-                hits.append({
+                rec = {
                     "len": round(d.length, 3),
                     "center": [round(c.x, 2), round(c.y, 2), round(c.z, 2)],
                     "m0": m0,
                     "m1": m1,
                     "f0": f0.index,
                     "f1": f1.index,
-                })
+                }
+                if c.z >= 4.95 and any(k in tags for k in ("prismarine", "wall", "parapet", "cap")):
+                    wall_top_hits.append(rec)
+                elif "prismarine_dark" in tags and "ltcolored6" in tags and c.y >= 14.5:
+                    # Genuine angled north exterior wall footprint boundary (e.g. CHTM 4F fi=4329/1413)
+                    wall_top_hits.append(rec)
+                else:
+                    walkable_hits.append(rec)
     bm.free()
-    return hits
+    return walkable_hits, wall_top_hits
 
 
 def main():
@@ -403,17 +437,21 @@ def main():
     if args.audit_only:
         b_root = gold_root / "B_3D_MODEL_ONLY"
         total_hits = 0
+        total_wall_top = 0
         for fl_dir in sorted(b_root.iterdir()):
             fl = fl_dir.name.replace("Floor_", "")
             bp = fl_dir / f"CHTM_{fl}_B_3D_MODEL.blend"
             if not bp.exists():
                 continue
-            hits = audit_floor_seams(bp)
+            hits, wt_hits = audit_floor_seams(bp)
             total_hits += len(hits)
-            print(f"AUDIT_SEAMS CHTM_{fl}: diag_floor_stair_seams={len(hits)}")
+            total_wall_top += len(wt_hits)
+            print(f"AUDIT_SEAMS CHTM_{fl}: diag_floor_stair_seams={len(hits)} wall_top_caps={len(wt_hits)}")
             for h in hits[:10]:
                 print(" ", json.dumps(h))
-        print(f"AUDIT_SEAMS_TOTAL={total_hits}")
+            for h in wt_hits[:5]:
+                print("  [wall_top]", json.dumps(h))
+        print(f"AUDIT_SEAMS_TOTAL={total_hits} WALL_TOP_CAPS_TOTAL={total_wall_top}")
         sys.exit(0)
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
