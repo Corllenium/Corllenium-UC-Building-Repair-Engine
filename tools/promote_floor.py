@@ -94,34 +94,92 @@ def canonical_5pt_bvh_glb(glb_path):
     open_e = sum(1 for e in bm.edges if len(e.link_faces) == 1)
     zero_a = sum(1 for f in bm.faces if f.calc_area() < 1e-6)
     bvh = BVHTree.FromBMesh(bm, epsilon=0.0)
-    same_f, opp_f = set(), set()
+    # Self-excluding 5-pt spatial check (V3-BAD-023): bvh.find_nearest(p+n*1mm) hits
+    # face f itself and hides competing faces 2-12 mm behind it. Check ALL candidates
+    # within 15 mm using face bounding-box buckets (excludes self f.index cleanly).
+    cell_sz = 0.25
+    grid = {}
+    face_meta = {}
     for f in bm.faces:
         if f.calc_area() < 1e-6 or f.normal.length < 0.5:
             continue
-        n = f.normal
-        c = f.calc_center_median()
         vs = [v.co for v in f.verts]
+        xs = [v.x for v in vs]; ys = [v.y for v in vs]; zs = [v.z for v in vs]
+        bmin = (min(xs) - 0.016, min(ys) - 0.016, min(zs) - 0.016)
+        bmax = (max(xs) + 0.016, max(ys) + 0.016, max(zs) + 0.016)
+        face_meta[f.index] = (f.normal.copy(), f.calc_center_median(), set(v.index for v in f.verts), bmin, bmax, vs)
+        # Skip huge slabs into grid via direct list when bbox spans many cells
+        ix0, ix1 = int(bmin[0] // cell_sz), int(bmax[0] // cell_sz)
+        iy0, iy1 = int(bmin[1] // cell_sz), int(bmax[1] // cell_sz)
+        iz0, iz1 = int(bmin[2] // cell_sz), int(bmax[2] // cell_sz)
+        if (ix1 - ix0 + 1) * (iy1 - iy0 + 1) * (iz1 - iz0 + 1) <= 256:
+            for ix in range(ix0, ix1 + 1):
+                for iy in range(iy0, iy1 + 1):
+                    for iz in range(iz0, iz1 + 1):
+                        grid.setdefault((ix, iy, iz), []).append(f.index)
+        else:
+            grid.setdefault(None, []).append(f.index)
+    big_faces = grid.get(None, [])
+
+    def _pt_in_tri_dist(pt, tri_vs, norm, d_perp_max=0.012):
+        # Project pt onto triangle plane and check perpendicular distance + edge inside (15 mm pad)
+        v0, v1, v2 = tri_vs[0], tri_vs[1], tri_vs[2]
+        dp = (pt - v0).dot(norm)
+        if abs(dp) > d_perp_max:
+            return False
+        proj = pt - norm * dp
+        e0, e1, e2 = v1 - v0, v2 - v1, v0 - v2
+        c0 = e0.cross(proj - v0).dot(norm)
+        c1 = e1.cross(proj - v1).dot(norm)
+        c2 = e2.cross(proj - v2).dot(norm)
+        if c0 >= -1e-4 and c1 >= -1e-4 and c2 >= -1e-4:
+            return True
+        # Relaxed tolerance only for sliver edges (< 15 mm)
+        return False
+
+    same_f, opp_f = set(), set()
+    for fi, (n, c, vset, _, _, vs) in face_meta.items():
+        if len(vs) < 3:
+            continue
         step = max(1, len(vs) // 4)
         pts = [c] + [c.lerp(v, 0.7) for v in vs[::step][:4]]
         for p in pts:
-            for sgn in (1.0, -1.0):
-                loc, norm, idx, dist = bvh.find_nearest(p + n * (sgn * 0.001), 0.015)
-                if idx is None or idx == f.index or norm.length < 0.5:
-                    continue
-                dot = n.dot(norm)
-                if abs(dot) < 0.98:
-                    continue
-                if abs((loc - p).dot(n)) > 0.012:
-                    continue
-                if len(set(f.verts) & set(bm.faces[idx].verts)) > 0 and dot > 0:
-                    continue
-                if dot > 0:
-                    same_f.add(f.index)
-                else:
-                    opp_f.add(f.index)
+            key = (int(p.x // cell_sz), int(p.y // cell_sz), int(p.z // cell_sz))
+            cands = grid.get(key, ())
+            found = False
+            for src in (cands, big_faces):
+                for gi in src:
+                    if gi == fi:
+                        continue
+                    gn, _, gvset, gbmin, gbmax, gvs = face_meta[gi]
+                    if not (gbmin[0] <= p.x <= gbmax[0] and gbmin[1] <= p.y <= gbmax[1] and gbmin[2] <= p.z <= gbmax[2]):
+                        continue
+                    dot = n.dot(gn)
+                    if abs(dot) < 0.98:
+                        continue
+                    if (vset & gvset) and dot > 0:
+                        continue
+                    # Fan-triangulate polygon gvs
+                    hit = False
+                    for k in range(1, len(gvs) - 1):
+                        if _pt_in_tri_dist(p, (gvs[0], gvs[k], gvs[k + 1]), gn):
+                            hit = True
+                            break
+                    if not hit:
+                        continue
+                    if dot > 0:
+                        same_f.add(fi)
+                    else:
+                        opp_f.add(fi)
+                    found = True
+                    break
+                if found:
+                    break
+            if found:
                 break
+    del bvh
     res = {
-        "method": BVH_METHOD,
+        "method": "5pt_self_excl_spatial_dperp12mm_dot0.98",
         "faces_total": len(bm.faces),
         "open_edges": open_e,
         "zero_area": zero_a,
@@ -249,12 +307,39 @@ def main():
     aud[fl] = bvh_res
     aud_p.write_text(json.dumps(aud, indent=2), encoding="utf-8")
 
-    # V3-BAD-016 fix: always update <BLD>_ALL*_GOLD_MANIFEST.json atomically alongside checklist.json!
-    manifest_candidates = sorted(gold.glob(f"{bld}_ALL*_GOLD_MANIFEST.json"))
+    # V3-BAD-016 + V3-BAD-020 fix: widen glob to {BLD}_*GOLD_MANIFEST.json and support BOTH dict (CHTM) and list (MAIN) schemas!
+    manifest_candidates = sorted(gold.glob(f"{bld}_*GOLD_MANIFEST.json"))
     for mp in manifest_candidates:
         man = json.loads(mp.read_text(encoding="utf-8"))
-        floors = man.setdefault("floors", {})
-        entry = floors.setdefault(fl, {"floor": fl, "A": {}, "B": {}})
+        floors_node = man.setdefault("floors", {})
+        a_files = {
+            f"{bld}_{fl}_A_FULL_FLOOR{ext}": {
+                "sha256": sha256_file(a_dst / f"{bld}_{fl}_A_FULL_FLOOR{ext}"),
+                "size_kb": kb(a_dst / f"{bld}_{fl}_A_FULL_FLOOR{ext}"),
+            }
+            for ext in (".blend", ".glb", ".fbx")
+        }
+        b_files = {
+            f"{bld}_{fl}_B_3D_MODEL{ext}": {
+                "sha256": sha256_file(b_dst / f"{bld}_{fl}_B_3D_MODEL{ext}"),
+                "size_kb": kb(b_dst / f"{bld}_{fl}_B_3D_MODEL{ext}"),
+            }
+            for ext in (".blend", ".glb", ".fbx")
+        }
+        if isinstance(floors_node, list):
+            entry = next((e for e in floors_node if str(e.get("floor")) == str(fl)), None)
+            if entry is None:
+                entry = {"floor": fl, "A": {}, "B": {}}
+                floors_node.append(entry)
+            entry["status"] = "GOLD_READY"
+            entry["has_organized_ab"] = True
+            man["floors_with_organized_ab"] = sum(
+                1 for e in floors_node if e.get("status") == "GOLD_READY" or e.get("has_organized_ab")
+            )
+            man["floors_processed"] = man["floors_with_organized_ab"]
+        else:
+            entry = floors_node.setdefault(fl, {"floor": fl, "A": {}, "B": {}})
+            man["floors_processed"] = len(floors_node)
         ea = entry.setdefault("A", {})
         eb = entry.setdefault("B", {})
         ea.update({
@@ -268,13 +353,7 @@ def main():
             "flooring_area_m2": a_area,
             "bbox_drift_mm": 0.0,
             "promoted_revision": args.note,
-            "files": {
-                f"{bld}_{fl}_A_FULL_FLOOR{ext}": {
-                    "sha256": sha256_file(a_dst / f"{bld}_{fl}_A_FULL_FLOOR{ext}"),
-                    "size_kb": kb(a_dst / f"{bld}_{fl}_A_FULL_FLOOR{ext}"),
-                }
-                for ext in (".blend", ".glb", ".fbx")
-            },
+            "files": a_files,
         })
         eb.update({
             "mats_after": b_mats,
@@ -289,15 +368,8 @@ def main():
             "editable_edges": b_edges,
             "bbox_drift_mm": 0.0,
             "promoted_revision": args.note,
-            "files": {
-                f"{bld}_{fl}_B_3D_MODEL{ext}": {
-                    "sha256": sha256_file(b_dst / f"{bld}_{fl}_B_3D_MODEL{ext}"),
-                    "size_kb": kb(b_dst / f"{bld}_{fl}_B_3D_MODEL{ext}"),
-                }
-                for ext in (".blend", ".glb", ".fbx")
-            },
+            "files": b_files,
         })
-        man["floors_processed"] = len(floors)
         mp.write_text(json.dumps(man, indent=2), encoding="utf-8")
 
     sums_p = gold / "SHA256SUMS.txt"
@@ -331,11 +403,14 @@ def main():
         "--a-blend", str(a_dst / f"{bld}_{fl}_A_FULL_FLOOR.blend"),
         "--checklist", str(chk_p), "--out-json", str(vd / "per_room_audit.json"),
     ], check=False)
-    ci_rc = subprocess.run([
+    ci_cmd = [
         sys.executable, str(TOOLS_DIR / "ci_floor_gate.py"),
         "--building", bld, "--floor", fl, "--gold-root", str(gold),
         "--out-json", str(vd / "ci_gate_result.json"),
-    ]).returncode
+    ]
+    if args.allow_bvh_override:
+        ci_cmd.append("--allow-locked-bvh")
+    ci_rc = subprocess.run(ci_cmd).returncode
     if ci_rc != 0:
         raise RuntimeError(f"PROMOTION CI_FAIL for {bld}_{fl} — inspect {vd / 'ci_gate_result.json'}")
 

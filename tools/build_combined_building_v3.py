@@ -143,10 +143,38 @@ def dedupe_materials_safe(obj):
         import re as _re
         key_name = _re.sub(r"^C[0-9A-Z]+_(A_)?M\d+_", "", mat.name)
         key_name = _re.sub(r"\.\d+$", "", key_name).strip().lower()
+        # Safe family-scoped canonical aliases for identical Minecraft block face variants
+        # (NEVER merges UC_* custom textures or glass!)
+        FAMILY_ALIASES = {
+            "minecraft_sandstone_smooth_-": "minecraft_sandstone_top_-1",
+            "minecraft_sandstone_smooth_-1": "minecraft_sandstone_top_-1",
+            "minecraft_sandstone_top_-1": "minecraft_sandstone_top_-1",
+            "minecraft_quartz_block_botto": "minecraft_quartz_block_top_-15574983",
+            "minecraft_quartz_block_bottom_-15574983": "minecraft_quartz_block_top_-15574983",
+            "minecraft_quartz_block_top": "minecraft_quartz_block_top_-15574983",
+            "minecraft_quartz_block_top_-15574983": "minecraft_quartz_block_top_-15574983",
+        }
+        alias_target = None
+        if not key_name.startswith("uc_") and "glass" not in key_name:
+            alias_target = FAMILY_ALIASES.get(key_name)
         img_key = ""
         if mat.use_nodes and mat.node_tree:
             for n in mat.node_tree.nodes:
                 if n.type == "TEX_IMAGE" and n.image:
+                    # Prefer decoded pixel-content SHA-16 so bit-for-bit identical textures
+                    # re-encoded with different PNG headers across floors dedupe losslessly!
+                    try:
+                        img = n.image
+                        w, h = int(img.size[0]), int(img.size[1])
+                        if w > 0 and h > 0:
+                            import numpy as _np
+                            buf = _np.empty(w * h * 4, dtype=_np.float32)
+                            img.pixels.foreach_get(buf)
+                            u8 = _np.rint(_np.clip(buf, 0.0, 1.0) * 255.0).astype(_np.uint8)
+                            img_key = f"pix:{w}x{h}:" + hashlib.sha256(u8.tobytes()).hexdigest()[:16]
+                            break
+                    except Exception:
+                        pass
                     try:
                         if n.image.packed_file and n.image.packed_file.data:
                             img_key = "sha:" + hashlib.sha256(n.image.packed_file.data).hexdigest()[:16]
@@ -155,7 +183,10 @@ def dedupe_materials_safe(obj):
                         pass
                     img_key = "name:" + _re.sub(r"\.\d+$", "", n.image.name).lower()
                     break
-        key = (img_key,) if img_key.startswith("sha:") else (key_name, img_key)
+        if alias_target:
+            key = ("alias", alias_target)
+        else:
+            key = (img_key,) if (img_key.startswith("pix:") or img_key.startswith("sha:")) else (key_name, img_key)
         if key not in canonical_key_to_idx:
             # Rename only forbidden outdoor tokens on indoor materials
             low = mat.name.lower()
