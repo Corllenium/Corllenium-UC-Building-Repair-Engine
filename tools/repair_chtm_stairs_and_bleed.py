@@ -648,6 +648,17 @@ def _classify_em_face(f, me, meta):
     # Ignore intentionally reassigned diagonal vestibule-slab riser faces on 2B/1B (z<=1.05)
     if abs(n.x) > 0.12 and n.y < -0.5 and max(zs) <= 1.05 and c.y >= oy1 - 0.50 and c.x <= ox0 - 0.40:
         return None
+    # Ignore 4F West upper landing slab north cut edge (y=-2.875, z=4.00..4.75)
+    if (
+        meta["oy1"] == -2.50
+        and n.y > 0.85
+        and all(abs(v.y + 2.875) < 0.012 for v in vs)
+        and min(xs) >= -19.52
+        and max(xs) <= -17.98
+        and min(zs) >= 3.98
+        and max(zs) <= 4.77
+    ):
+        return None
 
     eps = 0.016
     dy = oy0 - (-13.000)
@@ -937,6 +948,177 @@ def cleanup_zero_area_for_glb(obj):
     obj.data.update()
 
 
+def fix_4f_em_stairwell_open_shaft(obj, mat_em_land, mat_dg, mat_tile, mat_olive, paint_only=False):
+    """Cut out CHTM 4F's solid 0.75 m north stairwell ceiling lid (z=4.00..4.75) + olive U-hook +
+    pure-white ltcolored0 fascia beam, and restore the overpainted dark-green lower vestibule floor
+    so 4F matches all other 10/11 CHTM EM stairwells and media_1798622386345_9e27b5b3.jpg."""
+    me = obj.data
+    cut_applied = False
+    if not paint_only:
+        bm_chk = bmesh.new()
+        bm_chk.from_mesh(me)
+        bm_chk.normal_update()
+        has_lid = any(
+            f.normal.z > 0.8
+            and f.calc_center_median().z >= 4.70
+            and -19.45 <= f.calc_center_median().x <= -15.55
+            and -2.80 <= f.calc_center_median().y <= 0.45
+            for f in bm_chk.faces
+        )
+        bm_chk.free()
+
+        if has_lid:
+            poly_xy = [
+                (-19.50, -2.875),
+                (-17.75, -2.875),
+                (-17.75, -3.30),
+                (-15.50, -3.30),
+                (-15.50, 0.50),
+                (-18.50, 0.50),
+                (-18.50, -0.50),
+                (-19.50, -0.50),
+            ]
+            c_bm = bmesh.new()
+            bot_verts = [c_bm.verts.new((x, y, 4.000)) for x, y in poly_xy]
+            top_verts = [c_bm.verts.new((x, y, 4.820)) for x, y in poly_xy]
+            c_bm.faces.new(list(reversed(bot_verts)))
+            c_bm.faces.new(top_verts)
+            n_v = len(poly_xy)
+            for i in range(n_v):
+                j = (i + 1) % n_v
+                c_bm.faces.new((bot_verts[i], bot_verts[j], top_verts[j], top_verts[i]))
+            bmesh.ops.recalc_face_normals(c_bm, faces=c_bm.faces)
+            c_me = bpy.data.meshes.new("TMP_4F_SHAFT_CUTTER_ME")
+            c_bm.to_mesh(c_me)
+            c_bm.free()
+            c_obj = bpy.data.objects.new("TMP_4F_SHAFT_CUTTER", c_me)
+            bpy.context.scene.collection.objects.link(c_obj)
+
+            mod = obj.modifiers.new("CUT_4F_EM_SHAFT", type="BOOLEAN")
+            mod.operation = "DIFFERENCE"
+            mod.solver = "EXACT"
+            mod.use_self = True
+            mod.object = c_obj
+            bpy.ops.object.select_all(action="DESELECT")
+            obj.select_set(True)
+            bpy.context.view_layer.objects.active = obj
+            bpy.ops.object.modifier_apply(modifier=mod.name)
+
+            bpy.data.objects.remove(c_obj, do_unlink=True)
+            if c_me.users == 0:
+                bpy.data.meshes.remove(c_me)
+            cut_applied = True
+
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    uv_layer = bm.loops.layers.uv.active or bm.loops.layers.uv.verify()
+    bm.normal_update()
+
+    reassigned = {"landing": 0, "olive": 0, "dg_wall": 0, "tile": 0, "low_m00": 0}
+    for f in bm.faces:
+        c = f.calc_center_median()
+        n = f.normal
+        mname = obj.data.materials[f.material_index].name.lower() if f.material_index < len(obj.data.materials) and obj.data.materials[f.material_index] else ""
+
+        # West upper landing top (z=4.75), north cut face (y=-2.875), and underside (z=4.00)
+        if (
+            -19.55 <= c.x <= -17.98
+            and -4.80 <= c.y <= -2.85
+            and (
+                (n.z > 0.8 and c.z >= 4.68)
+                or (n.y > 0.8 and 3.95 <= c.z <= 4.78 and abs(c.y + 2.875) < 0.05)
+                or (n.z < -0.8 and abs(c.z - 4.00) < 0.05)
+            )
+        ):
+            if f.material_index != mat_em_land:
+                f.material_index = mat_em_land
+                reassigned["landing"] += 1
+            set_world_box_uv(bm, uv_layer, f, scale=0.5)
+            continue
+
+        # West olive parapet north cut face & top
+        if (
+            mat_olive is not None
+            and -18.02 <= c.x <= -17.73
+            and -4.80 <= c.y <= -2.84
+            and c.z >= 3.95
+            and (
+                (n.y > 0.8 and abs(c.y + 2.875) < 0.05)
+                or (n.x > 0.8 and abs(c.x + 17.75) < 0.05)
+                or (n.z > 0.8 and c.z >= 4.68)
+            )
+        ):
+            if f.material_index != mat_olive:
+                f.material_index = mat_olive
+                reassigned["olive"] += 1
+            set_world_box_uv(bm, uv_layer, f, scale=1.0)
+            continue
+
+        # Newly exposed vertical inner shaft walls (dark forest green)
+        if mat_dg is not None and abs(n.z) < 0.25 and 3.95 <= c.z <= 4.78:
+            on_w = abs(c.x + 19.50) < 0.05 and -2.90 <= c.y <= -0.48 and n.x > 0.8
+            on_pil_e = abs(c.x + 18.50) < 0.05 and -0.52 <= c.y <= 0.52 and n.x > 0.8
+            on_pil_s = abs(c.y + 0.50) < 0.05 and -19.52 <= c.x <= -18.48 and n.y < -0.8
+            on_n = abs(c.y - 0.50) < 0.05 and -18.52 <= c.x <= -15.48 and n.y < -0.8
+            on_e = abs(c.x + 15.50) < 0.05 and -3.35 <= c.y <= 0.52 and n.x < -0.8
+            if on_w or on_pil_e or on_pil_s or on_n or on_e:
+                if f.material_index != mat_dg:
+                    f.material_index = mat_dg
+                    reassigned["dg_wall"] += 1
+                set_world_box_uv(bm, uv_layer, f, scale=1.0)
+                continue
+
+        # Lower vestibule floor overpainted dark green -> light-grey floor tiles
+        if (
+            mat_tile is not None
+            and mat_dg is not None
+            and f.material_index == mat_dg
+            and n.z > 0.8
+            and 0.90 <= c.z <= 1.10
+            and -19.55 <= c.x <= -15.45
+            and -3.00 <= c.y <= 0.55
+        ):
+            f.material_index = mat_tile
+            set_world_box_uv(bm, uv_layer, f, scale=0.5)
+            reassigned["tile"] += 1
+            continue
+
+        # Stray low pure-white M00 faces in stairwell
+        if "ltcolored0" in mname and -17.1 <= c.x <= -15.4 and -3.0 <= c.y <= -2.4 and c.z <= 0.55:
+            f.material_index = mat_em_land
+            set_world_box_uv(bm, uv_layer, f, scale=0.5)
+            reassigned["low_m00"] += 1
+
+    bm.to_mesh(obj.data)
+    bm.free()
+    obj.data.update()
+    if not paint_only:
+        cleanup_zero_area_for_glb(obj)
+        # Drop the 2 pre-existing 4F duplicate-casualty orphan flaps at (-4.25, 12.14, 1.0)
+        # exposed when glTF export runs validate(), keeping GLB readback at open_edges=0.
+        obj.data.validate(verbose=False)
+        bm_f = bmesh.new()
+        bm_f.from_mesh(obj.data)
+        bm_f.normal_update()
+        orphans = [
+            f
+            for f in bm_f.faces
+            if len(f.edges) == 3
+            and f.normal.z < -0.9
+            and abs(f.calc_center_median().z - 1.0) < 0.05
+            and -4.6 <= f.calc_center_median().x <= -4.1
+            and 11.9 <= f.calc_center_median().y <= 12.4
+            and sum(1 for e in f.edges if len(e.link_faces) == 1) == 1
+            and sum(1 for e in f.edges if len(e.link_faces) >= 3) == 2
+        ]
+        if orphans:
+            bmesh.ops.delete(bm_f, geom=orphans, context="FACES")
+            bm_f.to_mesh(obj.data)
+            obj.data.update()
+        bm_f.free()
+    return {"cut_applied": cut_applied, "reassigned": reassigned}
+
+
 def verify_floor_gates(obj, fl, meta, is_rebuilt, allow_zero_area=0):
     me = obj.data
     health = measure_mesh_health(obj)
@@ -948,6 +1130,7 @@ def verify_floor_gates(obj, fl, meta, is_rebuilt, allow_zero_area=0):
 
     bad_walls = bad_tops = bad_ztop_steps = bleed_2b = 0
     collapsed_uvs = em_backwards = main_backwards = main_bleeds = 0
+    em_shaft_ceiling_lid = em_bottom_floor_dark_green = em_pure_white_beam = 0
     em_step_heights = set()
 
     for f in bm.faces:
@@ -959,12 +1142,29 @@ def verify_floor_gates(obj, fl, meta, is_rebuilt, allow_zero_area=0):
         elif kind == "step_at_ztop":
             bad_ztop_steps += 1
 
-        mname = me.materials[f.material_index].name.lower() if f.material_index < len(me.materials) and me.materials[f.material_index] else ""
+        mat = me.materials[f.material_index] if f.material_index < len(me.materials) else None
+        mname = mat.name.lower() if mat else ""
         c = f.calc_center_median()
         n = f.normal
         vs = [v.co for v in f.verts]
         xs, ys = [v.x for v in vs], [v.y for v in vs]
         y0, y1 = min(ys), max(ys)
+
+        # Permanent bottom-floor & pure-white-beam gates
+        if (
+            n.z > 0.8
+            and 0.15 <= c.z <= 1.15
+            and meta["ox0"] - 1.45 <= c.x <= meta["ox1"] + 1.45
+            and meta["oy1"] - 0.40 <= c.y <= meta["oy1"] + 2.40
+            and _is_dark_green_wall_mat(mat)
+        ):
+            em_bottom_floor_dark_green += 1
+        if (
+            "ltcolored0" in mname
+            and meta["ox0"] - 1.45 <= c.x <= meta["ox1"] + 1.45
+            and meta["oy0"] - 1.45 <= c.y <= meta["oy1"] + 1.50
+        ):
+            em_pure_white_beam += 1
 
         if fl == "2B" and "c2b_m04" in mname and n.z > 0.7 and 0.70 <= c.z <= 1.05 and -10.0 < c.x <= -8.95 and -12.1 <= c.y <= -1.9:
             bleed_2b += 1
@@ -1007,6 +1207,13 @@ def verify_floor_gates(obj, fl, meta, is_rebuilt, allow_zero_area=0):
                     if v_front and (sum(v_front) / len(v_front)) < 0.85:
                         main_backwards += 1
 
+    # Raycast-based open-shaft ceiling-lid gate (immune to concave L/U wall-top centroids)
+    for rx in (meta["ox0"] - 1.10, meta["ox0"] - 0.55, meta["ox1"] + 0.55, meta["ox1"] + 1.10):
+        for ry in (meta["oy1"] + 0.05, meta["oy1"] + 0.65, meta["oy1"] + 1.25):
+            hit_loc, hit_n, hit_idx, _ = bvh.ray_cast(Vector((rx, ry, meta["z_top"] + 0.50)), Vector((0, 0, -1)), 0.70)
+            if hit_loc is not None and hit_n.z > 0.8 and hit_loc.z >= meta["z_top"] - 0.10:
+                em_shaft_ceiling_lid += 1
+
     bm.free()
 
     gate = {
@@ -1020,6 +1227,9 @@ def verify_floor_gates(obj, fl, meta, is_rebuilt, allow_zero_area=0):
         "em_backwards": em_backwards,
         "main_backwards": main_backwards,
         "main_step_bleeds": main_bleeds,
+        "em_shaft_ceiling_lid": em_shaft_ceiling_lid,
+        "em_bottom_floor_dark_green": em_bottom_floor_dark_green,
+        "em_pure_white_beam": em_pure_white_beam,
     }
     if fl == "2B":
         gate["bleed_2b"] = bleed_2b
@@ -1051,6 +1261,10 @@ def verify_floor_gates(obj, fl, meta, is_rebuilt, allow_zero_area=0):
         raise RuntimeError(f"GATE FAIL {fl}: backwards nosing em={em_backwards} main={main_backwards}")
     if main_bleeds > 0:
         raise RuntimeError(f"GATE FAIL {fl}: main_step_bleeds={main_bleeds}")
+    if em_shaft_ceiling_lid > 0 or em_bottom_floor_dark_green > 0 or em_pure_white_beam > 0:
+        raise RuntimeError(
+            f"GATE FAIL {fl}: shaft_lid={em_shaft_ceiling_lid} bot_dg={em_bottom_floor_dark_green} white_beam={em_pure_white_beam}"
+        )
     if fl == "2B" and bleed_2b > 0:
         raise RuntimeError(f"GATE FAIL 2B: bleed_2b={bleed_2b}")
     return gate
@@ -1106,6 +1320,12 @@ def process_blend(blend_path, out_blend, fl, is_a, do_rebuild_em, gold_root, aud
         report["rebuilt_em"] = True
         report["stray_shaft_fixed"] = clean_stray_shaft_faces_2b_1b(obj, fl, mat_em_land)
 
+    if fl == "4F":
+        mat_dg = _find_dark_green_slot(me)
+        mat_tile = find_material_slot(me, "littletiles_ltcolored6")
+        mat_olive = find_material_slot(me, "concrete_gree")
+        report["open_shaft_4f"] = fix_4f_em_stairwell_open_shaft(obj, mat_em_land, mat_dg, mat_tile, mat_olive, paint_only=False)
+
     em_reas, m_bleed, em_uv, m_uv = fix_stair_nosing_and_main_bleeds(
         obj, fl, meta, gold_root, mat_em_step, mat_em_land, mat_main_step, mat_main_land
     )
@@ -1121,6 +1341,12 @@ def process_blend(blend_path, out_blend, fl, is_a, do_rebuild_em, gold_root, aud
     report["restored_walls"] += rw2
     report["restored_wall_tops"] += rt2
     report["demoted_ztop_steps"] += ds2
+
+    if fl == "4F":
+        mat_dg = _find_dark_green_slot(me)
+        mat_tile = find_material_slot(me, "littletiles_ltcolored6")
+        mat_olive = find_material_slot(me, "concrete_gree")
+        report["open_shaft_4f_repainted"] = fix_4f_em_stairwell_open_shaft(obj, mat_em_land, mat_dg, mat_tile, mat_olive, paint_only=True)["reassigned"]
 
     # Kill ALL collapsed barcode UV stripes on walls/parapets/landings near stairwell (after triangulation!)
     report["collapsed_uvs_fixed"] = fix_collapsed_stairwell_uvs(obj, meta)
