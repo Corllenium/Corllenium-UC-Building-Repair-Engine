@@ -24,6 +24,7 @@ from mathutils.bvhtree import BVHTree
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import promote_floor as pf
+import fix_chtm_zero_coplanar_and_edges as zc_mod
 
 TEX_DIR = pathlib.Path(r"D:\SOFTWARE\AI TOOLS SETUP\python-runtime\main-02-gold\textures")
 TARGET_SLOTS = [
@@ -73,58 +74,65 @@ def parse_args():
     return ap.parse_args(argv)
 
 def _classify_live_mat_rgb(mat):
-    """Classify a live GLB material into TARGET_SLOTS index strictly by pixel RGB & alpha (V3-BAD-001 safe)."""
+    """Classify a live GLB material into TARGET_SLOTS index by pixel RGB, alpha & texture cues (V3-BAD-001 safe)."""
     if mat is None:
         return 0
-    r = g = b = 200.0
-    a = 1.0
+    name_l = (mat.name or "").lower()
+    r = g = b = 0.78
+    a_avg = 1.0
+    a_min = 1.0
+    img_name_l = ""
     if mat.use_nodes and mat.node_tree:
         tx = next((n for n in mat.node_tree.nodes if n.type == "TEX_IMAGE" and n.image), None)
         bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
-        if tx and tx.image and len(tx.image.pixels) >= 4:
-            px = list(tx.image.pixels)
-            n_px = len(px) // 4
-            step = max(1, n_px // 1024)
-            rs = px[0::4][::step]
-            gs = px[1::4][::step]
-            bs = px[2::4][::step]
-            as_ = px[3::4][::step]
-            cnt = max(1, len(rs))
-            r = (sum(rs) / cnt) * 255.0
-            g = (sum(gs) / cnt) * 255.0
-            b = (sum(bs) / cnt) * 255.0
-            a = sum(as_) / cnt
+        if tx and tx.image:
+            img_name_l = (tx.image.name or "").lower()
+            if len(tx.image.pixels) >= 4:
+                px = list(tx.image.pixels)
+                n_px = len(px) // 4
+                step = max(1, n_px // 1024)
+                rs = px[0::4][::step]
+                gs = px[1::4][::step]
+                bs = px[2::4][::step]
+                as_ = px[3::4][::step]
+                cnt = max(1, len(rs))
+                r = sum(rs) / cnt
+                g = sum(gs) / cnt
+                b = sum(bs) / cnt
+                a_avg = sum(as_) / cnt
+                a_min = min(as_)
         elif bsdf is not None:
             bc = bsdf.inputs["Base Color"].default_value
-            r, g, b, a = bc[0] * 255.0, bc[1] * 255.0, bc[2] * 255.0, bc[3]
+            r, g, b, a_avg = float(bc[0]), float(bc[1]), float(bc[2]), float(bc[3])
             if "Alpha" in bsdf.inputs:
-                a = min(a, bsdf.inputs["Alpha"].default_value)
-    if a < 0.90:
+                a_avg = min(a_avg, float(bsdf.inputs["Alpha"].default_value))
+            a_min = a_avg
+    bm_mode = getattr(mat, "blend_method", "")
+    comb = f"{name_l} {img_name_l}"
+    if bm_mode == "BLEND" or a_min < 0.85 or a_avg < 0.90 or "glass" in comb:
         return 5
-    if max(r, g, b) < 30.0:
+    if (r < 0.10 and g < 0.10 and b < 0.10) or "iron_block" in comb:
         return 6
-    if (g > r + 10.0 and g > b + 5.0 and g < 140.0) or (r < 40.0 and g < 65.0 and b < 40.0):
-        return 3
-    if max(r, g, b) < 115.0:
-        return 6
-    mean = (r + g + b) / 3.0
-    if (r - b) >= 10.0 and mean >= 120.0:
-        return 1
-    if 90.0 <= mean <= 165.0 and (max(r, g, b) - min(r, g, b)) < 15.0:
+    if "concrete_green" in comb or (0.25 <= r <= 0.55 and 0.30 <= g <= 0.55 and b < r and g >= r):
         return 4
+    if (g > r * 1.4 and g < 0.30) or "concrete_white_-119" in comb:
+        return 3
+    if "quartz_block" in comb or (r > b + 0.05 and r > 0.50):
+        return 1
     return 0
 
 
 def load_live_reference(glb_path, min_area=0.25):
-    """Load live MapShowcaseV2 GLB for axis planes, outer bbox, and RGB-classified BVH material projection."""
+    """Load live MapShowcaseV2 GLB for axis planes, outer bbox, RGB-classified BVH projection & open glass faces."""
     if not glb_path or not pathlib.Path(glb_path).exists():
-        return [[], [], []], None, [], [], None
+        return [[], [], []], None, [], [], None, []
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.gltf(filepath=str(glb_path))
     raw = [[], [], []]
     bm_all = bmesh.new()
     live_f_mi = []
     live_f_n = []
+    live_glass_faces = []
     for o in bpy.data.objects:
         if o.type != "MESH" or len(o.data.polygons) == 0:
             continue
@@ -137,13 +145,16 @@ def load_live_reference(glb_path, min_area=0.25):
         for f in tmp.faces:
             n = f.normal
             a = f.calc_area()
+            mi = m_cls[f.material_index] if 0 <= f.material_index < len(m_cls) else 0
             if a >= 0.01:
                 for ax in (0, 1, 2):
                     if abs(n[ax]) > 0.99:
                         raw[ax].append((f.calc_center_median()[ax], a))
+            if mi == 5 and a >= 0.08 and n.length >= 0.5 and abs(n.z) <= 0.3:
+                live_glass_faces.append(([v.co.copy() for v in f.verts], f.calc_center_median().copy(), n.normalized(), a))
             try:
                 bm_all.faces.new([vm[v.index] for v in f.verts])
-                live_f_mi.append(m_cls[f.material_index] if 0 <= f.material_index < len(m_cls) else 0)
+                live_f_mi.append(mi)
                 live_f_n.append(n.copy())
             except ValueError:
                 pass
@@ -164,11 +175,11 @@ def load_live_reference(glb_path, min_area=0.25):
     bvh_live = BVHTree.FromBMesh(bm_all, epsilon=0.0) if bm_all.faces else None
     # Note: keep bvh_live independent of bm_all by freeing after BVH construction
     bm_all.free()
-    return planes, bvh_live, live_f_mi, live_f_n, live_bbox
+    return planes, bvh_live, live_f_mi, live_f_n, live_bbox, live_glass_faces
 
 
 def collect_axis_planes(glb_path, min_area=0.25):
-    planes, _, _, _, _ = load_live_reference(glb_path, min_area=min_area)
+    planes, _, _, _, _, _ = load_live_reference(glb_path, min_area=min_area)
     return planes
 
 def snap_to_planes(co, planes, tol=0.008):
@@ -348,6 +359,217 @@ def drop_detached_low_shells(bm, z_top_max):
     if drop:
         bmesh.ops.delete(bm, geom=drop, context="FACES")
     return len(drop)
+
+def split_bm_components(bm):
+    """Split a BMesh into standalone face-connected sub-BMesh objects, dropping vol<1e-6 islands."""
+    bm.faces.ensure_lookup_table()
+    seen = set()
+    comps = []
+    for f in bm.faces:
+        if f.index in seen:
+            continue
+        comp = []
+        st = [f]
+        seen.add(f.index)
+        while st:
+            cf = st.pop()
+            comp.append(cf)
+            for e in cf.edges:
+                for nf in e.link_faces:
+                    if nf.index not in seen:
+                        seen.add(nf.index)
+                        st.append(nf)
+        comps.append(comp)
+    if len(comps) <= 1:
+        return [bm]
+    out = []
+    for comp in comps:
+        nb = bmesh.new()
+        vmap = {}
+        for f in comp:
+            vs = []
+            for v in f.verts:
+                if v.index not in vmap:
+                    vmap[v.index] = nb.verts.new(v.co)
+                vs.append(vmap[v.index])
+            try:
+                nf = nb.faces.new(vs)
+                nf.material_index = f.material_index
+            except ValueError:
+                pass
+        bmesh.ops.recalc_face_normals(nb, faces=nb.faces)
+        nb.normal_update()
+        if abs(nb.calc_volume()) < 1e-6:
+            nb.free()
+            continue
+        if nb.calc_volume(signed=True) < 0:
+            bmesh.ops.reverse_faces(nb, faces=nb.faces)
+        out.append(nb)
+    if out:
+        bm.free()
+        return out
+    return [bm]
+
+
+def add_open_glass_panes(bm_solid, live_glass_faces, glass_slot=5):
+    """Merge triangulated window halves into crisp rectangular closed 19mm glass boxes (>=16mm clear)."""
+    if not live_glass_faces:
+        return 0, 0.0
+    bm_solid.faces.ensure_lookup_table()
+    bm_solid.normal_update()
+    bvh_solid = BVHTree.FromBMesh(bm_solid, epsilon=0.0)
+    g_bm = bmesh.new()
+    for fvs, _, _, fa in live_glass_faces:
+        if len(fvs) < 3 or fa < 0.01:
+            continue
+        vs = [g_bm.verts.new(v) for v in fvs]
+        try:
+            g_bm.faces.new(vs)
+        except ValueError:
+            pass
+    if not g_bm.faces:
+        g_bm.free()
+        return 0, 0.0
+    bmesh.ops.remove_doubles(g_bm, verts=g_bm.verts, dist=1e-3)
+    g_bm.faces.ensure_lookup_table()
+    g_bm.normal_update()
+    seen = set()
+    comps = []
+    for f in g_bm.faces:
+        if f.index in seen:
+            continue
+        comp = []
+        st = [f]
+        seen.add(f.index)
+        while st:
+            cf = st.pop()
+            comp.append(cf)
+            for e in cf.edges:
+                for nf in e.link_faces:
+                    if nf.index not in seen:
+                        seen.add(nf.index)
+                        st.append(nf)
+        comps.append(comp)
+    added = 0
+    glass_area = 0.0
+    new_faces = []
+    for comp in comps:
+        island_area = sum(cf.calc_area() for cf in comp)
+        gn = sum((cf.normal * cf.calc_area() for cf in comp if cf.normal.length >= 0.5), Vector((0.0, 0.0, 0.0)))
+        if gn.length < 0.5:
+            continue
+        gn.normalize()
+        if abs(gn.z) > 0.3:
+            continue
+        u = Vector((0.0, 0.0, 1.0)).cross(gn)
+        if u.length < 1e-4:
+            continue
+        u.normalize()
+        v = gn.cross(u).normalized()
+        uniq_vs = [vert.co for vert in {v for cf in comp for v in cf.verts}]
+        if len(uniq_vs) < 3:
+            continue
+        us = [co.dot(u) for co in uniq_vs]
+        vs_p = [co.dot(v) for co in uniq_vs]
+        ws = [co.dot(gn) for co in uniq_vs]
+        u0, u1 = min(us), max(us)
+        v0, v1 = min(vs_p), max(vs_p)
+        w_avg = sum(ws) / len(ws)
+        rect_area = (u1 - u0) * (v1 - v0)
+        # Reject stray non-rectangular triangles / skewed shards
+        if rect_area < 0.08 or (u1 - u0) < 0.12 or (v1 - v0) < 0.12 or island_area < 0.72 * rect_area:
+            continue
+        iu0, iu1 = u0 + 0.025, u1 - 0.025
+        iv0, iv1 = v0 + 0.025, v1 - 0.025
+        if (iu1 - iu0) < 0.06 or (iv1 - iv0) < 0.06:
+            continue
+        vs_in = [
+            u * iu0 + v * iv0 + gn * w_avg,
+            u * iu1 + v * iv0 + gn * w_avg,
+            u * iu1 + v * iv1 + gn * w_avg,
+            u * iu0 + v * iv1 + gn * w_avg,
+        ]
+        gc = sum(vs_in, Vector((0.0, 0.0, 0.0))) * 0.25
+        h1 = bvh_solid.ray_cast(gc + gn * 0.15, -gn, 0.30)
+        h2 = bvh_solid.ray_cast(gc - gn * 0.15, gn, 0.30)
+        if (h1[0] is not None and abs(h1[3] - 0.15) < 0.06) or (h2[0] is not None and abs(h2[3] - 0.15) < 0.06):
+            continue
+        half_t = gn * 0.0095  # 19mm thick solid (> 12mm BVH d_perp -> 0/0 self-opp!)
+        mids = [(vs_in[i] + vs_in[(i + 1) % 4]) * 0.5 for i in range(4)]
+        clear = True
+        for p in vs_in + mids:
+            for sgn in (1.0, -1.0):
+                _, _, idx_n, dist_n = bvh_solid.find_nearest(p + half_t * sgn, 0.016)
+                if idx_n is not None and dist_n < 0.016:
+                    clear = False
+                    break
+            if not clear:
+                break
+        if not clear:
+            continue
+        front = [bm_solid.verts.new(p + half_t) for p in vs_in]
+        back = [bm_solid.verts.new(p - half_t) for p in vs_in]
+        try:
+            nf1 = bm_solid.faces.new(front)
+            nf1.material_index = glass_slot
+            nf2 = bm_solid.faces.new(list(reversed(back)))
+            nf2.material_index = glass_slot
+            new_faces.extend([nf1, nf2])
+            glass_area += nf1.calc_area() + nf2.calc_area()
+            for i in range(4):
+                j = (i + 1) % 4
+                sf = bm_solid.faces.new([front[i], back[i], back[j], front[j]])
+                sf.material_index = glass_slot
+                new_faces.append(sf)
+            added += 1
+        except ValueError:
+            pass
+    g_bm.free()
+    if new_faces:
+        bmesh.ops.triangulate(bm_solid, faces=[f for f in new_faces if f.is_valid], quad_method="BEAUTY", ngon_method="EAR_CLIP")
+    bm_solid.normal_update()
+    return added, glass_area
+
+
+def unpinch_sub500um_edges(bm, ref_bb, thr=0.00065, target_len=0.0010):
+    """Gently widen sub-500um edges to target_len so glTF remove_doubles(5e-4) cannot punch open edges."""
+    bm.edges.ensure_lookup_table()
+    bm.verts.ensure_lookup_table()
+    op0 = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+    bak = bm.copy()
+    nudged = 0
+    for e in bm.edges:
+        if not e.is_valid:
+            continue
+        el = e.calc_length()
+        if not (1e-8 < el < thr):
+            continue
+        v0, v1 = e.verts
+        d = v1.co - v0.co
+        if d.length < 1e-8:
+            continue
+        ed = d.normalized()
+        need = (target_len - el) * 0.5
+        s0 = Vector((-ed.x * need, -ed.y * need, -ed.z * need))
+        s1 = Vector((ed.x * need, ed.y * need, ed.z * need))
+        for ax, (b0, b1) in enumerate(((ref_bb[0], ref_bb[1]), (ref_bb[2], ref_bb[3]), (ref_bb[4], ref_bb[5]))):
+            if abs(v0.co[ax] - b0) < 1e-3 or abs(v0.co[ax] - b1) < 1e-3:
+                s0[ax] = 0.0
+            if abs(v1.co[ax] - b0) < 1e-3 or abs(v1.co[ax] - b1) < 1e-3:
+                s1[ax] = 0.0
+        if s0.length > 0.0 or s1.length > 0.0:
+            v0.co += s0
+            v1.co += s1
+            nudged += 1
+    if nudged:
+        bm.normal_update()
+        op1 = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+        if op1 > op0:
+            bm.free()
+            return bak, 0
+    bak.free()
+    return bm, nudged
+
 
 def drop_neg_cavities(bm):
     bm.faces.ensure_lookup_table()
@@ -688,77 +910,159 @@ def export_beauty(objs, glb_p, fbx_p):
         bpy.data.objects.remove(c_o, do_unlink=True)
         bpy.data.meshes.remove(me)
 
-def build_under_wall_slab(b_obj, ceramic_mat, z_min, z_max):
+def build_under_wall_slab(b_obj, ceramic_mat, z_min, z_max, cell=0.25):
+    """Build a watertight, zero-self-overlap 2D-grid-unioned under-wall slab tucked below z_floor."""
     bm_b = bmesh.new(); bm_b.from_mesh(b_obj.data); bm_b.faces.ensure_lookup_table(); bm_b.normal_update()
-    # Find dominant walkable floor plane (max +Z area within bottom 1.5m of building)
     bins = collections.defaultdict(float)
     for f in bm_b.faces:
         if f.normal.z > 0.95 and f.calc_center_median().z <= z_min + 1.5:
             bins[round(f.calc_center_median().z, 2)] += f.calc_area()
-    if bins:
-        z_floor = max(bins.items(), key=lambda kv: kv[1])[0]
-    else:
-        z_floor = z_min + 1.0
-    # Tucked 22mm below z_floor (res_zf=0 under 12mm d_perp strict 5-pt BVH!)
-    z_top = z_floor - 0.022
-    z_bot = z_top - 0.025
-    # Footprint: use ALL bottom -Z faces near z_min (plus top faces near z_floor) projected onto z_top
+    z_floor = max(bins.items(), key=lambda kv: kv[1])[0] if bins else (z_min + 1.0)
+    # Tucked 25mm below z_floor, 30mm thick (well clear of 12mm d_perp strict 5-pt BVH)
+    z_top = z_floor - 0.025
+    z_bot = z_top - 0.030
     bot_faces = [f for f in bm_b.faces if f.normal.z < -0.95 and f.calc_center_median().z <= z_min + 0.25]
     top_faces = [f for f in bm_b.faces if f.normal.z > 0.95 and abs(f.calc_center_median().z - z_floor) <= 0.08]
     src = bot_faces if sum(f.calc_area() for f in bot_faces) > 200.0 else top_faces
     if not src:
         bm_b.free()
         return None
+
+    # Triangulate footprint faces into pure 2D triangles and rasterize union onto a disjoint quad grid
+    tris = []
+    min_x = min_y = float("inf")
+    max_x = max_y = float("-inf")
+    for f in src:
+        pts = [(v.co.x, v.co.y) for v in f.verts]
+        for px, py in pts:
+            if px < min_x: min_x = px
+            if px > max_x: max_x = px
+            if py < min_y: min_y = py
+            if py > max_y: max_y = py
+        for k in range(1, len(pts) - 1):
+            a, b, c = pts[0], pts[k], pts[k + 1]
+            tx0, tx1 = min(a[0], b[0], c[0]), max(a[0], b[0], c[0])
+            ty0, ty1 = min(a[1], b[1], c[1]), max(a[1], b[1], c[1])
+            area2 = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+            if abs(area2) > 1e-6:
+                tris.append((a, b, c, tx0, tx1, ty0, ty1, area2))
+    bm_b.free()
+    if not tris:
+        return None
+
+    def _pt_in_tri(px, py, a, b, c, area2):
+        s1 = (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0])
+        s2 = (c[0] - b[0]) * (py - b[1]) - (c[1] - b[1]) * (px - b[0])
+        s3 = (a[0] - c[0]) * (py - c[1]) - (a[1] - c[1]) * (px - c[0])
+        if area2 > 0:
+            return s1 >= -1e-7 and s2 >= -1e-7 and s3 >= -1e-7
+        return s1 <= 1e-7 and s2 <= 1e-7 and s3 <= 1e-7
+
+    nx = max(1, int((max_x - min_x) / cell) + 1)
+    ny = max(1, int((max_y - min_y) / cell) + 1)
+    occ = set()
+    for a, b, c, tx0, tx1, ty0, ty1, area2 in tris:
+        ix0 = max(0, int((tx0 - min_x) / cell))
+        ix1 = min(nx - 1, int((tx1 - min_x) / cell))
+        iy0 = max(0, int((ty0 - min_y) / cell))
+        iy1 = min(ny - 1, int((ty1 - min_y) / cell))
+        for ix in range(ix0, ix1 + 1):
+            cx = min_x + (ix + 0.5) * cell
+            for iy in range(iy0, iy1 + 1):
+                if (ix, iy) in occ:
+                    continue
+                cy = min_y + (iy + 0.5) * cell
+                if _pt_in_tri(cx, cy, a, b, c, area2):
+                    occ.add((ix, iy))
+    if not occ:
+        return None
+
+    # Erode 1 border cell (Wait: only drop cells missing a cardinal neighbor so slab stays inset inside walls!)
+    eroded = {
+        (ix, iy) for (ix, iy) in occ
+        if (ix - 1, iy) in occ and (ix + 1, iy) in occ and (ix, iy - 1) in occ and (ix, iy + 1) in occ
+    }
+    if len(eroded) >= 4:
+        occ = eroded
+
+    # Remove pinch/bowtie corner configurations iteratively so the mesh is 100% vertex-manifold
+    changed = True
+    while changed:
+        changed = False
+        to_drop = set()
+        for (ix, iy) in occ:
+            # Diagonal-only touches cause non-manifold corner vertices when extruded
+            if (ix + 1, iy + 1) in occ and (ix + 1, iy) not in occ and (ix, iy + 1) not in occ:
+                to_drop.add((ix, iy))
+            if (ix + 1, iy - 1) in occ and (ix + 1, iy) not in occ and (ix, iy - 1) not in occ:
+                to_drop.add((ix, iy))
+        if to_drop:
+            occ -= to_drop
+            changed = True
+    if not occ:
+        return None
+
+    # Build clean shared-vertex 2D grid quads, inset boundary 6cm inward from vertical walls, extrude -30mm
     bm = bmesh.new()
     vmap = {}
-    for f in src:
-        verts = []
-        for v in f.verts:
-            k = (round(v.co.x, 3), round(v.co.y, 3))
+    for (ix, iy) in sorted(occ):
+        corners = []
+        for dx, dy in ((0, 0), (1, 0), (1, 1), (0, 1)):
+            k = (ix + dx, iy + dy)
             if k not in vmap:
-                vmap[k] = bm.verts.new((v.co.x, v.co.y, z_top))
-            verts.append(vmap[k])
-        if len(set(verts)) >= 3:
-            try:
-                bm.faces.new(verts)
-            except ValueError:
-                pass
-    if len(bm.faces) == 0:
-        bm.free(); bm_b.free()
-        return None
-    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=5e-4)
-    # Dissolve internal coplanar seams to form clean single footprint slab!
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    for f in bm.faces:
-        if f.normal.z < 0: f.normal_flip()
+                vmap[k] = bm.verts.new((min_x + k[0] * cell, min_y + k[1] * cell, z_top))
+            corners.append(vmap[k])
+        bm.faces.new(corners)
+
+    bm.verts.index_update()
+    bm.normal_update()
+    b_in = collections.defaultdict(list)
+    for e in bm.edges:
+        if len(e.link_faces) == 1:
+            lf = e.link_faces[0]
+            # Inward vector lies in XY plane perpendicular to boundary edge pointing toward face center
+            fc = lf.calc_center_median()
+            ec = (e.verts[0].co + e.verts[1].co) * 0.5
+            ed = e.verts[1].co - e.verts[0].co
+            perp = Vector((-ed.y, ed.x, 0.0))
+            if perp.length > 1e-6:
+                perp.normalize()
+                if perp.dot(Vector((fc.x - ec.x, fc.y - ec.y, 0.0))) < 0:
+                    perp = -perp
+                b_in[e.verts[0].index].append(perp)
+                b_in[e.verts[1].index].append(perp)
+    bm.verts.ensure_lookup_table()
+    for vi, vecs in b_in.items():
+        avg = sum(vecs, Vector((0.0, 0.0, 0.0)))
+        if avg.length > 0.1:
+            avg.normalize()
+            # Keep max horizontal shift safely < 0.35 * cell so boundary quads never invert
+            step = min(0.06, cell * 0.25)
+            bm.verts[vi].co.x += avg.x * step
+            bm.verts[vi].co.y += avg.y * step
+
     res = bmesh.ops.extrude_face_region(bm, geom=list(bm.faces))
     ex_v = [g for g in res["geom"] if isinstance(g, bmesh.types.BMVert)]
     bmesh.ops.translate(bm, verts=ex_v, vec=(0.0, 0.0, z_bot - z_top))
+    bmesh.ops.dissolve_limit(bm, angle_limit=math.radians(0.5), use_dissolve_boundaries=False, verts=bm.verts, edges=bm.edges)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    # Inset perimeter 6cm inward so side edges clear exterior walls by > 15mm!
+    bmesh.ops.triangulate(bm, faces=bm.faces, quad_method="BEAUTY", ngon_method="EAR_CLIP")
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm, _ = zc_mod._elim_collinear_tris(bm, max_ops=50, zero_area_only=True)
+    oe_pre_sd = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+    sd_bak = bm.copy()
+    bmesh.ops.dissolve_degenerate(bm, edges=bm.edges, dist=5e-4)
+    if sum(1 for e in bm.edges if len(e.link_faces) == 1) > oe_pre_sd:
+        bm.free()
+        bm = sd_bak
+    else:
+        sd_bak.free()
     bm.normal_update()
-    v_in = collections.defaultdict(list)
-    for f in bm.faces:
-        if abs(f.normal.z) < 0.3:
-            fn = Vector((f.normal.x, f.normal.y, 0.0))
-            if fn.length > 0.5:
-                fn.normalize()
-                for v in f.verts:
-                    v_in[v.index].append(fn)
-    bm.verts.ensure_lookup_table()
-    for vi, ns in v_in.items():
-        avg = sum(ns, Vector((0, 0, 0)))
-        if avg.length > 0.1:
-            avg.normalize()
-            bm.verts[vi].co.x -= avg.x * 0.06
-            bm.verts[vi].co.y -= avg.y * 0.06
-    bmesh.ops.triangulate(bm, faces=bm.faces, quad_method="BEAUTY", ngon_method="BEAUTY")
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+
     me = bpy.data.meshes.new("MAIN_Flooring_UnderWalls_Mesh")
     me.materials.append(ceramic_mat)
     bm.to_mesh(me); bm.free()
     apply_planar_uv(me, 1.0)
-    bm_b.free()
     obj = bpy.data.objects.new(b_obj.name.replace("_Building", "_Flooring_UnderWalls"), me)
     bpy.context.scene.collection.objects.link(obj)
     return obj
@@ -769,7 +1073,7 @@ def main():
     out_dir = pathlib.Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     solid_glb = pathlib.Path(args.solid_glb)
-    planes, bvh_live, live_f_mi, live_f_n, live_bbox = load_live_reference(args.live_glb)
+    planes, bvh_live, live_f_mi, live_f_n, live_bbox, live_glass_faces = load_live_reference(args.live_glb)
     live_z_min = live_bbox[4] if live_bbox is not None else None
     if any(planes):
         print(f"MAIN_{fl}: loaded live planes X={len(planes[0])} Y={len(planes[1])} Z={len(planes[2])} z_min={live_z_min}")
@@ -867,20 +1171,25 @@ def main():
                 print(f"  UNPINCHED_OK: {key}")
             op = sum(1 for e in bm.edges if len(e.link_faces) == 1)
             nm = sum(1 for e in bm.edges if len(e.link_faces) >= 3)
-        all_glass = len(bm.faces) > 0 and all(f.material_index == 5 for f in bm.faces)
-        me = bpy.data.meshes.new(key)
-        for cm in canon_mats:
-            me.materials.append(cm)
-        bm.to_mesh(me); bm.free()
-        no = bpy.data.objects.new(key, me)
-        bpy.context.scene.collection.objects.link(no)
-        if all_glass:
-            glass_nodes.append(no)
-        elif op > 0 or nm > 0 or len(no.data.polygons) < 4:
-            skipped_open += 1
-            dirty_nodes.append(no)
-        else:
-            stem_groups[key.split("__")[0]].append(no)
+        parts = split_bm_components(bm)
+        for p_idx, pbm in enumerate(parts):
+            pkey = key if len(parts) == 1 else f"{key}__comp{p_idx}"
+            op_p = sum(1 for e in pbm.edges if len(e.link_faces) == 1)
+            nm_p = sum(1 for e in pbm.edges if len(e.link_faces) >= 3)
+            all_glass = len(pbm.faces) > 0 and all(f.material_index == 5 for f in pbm.faces)
+            me = bpy.data.meshes.new(pkey)
+            for cm in canon_mats:
+                me.materials.append(cm)
+            pbm.to_mesh(me); pbm.free()
+            no = bpy.data.objects.new(pkey, me)
+            bpy.context.scene.collection.objects.link(no)
+            if all_glass:
+                glass_nodes.append(no)
+            elif op_p > 0 or nm_p > 0 or len(no.data.polygons) < 4:
+                skipped_open += 1
+                dirty_nodes.append(no)
+            else:
+                stem_groups[key.split("__")[0]].append(no)
 
     # Clear original imported objects/empties
     keep_objs = {o for lst in stem_groups.values() for o in lst} | set(dirty_nodes) | set(glass_nodes)
@@ -916,18 +1225,24 @@ def main():
             part_ranges.append((min(zs_p), max(zs_p), po))
         part_ranges.sort(key=lambda t: (t[0], t[1]))
         z_ov_cnt = 0
-        for i in range(len(part_ranges) - 1):
+        for i in range(len(part_ranges)):
             lo_zmin, lo_zmax, lo_o = part_ranges[i]
-            hi_zmin, hi_zmax, _ = part_ranges[i + 1]
-            if abs(lo_zmax - hi_zmin) <= 0.015:
-                lift = min(0.010, max(0.005, hi_zmin - lo_zmax + 0.005))
-                if lo_zmax + lift < z_max - 0.02:
-                    tbm = bmesh.new(); tbm.from_mesh(lo_o.data)
-                    for v in tbm.verts:
-                        if abs(v.co.z - lo_zmax) < 0.003:
-                            v.co.z += lift
-                            z_ov_cnt += 1
-                    tbm.to_mesh(lo_o.data); tbm.free(); lo_o.data.update()
+            best_lift = 0.0
+            for j in range(len(part_ranges)):
+                if i == j:
+                    continue
+                hi_zmin, hi_zmax, _ = part_ranges[j]
+                if abs(lo_zmax - hi_zmin) <= 0.015 and lo_zmax <= hi_zmax - 0.02:
+                    lift = min(0.010, max(0.005, hi_zmin - lo_zmax + 0.005))
+                    if lift > best_lift:
+                        best_lift = lift
+            if best_lift > 0.0 and lo_zmax + best_lift < z_max - 0.02:
+                tbm = bmesh.new(); tbm.from_mesh(lo_o.data)
+                for v in tbm.verts:
+                    if abs(v.co.z - lo_zmax) < 0.003:
+                        v.co.z += best_lift
+                        z_ov_cnt += 1
+                tbm.to_mesh(lo_o.data); tbm.free(); lo_o.data.update()
         # Drop non-Floor_Slab stem bottoms -5mm into Floor_Slab so MANIFOLD merges cleanly
         if stem != "Floor_Slab" and floor_slab_z_top is not None and floor_slab_z_top > z_min + 0.02:
             s_zmin = part_ranges[0][0]
@@ -942,6 +1257,72 @@ def main():
                     if chg:
                         tbm.to_mesh(po.data); po.data.update()
                     tbm.free()
+        # Intra-stem X/Y/Z 2mm touch push for multi-component stems before MANIFOLD union
+        if len(part_ranges) > 1 and stem != "Floor_Slab":
+            lx0_s, lx1_s, ly0_s, ly1_s = (live_bbox[0], live_bbox[1], live_bbox[2], live_bbox[3]) if live_bbox is not None else (-1e9, 1e9, -1e9, 1e9)
+            p_bms = []
+            p_bvhs = []
+            p_bbs = []
+            for _, _, po in part_ranges:
+                pbm = bmesh.new()
+                pbm.from_mesh(po.data)
+                pbm.normal_update()
+                pbm.verts.ensure_lookup_table()
+                p_bms.append(pbm)
+                p_bvhs.append(BVHTree.FromBMesh(pbm, epsilon=0.0))
+                p_bbs.append(get_bbox(pbm))
+            part_v_pushes = [collections.defaultdict(list) for _ in part_ranges]
+            for i in range(len(part_ranges)):
+                b0 = p_bbs[i]
+                for j in range(i + 1, len(part_ranges)):
+                    b1 = p_bbs[j]
+                    if not (b0[1] + 0.015 >= b1[0] and b0[0] - 0.015 <= b1[1] and
+                            b0[3] + 0.015 >= b1[2] and b0[2] - 0.015 <= b1[3] and
+                            b0[5] + 0.015 >= b1[4] and b0[4] - 0.015 <= b1[5]):
+                        continue
+                    obvh = p_bvhs[j]
+                    for f in p_bms[i].faces:
+                        if f.calc_area() < 1e-5:
+                            continue
+                        c = f.calc_center_median()
+                        loc, onorm, idx_h, _ = obvh.find_nearest(c, 0.015)
+                        if idx_h is None or onorm.dot(f.normal) > -0.98:
+                            continue
+                        sdist = (loc - c).dot(f.normal)
+                        if -0.002 <= sdist <= 0.013:
+                            amt = max(0.002, sdist + 0.002)
+                            ax = 0 if (abs(f.normal.x) >= abs(f.normal.y) and abs(f.normal.x) >= abs(f.normal.z)) else (1 if abs(f.normal.y) >= abs(f.normal.z) else 2)
+                            if ax == 0 and any(v.co.x <= lx0_s + 0.02 or v.co.x >= lx1_s - 0.02 for v in f.verts):
+                                continue
+                            if ax == 1 and any(v.co.y <= ly0_s + 0.02 or v.co.y >= ly1_s - 0.02 for v in f.verts):
+                                continue
+                            if ax == 2 and any(v.co.z <= z_min + 0.02 or v.co.z >= z_max - 0.02 for v in f.verts):
+                                continue
+                            for v in f.verts:
+                                part_v_pushes[i][v.index].append((f.normal.copy(), amt))
+            for i, (_, _, po) in enumerate(part_ranges):
+                pbm = p_bms[i]
+                if part_v_pushes[i]:
+                    for vi, lst in part_v_pushes[i].items():
+                        uniq = []
+                        for nn, amt in lst:
+                            matched = False
+                            for idx_u, (un, uamt) in enumerate(uniq):
+                                if nn.dot(un) > 0.95:
+                                    if amt > uamt:
+                                        uniq[idx_u] = (un, amt)
+                                    matched = True
+                                    break
+                            if not matched:
+                                uniq.append((nn, amt))
+                        if len(uniq) == 1:
+                            pbm.verts[vi].co += uniq[0][0] * uniq[0][1]
+                        elif len(uniq) <= 3 and all(abs(uniq[a_i][0].dot(uniq[b_i][0])) < 0.15 for a_i in range(len(uniq)) for b_i in range(a_i + 1, len(uniq))):
+                            for un, uamt in uniq:
+                                pbm.verts[vi].co += un * uamt
+                    pbm.to_mesh(po.data)
+                    po.data.update()
+                pbm.free()
         acc = part_ranges[0][2]
         for _, _, ot in part_ranges[1:]:
             try:
@@ -985,7 +1366,7 @@ def main():
                     continue
                 sdist = (loc - c).dot(f.normal)
                 if -0.002 <= sdist <= 0.013:
-                    amt = max(0.002, sdist + 0.002)
+                    amt = max(0.004, sdist + 0.004)
                     ax = 0 if (abs(f.normal.x) >= abs(f.normal.y) and abs(f.normal.x) >= abs(f.normal.z)) else (1 if abs(f.normal.y) >= abs(f.normal.z) else 2)
                     if ax == 0 and any(v.co.x <= lx0 + 0.02 or v.co.x >= lx1 - 0.02 for v in f.verts):
                         continue
@@ -1087,7 +1468,16 @@ def main():
     op_post = sum(1 for e in bm.edges if len(e.link_faces) == 1)
     nm_post = sum(1 for e in bm.edges if len(e.link_faces) >= 3)
     za_post = sum(1 for f in bm.faces if f.calc_area() < 1e-6)
-    print(f"  POST_CLEAN f={len(bm.faces)} op={op_post} nm={nm_post} za={za_post} link_rm={link_rm} za_rm={za_rm} sliv_rm={sliv_rm}")
+    za_needle_rm = 0
+    if za_post > 0:
+        bm, za_needle_rm = zc_mod._elim_collinear_tris(bm, max_ops=30, zero_area_only=True)
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+        bm.normal_update()
+        op_post = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+        nm_post = sum(1 for e in bm.edges if len(e.link_faces) >= 3)
+        za_post = sum(1 for f in bm.faces if f.calc_area() < 1e-6)
+    bm, unpinched_micro = unpinch_sub500um_edges(bm, ref_bb, thr=0.00065, target_len=0.0010)
+    print(f"  POST_CLEAN f={len(bm.faces)} op={op_post} nm={nm_post} za={za_post} link_rm={link_rm} za_rm={za_rm} sliv_rm={sliv_rm} za_needle_rm={za_needle_rm} unpinched_micro={unpinched_micro}")
     # Refine material indices by projecting onto RGB-classified live BVH (preserves ceilings as slot 2)
     if bvh_live is not None:
         proj_hits = 0
@@ -1102,6 +1492,9 @@ def main():
                 f.material_index = live_f_mi[idx]
                 proj_hits += 1
         print(f"  LIVE_MAT_PROJ hits={proj_hits}/{len(bm.faces)}")
+    if live_glass_faces:
+        gl_n, gl_a = add_open_glass_panes(bm, live_glass_faces, glass_slot=5)
+        print(f"  OPEN_GLASS_PANES added={gl_n}/{len(live_glass_faces)} area={gl_a:.2f}m2")
     bm.to_mesh(b_obj.data); bm.free()
     print(f"  CLEAN za_rm={za_rm}")
     apply_planar_uv(b_obj.data, 1.0)

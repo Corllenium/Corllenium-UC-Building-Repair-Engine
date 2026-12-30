@@ -307,7 +307,14 @@ def _triangulate_all_for_clean(obj):
         bm.free()
         return {"total": 0, "ngons": 0}
     bmesh.ops.triangulate(bm, faces=polys, quad_method="BEAUTY", ngon_method="EAR_CLIP")
+    oe_pre_t = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+    t_bak = bm.copy()
     bmesh.ops.dissolve_degenerate(bm, edges=bm.edges, dist=5e-4)
+    if sum(1 for e in bm.edges if len(e.link_faces) == 1) > oe_pre_t:
+        bm.free()
+        bm = t_bak
+    else:
+        t_bak.free()
     bm.to_mesh(obj.data)
     obj.data.update()
     bm.free()
@@ -856,6 +863,264 @@ def _run_rule_k_pass(bm, poke_apex_verts, max_iters=8, max_entry_hits=250):
     return bm, pokes, shifts
 
 
+def _unpinch_sub500um_edges(bm, thr=0.00065, target_len=0.0010):
+    """Widen sub-500um edges safely so glTF remove_doubles(5e-4) never creates open edges."""
+    if not bm.verts:
+        return bm, 0
+    xs = [v.co.x for v in bm.verts]
+    ys = [v.co.y for v in bm.verts]
+    zs = [v.co.z for v in bm.verts]
+    ref_bb = (min(xs), max(xs), min(ys), max(ys), min(zs), max(zs))
+    bm.edges.ensure_lookup_table()
+    op0 = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+    bak = bm.copy()
+    nudged = 0
+    for e in bm.edges:
+        if not e.is_valid:
+            continue
+        el = e.calc_length()
+        if not (1e-8 < el < thr):
+            continue
+        v0, v1 = e.verts
+        d = v1.co - v0.co
+        if d.length < 1e-8:
+            continue
+        ed = d.normalized()
+        need = (target_len - el) * 0.5
+        s0 = Vector((-ed.x * need, -ed.y * need, -ed.z * need))
+        s1 = Vector((ed.x * need, ed.y * need, ed.z * need))
+        for ax, (b0, b1) in enumerate(((ref_bb[0], ref_bb[1]), (ref_bb[2], ref_bb[3]), (ref_bb[4], ref_bb[5]))):
+            if abs(v0.co[ax] - b0) < 1e-3 or abs(v0.co[ax] - b1) < 1e-3:
+                s0[ax] = 0.0
+            if abs(v1.co[ax] - b0) < 1e-3 or abs(v1.co[ax] - b1) < 1e-3:
+                s1[ax] = 0.0
+        if s0.length > 0.0 or s1.length > 0.0:
+            v0.co += s0
+            v1.co += s1
+            nudged += 1
+    if nudged:
+        bm.normal_update()
+        if sum(1 for e in bm.edges if len(e.link_faces) == 1) > op0:
+            bm.free()
+            return bak, 0
+    bak.free()
+    return bm, nudged
+
+
+def _separate_thin_opp_pairs(bm, max_iters=10, max_entry_hits=250):
+    """Monotonic-guarded separation of residual OPP & SAME thin-fin/narrow-gap pairs."""
+    from collections import defaultdict
+    if not bm.verts:
+        return bm, 0
+    xs = [v.co.x for v in bm.verts]
+    ys = [v.co.y for v in bm.verts]
+    zs = [v.co.z for v in bm.verts]
+    ref_bb = (min(xs), max(xs), min(ys), max(ys), min(zs), max(zs))
+    oe0 = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+    nm0 = sum(1 for e in bm.edges if len(e.link_faces) >= 3)
+    improved = 0
+    for _ in range(max_iters):
+        bm.faces.ensure_lookup_table()
+        bm.verts.ensure_lookup_table()
+        bm.normal_update()
+        hits = _find_5pt_hits(bm)
+        if not hits or len(hits) > max_entry_hits:
+            break
+        prev_n = len(hits)
+        bak = bm.copy()
+        v_shifts = defaultdict(list)
+        for fi, gi, kind, dp, area, garea, c, n in hits:
+            if dp >= 0.013 or fi >= len(bm.faces) or gi >= len(bm.faces):
+                continue
+            f1 = bm.faces[fi]
+            f2 = bm.faces[gi]
+            if not (f1.is_valid and f2.is_valid):
+                continue
+            n2 = f2.normal
+            if n.length < 0.5 or n2.length < 0.5:
+                continue
+            need = max(0.003, min(0.012, (0.0165 - dp) * 0.60))
+            if kind == "OPP":
+                signed = (c - f2.calc_center_median()).dot(n)
+                sgn_dir = 1.0 if signed >= 0.0 else -1.0
+                d1 = n * (sgn_dir * need)
+                d2 = n2 * (sgn_dir * need)
+            else:
+                tf = f1 if area <= garea else f2
+                d1 = (tf.normal * need) if tf == f1 else Vector((0.0, 0.0, 0.0))
+                d2 = (tf.normal * need) if tf == f2 else Vector((0.0, 0.0, 0.0))
+            for f_cur, d_vec in ((f1, d1), (f2, d2)):
+                if d_vec.length < 1e-6:
+                    continue
+                for v in f_cur.verts:
+                    sv = d_vec.copy()
+                    for ax, (b0, b1) in enumerate(((ref_bb[0], ref_bb[1]), (ref_bb[2], ref_bb[3]), (ref_bb[4], ref_bb[5]))):
+                        if abs(v.co[ax] - b0) < 2e-3 or abs(v.co[ax] - b1) < 2e-3:
+                            sv[ax] = 0.0
+                    if sv.length > 1e-6:
+                        v_shifts[v.index].append(sv)
+        if not v_shifts:
+            bak.free()
+            break
+        bm.verts.ensure_lookup_table()
+        for vi, lst in v_shifts.items():
+            if vi >= len(bm.verts) or not bm.verts[vi].is_valid:
+                continue
+            avg = sum(lst, Vector((0.0, 0.0, 0.0))) / len(lst)
+            if avg.length > 0.012:
+                avg = avg.normalized() * 0.012
+            bm.verts[vi].co += avg
+        bm.normal_update()
+        after_n = len(_find_5pt_hits(bm))
+        oe1 = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+        nm1 = sum(1 for e in bm.edges if len(e.link_faces) >= 3)
+        if after_n < prev_n and oe1 <= oe0 and nm1 <= nm0:
+            bak.free()
+            improved += 1
+            print(f"THIN_OPP_SEP: hits {prev_n} -> {after_n}")
+            continue
+        bm.free()
+        bm = bak
+        break
+    return bm, improved
+
+
+def _collect_bbox_neighbors(bm, bmin, bmax):
+    """Collect valid faces whose bbox overlaps [bmin, bmax]."""
+    x0, y0, z0 = bmin
+    x1, y1, z1 = bmax
+    out = []
+    for f in bm.faces:
+        if not f.is_valid:
+            continue
+        vs = f.verts
+        xs = [v.co.x for v in vs]
+        if max(xs) < x0 or min(xs) > x1:
+            continue
+        ys = [v.co.y for v in vs]
+        if max(ys) < y0 or min(ys) > y1:
+            continue
+        zs = [v.co.z for v in vs]
+        if max(zs) < z0 or min(zs) > z1:
+            continue
+        out.append(f)
+    return out
+
+
+def _greedy_vertex_separate(bm, max_entry_hits=80, max_rounds=8):
+    """Fast local-only greedy vertex separator using _local_5pt_score with monotonic round guard."""
+    from collections import defaultdict
+    if not bm.verts:
+        return bm, 0
+    xs = [v.co.x for v in bm.verts]
+    ys = [v.co.y for v in bm.verts]
+    zs = [v.co.z for v in bm.verts]
+    ref_bb = (min(xs), max(xs), min(ys), max(ys), min(zs), max(zs))
+    oe0 = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+    total_moved = 0
+    mags = (0.008, -0.008, 0.015, -0.015, 0.022, -0.022)
+    axes = (Vector((1.0, 0.0, 0.0)), Vector((0.0, 1.0, 0.0)), Vector((0.0, 0.0, 1.0)))
+
+    for rnd in range(max_rounds):
+        bm.faces.ensure_lookup_table()
+        bm.verts.ensure_lookup_table()
+        bm.normal_update()
+        hits = _find_5pt_hits(bm)
+        if not hits or len(hits) > max_entry_hits:
+            break
+        prev_n = len(hits)
+        v_norms = defaultdict(list)
+        for fi, gi, kind, dp, area, garea, c, n in hits:
+            for fidx in (fi, gi):
+                if fidx < len(bm.faces) and bm.faces[fidx].is_valid:
+                    fn = bm.faces[fidx].normal
+                    if fn.length > 0.5:
+                        for v in bm.faces[fidx].verts:
+                            v_norms[v.index].append(fn.copy())
+        if not v_norms:
+            break
+
+        rnd_bak = bm.copy()
+        rnd_moved = 0
+        for vi in sorted(v_norms.keys()):
+            if vi >= len(bm.verts):
+                continue
+            v = bm.verts[vi]
+            if not v.is_valid:
+                continue
+            linked = [f for f in v.link_faces if f.is_valid]
+            if not linked:
+                continue
+            # Cover full union bbox of linked faces (+0.05m margin for up to 22mm moves)
+            lxs = [lv.co.x for lf in linked for lv in lf.verts]
+            lys = [lv.co.y for lf in linked for lv in lf.verts]
+            lzs = [lv.co.z for lf in linked for lv in lf.verts]
+            pad = 0.05
+            bmin = (min(min(lxs) - pad, v.co.x - 0.45), min(min(lys) - pad, v.co.y - 0.45), min(min(lzs) - pad, v.co.z - 0.45))
+            bmax = (max(max(lxs) + pad, v.co.x + 0.45), max(max(lys) + pad, v.co.y + 0.45), max(max(lzs) + pad, v.co.z + 0.45))
+            neighbors = _collect_bbox_neighbors(bm, bmin, bmax)
+
+            base_sc = _local_5pt_score(bm, v, neighbors)
+            if base_sc == 0:
+                continue
+            orig_co = v.co.copy()
+            cands = [ax * d for ax in axes for d in mags]
+            avg_n = sum(v_norms[vi], Vector((0.0, 0.0, 0.0)))
+            if avg_n.length > 0.5:
+                an = avg_n.normalized()
+                cands.extend(an * d for d in mags)
+
+            best_sc = base_sc
+            best_co = orig_co
+            for delta in cands:
+                sv = delta.copy()
+                for ax_i, (b0, b1) in enumerate(((ref_bb[0], ref_bb[1]), (ref_bb[2], ref_bb[3]), (ref_bb[4], ref_bb[5]))):
+                    if abs(orig_co[ax_i] - b0) < 2e-3 or abs(orig_co[ax_i] - b1) < 2e-3:
+                        sv[ax_i] = 0.0
+                if sv.length < 1e-6:
+                    continue
+                v.co = orig_co + sv
+                bad_face = False
+                for lf in linked:
+                    lf.normal_update()
+                    if lf.calc_area() < 5e-6 or lf.normal.length < 0.5:
+                        bad_face = True
+                        break
+                if bad_face:
+                    continue
+                sc = _local_5pt_score(bm, v, neighbors)
+                if sc < best_sc:
+                    best_sc = sc
+                    best_co = v.co.copy()
+                    if best_sc == 0:
+                        break
+            v.co = best_co
+            for lf in linked:
+                lf.normal_update()
+            if best_sc < base_sc:
+                rnd_moved += 1
+
+        if rnd_moved == 0:
+            bm.free()
+            bm = rnd_bak
+            break
+        bm.normal_update()
+        after_n = len(_find_5pt_hits(bm))
+        oe1 = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+        if after_n < prev_n and oe1 <= oe0:
+            rnd_bak.free()
+            total_moved += rnd_moved
+            print(f"GREEDY_VERT_SEP round={rnd+1}: moved={rnd_moved} hits {prev_n} -> {after_n}")
+            if after_n == 0:
+                break
+        else:
+            bm.free()
+            bm = rnd_bak
+            print(f"GREEDY_VERT_SEP round={rnd+1}: rollback (hits {prev_n} -> {after_n}, oe {oe0} -> {oe1})")
+            break
+    return bm, total_moved
+
+
 def _clean_zero_dist_opp_pairs_and_slivers(obj, max_iters=6):
     """Rule P (manifold patch delete) + collinear elim + Rule K (poke-pyramid inward indent).
 
@@ -933,13 +1198,38 @@ def _clean_zero_dist_opp_pairs_and_slivers(obj, max_iters=6):
     hits = _find_5pt_hits(bm)
     bm, stats["collinear_elim"] = _elim_collinear_tris(bm, hit_fis={h[0] for h in hits} | {h[1] for h in hits}, max_ops=60, zero_area_only=False)
 
-    # Pass C — Rule K (poke-pyramid inward/away indent, max_iters=6, dict tracks shift counts)
+    # Pass C — Alternate Rule K & thin-pair separation (up to 4 rounds)
     poke_apex_verts = {}
-    bm, stats["rule_k_poke"], stats["rule_k_apex_shift"] = _run_rule_k_pass(bm, poke_apex_verts, max_iters=max_iters)
+    stats["thin_opp_sep_iters"] = 0
+    for _round in range(4):
+        h_before = len(_find_5pt_hits(bm))
+        if h_before == 0:
+            break
+        bm, pk_r, sh_r = _run_rule_k_pass(bm, poke_apex_verts, max_iters=max_iters if _round == 0 else 4)
+        stats["rule_k_poke"] += pk_r
+        stats["rule_k_apex_shift"] += sh_r
+        h_mid = len(_find_5pt_hits(bm))
+        if 0 < h_mid <= 250:
+            bm, sep_r = _separate_thin_opp_pairs(bm, max_iters=8, max_entry_hits=250)
+            stats["thin_opp_sep_iters"] += sep_r
+        h_mid2 = len(_find_5pt_hits(bm))
+        if 0 < h_mid2 <= 80:
+            bm, gv_r = _greedy_vertex_separate(bm, max_entry_hits=80, max_rounds=8)
+            stats["greedy_vert_sep"] = stats.get("greedy_vert_sep", 0) + gv_r
+        h_after = len(_find_5pt_hits(bm))
+        if h_after == 0 or h_after >= h_before:
+            break
 
-    # Pass D — Final zero-area collinear cleanup
+    # Pass D — Final zero-area collinear cleanup (OE-guarded dissolve_degenerate)
     bm, stats["final_za_elim"] = _elim_collinear_tris(bm, max_ops=30, zero_area_only=True)
+    oe_pre_pd = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+    pd_bak = bm.copy()
     bmesh.ops.dissolve_degenerate(bm, edges=bm.edges, dist=5e-4)
+    if sum(1 for e in bm.edges if len(e.link_faces) == 1) > oe_pre_pd:
+        bm.free()
+        bm = pd_bak
+    else:
+        pd_bak.free()
     bm.to_mesh(obj.data)
     obj.data.update()
     bm.free()
@@ -1071,13 +1361,18 @@ def pass3_safe_convex_quads(obj):
                 bmesh.ops.triangulate(bm, faces=ng, ngon_method="EAR_CLIP")
         bm, za_elim2 = _elim_collinear_tris(bm, hit_fis=near_fis, max_ops=30, zero_area_only=False)
         za_elim += za_elim2
-        pk, sh = _run_rule_k_pass(bm, apex_dict, max_iters=3)
+        bm, pk, sh = _run_rule_k_pass(bm, apex_dict, max_iters=3)
         post_pokes += pk
         post_shifts += sh
         # Float32-only residual hit fallback: poke/nudge smallest matching triangle directly
+        # Guarded: skip when >25 hits and rollback immediately if hit count does not strictly drop.
         f32_pokes = 0
-        if hit_pts and pk == 0 and not split_quads:
+        if hit_pts and len(hit_pts) <= 25 and pk == 0 and not split_quads:
             bm.normal_update()
+            before_f32 = len(_find_5pt_hits(bm))
+            f32_bak = bm.copy()
+            iter_p = 0
+            iter_s = 0
             for hp, hn in hit_pts:
                 cands = [
                     f for f in bm.faces
@@ -1102,7 +1397,7 @@ def pass3_safe_convex_quads(obj):
                     base_co = sum(ring_vs, Vector()) / len(ring_vs) if ring_vs else existing_apex.co.copy()
                     _place_apex_best(bm, existing_apex, base_co, off_dir, tang)
                     apex_dict[existing_apex] = apex_dict[existing_apex] + 1
-                    post_shifts += 1
+                    iter_s += 1
                     f32_pokes += 1
                 else:
                     base_co = tf.calc_center_median().copy()
@@ -1110,9 +1405,31 @@ def pass3_safe_convex_quads(obj):
                     for v in res.get("verts", []):
                         _place_apex_best(bm, v, base_co, off_dir, tang)
                         apex_dict[v] = 0
-                    post_pokes += 1
+                    iter_p += 1
                     f32_pokes += 1
+            bm.normal_update()
+            after_f32 = len(_find_5pt_hits(bm))
+            if after_f32 >= before_f32:
+                print(
+                    f"F32_POKES_ROLLBACK: hits {before_f32} -> {after_f32} (non-monotonic); "
+                    f"restoring previous mesh state"
+                )
+                bm.free()
+                bm = f32_bak
+                apex_dict.clear()
+                f32_pokes = 0
+            else:
+                f32_bak.free()
+                post_pokes += iter_p
+                post_shifts += iter_s
+        oe_pre_d = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+        deg_bak = bm.copy()
         bmesh.ops.dissolve_degenerate(bm, edges=bm.edges, dist=5e-4)
+        if sum(1 for e in bm.edges if len(e.link_faces) == 1) > oe_pre_d:
+            bm.free()
+            bm = deg_bak
+        else:
+            deg_bak.free()
         tail_bad = [f for f in bm.faces if f.is_valid and _has_bad_quad_angle(f, 15.0, 165.0)]
         if tail_bad:
             _split_quads_at_max_angle(bm, tail_bad)
@@ -1123,6 +1440,7 @@ def pass3_safe_convex_quads(obj):
     if tail_bad_final:
         _split_quads_at_max_angle(bm, tail_bad_final)
 
+    bm, _unp_cnt = _unpinch_sub500um_edges(bm, thr=0.00065, target_len=0.0010)
     oe_after = sum(1 for e in bm.edges if len(e.link_faces) == 1)
     za_after = sum(1 for f in bm.faces if f.calc_area() < 1e-6)
     e_after = len(bm.edges)
