@@ -20,6 +20,7 @@ Usage:
 import argparse, collections, hashlib, json, math, pathlib, sys
 import bpy, bmesh
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import promote_floor as pf
@@ -71,23 +72,82 @@ def parse_args():
     ap.add_argument("--skip-underwall", action="store_true")
     return ap.parse_args(argv)
 
-def collect_axis_planes(glb_path, min_area=0.25):
+def _classify_live_mat_rgb(mat):
+    """Classify a live GLB material into TARGET_SLOTS index strictly by pixel RGB & alpha (V3-BAD-001 safe)."""
+    if mat is None:
+        return 0
+    r = g = b = 200.0
+    a = 1.0
+    if mat.use_nodes and mat.node_tree:
+        tx = next((n for n in mat.node_tree.nodes if n.type == "TEX_IMAGE" and n.image), None)
+        bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if tx and tx.image and len(tx.image.pixels) >= 4:
+            px = list(tx.image.pixels)
+            n_px = len(px) // 4
+            step = max(1, n_px // 1024)
+            rs = px[0::4][::step]
+            gs = px[1::4][::step]
+            bs = px[2::4][::step]
+            as_ = px[3::4][::step]
+            cnt = max(1, len(rs))
+            r = (sum(rs) / cnt) * 255.0
+            g = (sum(gs) / cnt) * 255.0
+            b = (sum(bs) / cnt) * 255.0
+            a = sum(as_) / cnt
+        elif bsdf is not None:
+            bc = bsdf.inputs["Base Color"].default_value
+            r, g, b, a = bc[0] * 255.0, bc[1] * 255.0, bc[2] * 255.0, bc[3]
+            if "Alpha" in bsdf.inputs:
+                a = min(a, bsdf.inputs["Alpha"].default_value)
+    if a < 0.90:
+        return 5
+    if max(r, g, b) < 30.0:
+        return 6
+    if (g > r + 10.0 and g > b + 5.0 and g < 140.0) or (r < 40.0 and g < 65.0 and b < 40.0):
+        return 3
+    if max(r, g, b) < 115.0:
+        return 6
+    mean = (r + g + b) / 3.0
+    if (r - b) >= 10.0 and mean >= 120.0:
+        return 1
+    if 90.0 <= mean <= 165.0 and (max(r, g, b) - min(r, g, b)) < 15.0:
+        return 4
+    return 0
+
+
+def load_live_reference(glb_path, min_area=0.25):
+    """Load live MapShowcaseV2 GLB for axis planes, outer bbox, and RGB-classified BVH material projection."""
     if not glb_path or not pathlib.Path(glb_path).exists():
-        return [[], [], []]
+        return [[], [], []], None, [], [], None
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.gltf(filepath=str(glb_path))
     raw = [[], [], []]
+    bm_all = bmesh.new()
+    live_f_mi = []
+    live_f_n = []
     for o in bpy.data.objects:
-        if o.type != "MESH": continue
-        bm = bmesh.new(); bm.from_mesh(o.data); bm.transform(o.matrix_world)
-        bm.normal_update()
-        for f in bm.faces:
-            n = f.normal; a = f.calc_area()
-            if a < 0.01: continue
-            for ax in (0, 1, 2):
-                if abs(n[ax]) > 0.99:
-                    raw[ax].append((f.calc_center_median()[ax], a))
-        bm.free()
+        if o.type != "MESH" or len(o.data.polygons) == 0:
+            continue
+        m_cls = [_classify_live_mat_rgb(m) for m in o.data.materials]
+        tmp = bmesh.new()
+        tmp.from_mesh(o.data)
+        tmp.transform(o.matrix_world)
+        tmp.normal_update()
+        vm = {v.index: bm_all.verts.new(v.co) for v in tmp.verts}
+        for f in tmp.faces:
+            n = f.normal
+            a = f.calc_area()
+            if a >= 0.01:
+                for ax in (0, 1, 2):
+                    if abs(n[ax]) > 0.99:
+                        raw[ax].append((f.calc_center_median()[ax], a))
+            try:
+                bm_all.faces.new([vm[v.index] for v in f.verts])
+                live_f_mi.append(m_cls[f.material_index] if 0 <= f.material_index < len(m_cls) else 0)
+                live_f_n.append(n.copy())
+            except ValueError:
+                pass
+        tmp.free()
     planes = [[], [], []]
     for ax in (0, 1, 2):
         bins = []
@@ -98,6 +158,17 @@ def collect_axis_planes(glb_path, min_area=0.25):
             else:
                 bins.append((pos, a))
         planes[ax] = [p for p, a in bins if a >= min_area]
+    live_bbox = get_bbox(bm_all) if bm_all.verts else None
+    bm_all.faces.ensure_lookup_table()
+    bm_all.normal_update()
+    bvh_live = BVHTree.FromBMesh(bm_all, epsilon=0.0) if bm_all.faces else None
+    # Note: keep bvh_live independent of bm_all by freeing after BVH construction
+    bm_all.free()
+    return planes, bvh_live, live_f_mi, live_f_n, live_bbox
+
+
+def collect_axis_planes(glb_path, min_area=0.25):
+    planes, _, _, _, _ = load_live_reference(glb_path, min_area=min_area)
     return planes
 
 def snap_to_planes(co, planes, tol=0.008):
@@ -213,45 +284,330 @@ def get_bbox(bm):
     xs = [v.co.x for v in bm.verts]; ys = [v.co.y for v in bm.verts]; zs = [v.co.z for v in bm.verts]
     return (min(xs), max(xs), min(ys), max(ys), min(zs), max(zs))
 
-def collapse_za_safe(bm, ref_bb):
+def collapse_za_safe(bm, ref_bb, ref_vol=None, target_indices=None, area_thr=1e-6, max_len=10.0, max_vol_delta=0.05, max_iters=500):
     removed = 0
-    for _ in range(80):
+    for _ in range(1 if target_indices is not None else max_iters):
         bm.faces.ensure_lookup_table(); bm.edges.ensure_lookup_table()
-        bad = [f.index for f in bm.faces if f.is_valid and f.calc_area() < 1e-6]
+        bm.faces.index_update(); bm.edges.index_update()
+        if target_indices is None:
+            bad = [f.index for f in bm.faces if f.is_valid and f.calc_area() < area_thr]
+        else:
+            bad = [f.index for f in bm.faces if f.is_valid and f.index in target_indices and f.calc_area() < area_thr]
         if not bad: break
+        op0 = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+        nm0 = sum(1 for e in bm.edges if len(e.link_faces) >= 3)
         did = False
         for fi in bad:
             bm.faces.ensure_lookup_table(); bm.edges.ensure_lookup_table()
             if fi >= len(bm.faces): continue
             f = bm.faces[fi]
-            if not f.is_valid or f.calc_area() >= 1e-6: continue
-            for se in sorted(f.edges, key=lambda e: e.calc_length()):
+            if not f.is_valid or f.calc_area() >= area_thr: continue
+            e_idxs = [e.index for e in sorted(f.edges, key=lambda e: e.calc_length()) if e.calc_length() <= max_len]
+            for ei in e_idxs:
+                bm.edges.ensure_lookup_table()
+                if ei >= len(bm.edges): continue
+                se = bm.edges[ei]
+                if not se.is_valid: continue
                 bak = bm.copy()
                 try:
                     bmesh.ops.collapse(bm, edges=[se])
                     bm.edges.ensure_lookup_table()
-                    ok_t = (sum(1 for e in bm.edges if len(e.link_faces) == 1) == 0 and sum(1 for e in bm.edges if len(e.link_faces) >= 3) == 0)
+                    op1 = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+                    nm1 = sum(1 for e in bm.edges if len(e.link_faces) >= 3)
+                    ok_t = (op1 <= op0 and nm1 <= nm0)
                     bb = get_bbox(bm)
-                    ok_b = max(abs(bb[i] - ref_bb[i]) for i in range(6)) <= 0.002
-                    if ok_t and ok_b:
+                    ok_b = max(abs(bb[i] - ref_bb[i]) for i in range(6)) <= 0.0005
+                    ok_v = True if ref_vol is None else (abs(bm.calc_volume(signed=True) - ref_vol) <= max_vol_delta)
+                    if ok_t and ok_b and ok_v:
                         bak.free(); removed += 1; did = True; break
                     bm.free(); bm = bak
+                    bm.faces.ensure_lookup_table(); bm.edges.ensure_lookup_table()
+                    bm.faces.index_update(); bm.edges.index_update()
                 except Exception:
                     bm.free(); bm = bak
+                    bm.faces.ensure_lookup_table(); bm.edges.ensure_lookup_table()
+                    bm.faces.index_update(); bm.edges.index_update()
             if did: break
         if not did: break
     return bm, removed
 
-def bool_union_pair(a, b, solver="MANIFOLD"):
+def drop_detached_low_shells(bm, z_top_max):
+    bm.faces.ensure_lookup_table()
+    seen = set(); drop = []
+    for f in bm.faces:
+        if f.index in seen: continue
+        comp = []; st = [f]; seen.add(f.index)
+        while st:
+            cf = st.pop(); comp.append(cf)
+            for e in cf.edges:
+                for nf in e.link_faces:
+                    if nf.index not in seen:
+                        seen.add(nf.index); st.append(nf)
+        if max(v.co.z for cf in comp for v in cf.verts) <= z_top_max:
+            drop.extend(comp)
+    if drop:
+        bmesh.ops.delete(bm, geom=drop, context="FACES")
+    return len(drop)
+
+def drop_neg_cavities(bm):
+    bm.faces.ensure_lookup_table()
+    seen = set(); drop = []; cav_n = 0
+    for f in bm.faces:
+        if f.index in seen: continue
+        comp = []; st = [f]; seen.add(f.index)
+        while st:
+            cf = st.pop(); comp.append(cf)
+            for e in cf.edges:
+                for nf in e.link_faces:
+                    if nf.index not in seen:
+                        seen.add(nf.index); st.append(nf)
+        vol = 0.0
+        for cf in comp:
+            vs = cf.verts
+            v0 = vs[0].co
+            for i in range(1, len(vs) - 1):
+                vol += v0.dot(vs[i].co.cross(vs[i + 1].co)) / 6.0
+        if vol < -1e-6:
+            cav_n += 1
+            drop.extend(comp)
+    if drop:
+        bmesh.ops.delete(bm, geom=drop, context="FACES")
+    return cav_n, len(drop)
+
+def collapse_short_edges_link_safe(bm, ref_bb, max_len=0.015, min_dot=0.95, max_passes=8):
+    """Zero-fold Link-Condition edge collapse for short (<max_len) manifold edges."""
+    total_removed = 0
+    for _ in range(max_passes):
+        bm.edges.ensure_lookup_table()
+        bm.faces.ensure_lookup_table()
+        bm.normal_update()
+        cands = sorted(
+            [e for e in bm.edges if e.is_valid and e.calc_length() < max_len],
+            key=lambda e: e.calc_length(),
+        )
+        did = 0
+        for e in cands:
+            if not e.is_valid or len(e.link_faces) != 2:
+                continue
+            v0, v1 = e.verts
+            if not (v0.is_valid and v1.is_valid):
+                continue
+            n0 = {oe.other_vert(v0) for oe in v0.link_edges if oe != e}
+            n1 = {oe.other_vert(v1) for oe in v1.link_edges if oe != e}
+            common = n0 & n1
+            if len(common) != 2:
+                continue
+            f_opp = {v for f in e.link_faces for v in f.verts if v not in (v0, v1)}
+            if common != f_opp:
+                continue
+            targets = [v0.co.copy(), v1.co.copy(), (v0.co + v1.co) * 0.5]
+            adj_faces = [f for f in (set(v0.link_faces) | set(v1.link_faces)) if f not in e.link_faces]
+            for tgt in targets:
+                ok_bb = True
+                for v in (v0, v1):
+                    for ax, (b0, b1) in enumerate(((ref_bb[0], ref_bb[1]), (ref_bb[2], ref_bb[3]), (ref_bb[4], ref_bb[5]))):
+                        if (abs(v.co[ax] - b0) < 1e-3 and abs(tgt[ax] - b0) > 1e-3) or (
+                            abs(v.co[ax] - b1) < 1e-3 and abs(tgt[ax] - b1) > 1e-3
+                        ):
+                            ok_bb = False
+                            break
+                    if not ok_bb:
+                        break
+                if not ok_bb:
+                    continue
+                ok_n = True
+                for f in adj_faces:
+                    if len(f.verts) != 3:
+                        ok_n = False
+                        break
+                    vs = [tgt if v in (v0, v1) else v.co for v in f.verts]
+                    nn = (vs[1] - vs[0]).cross(vs[2] - vs[0])
+                    if nn.length < 1e-7 or (f.normal.length > 0.5 and nn.normalized().dot(f.normal) < min_dot):
+                        ok_n = False
+                        break
+                if ok_n:
+                    v0.co = tgt
+                    v1.co = tgt
+                    bmesh.ops.collapse(bm, edges=[e])
+                    did += 1
+                    total_removed += 1
+                    break
+        if did == 0:
+            break
+    bm.normal_update()
+    return bm, total_removed
+
+def _unpinch_nm_edges(bm, eps=0.0008):
+    """Split pinched lf>=3 non-manifold edges into separate closed 2-manifold components/fans."""
+    bm.normal_update()
+    nm_edges = {e for e in bm.edges if len(e.link_faces) >= 3}
+    if not nm_edges:
+        return bm, True
+    # 1. Partition faces into components ignoring nm_edges (isolates touching closed sub-solids immediately)
+    visited = set()
+    comps = []
+    for f0 in bm.faces:
+        if f0 in visited:
+            continue
+        q = [f0]
+        comp = {f0}
+        visited.add(f0)
+        while q:
+            cur = q.pop()
+            for e in cur.edges:
+                if e in nm_edges:
+                    continue
+                for nf in e.link_faces:
+                    if nf not in comp:
+                        comp.add(nf)
+                        visited.add(nf)
+                        q.append(nf)
+        comps.append(comp)
+    bm_new = bmesh.new()
+    for comp in comps:
+        vmap = {}
+        for f in comp:
+            vs = []
+            for v in f.verts:
+                if v.index not in vmap:
+                    vmap[v.index] = bm_new.verts.new(v.co)
+                vs.append(vmap[v.index])
+            try:
+                nf = bm_new.faces.new(vs)
+                nf.material_index = f.material_index
+            except ValueError:
+                pass
+    bm_new.normal_update()
+    # 2. On any remaining lf>=3 edge inside a component, split matching face-fans at v0/v1 by eps
+    for _ in range(16):
+        bm_new.edges.ensure_lookup_table()
+        bm_new.faces.ensure_lookup_table()
+        bm_new.verts.ensure_lookup_table()
+        nm_rem = [e for e in bm_new.edges if e.is_valid and len(e.link_faces) >= 3]
+        if not nm_rem:
+            break
+        nm_set = set(nm_rem)
+        healed_one = False
+        for e in nm_rem:
+            if not e.is_valid or len(e.link_faces) < 3:
+                continue
+            v0, v1 = e.verts
+            def _vert_fans(v):
+                lfs = [f for f in v.link_faces if f.is_valid]
+                fset = set(lfs)
+                fvis = set()
+                fans = []
+                for f0 in lfs:
+                    if f0 in fvis:
+                        continue
+                    fq = [f0]
+                    fan = {f0}
+                    fvis.add(f0)
+                    while fq:
+                        cur = fq.pop()
+                        for ce in cur.edges:
+                            if v not in ce.verts or ce in nm_set:
+                                continue
+                            for nf in ce.link_faces:
+                                if nf in fset and nf not in fan:
+                                    fan.add(nf)
+                                    fvis.add(nf)
+                                    fq.append(nf)
+                    fans.append(fan)
+                return fans
+            fans0 = _vert_fans(v0)
+            fans1 = _vert_fans(v1)
+            if len(fans0) < 2 or len(fans1) < 2:
+                continue
+            fan0_b = fans0[1]
+            # Pick fan at v1 that shares at least one edge-face with fan0_b
+            ef_b = {f for f in e.link_faces if f in fan0_b}
+            fan1_b = next((fn for fn in fans1 if fn & ef_b), fans1[1])
+            def _avg_n(fan):
+                s = Vector((0.0, 0.0, 0.0))
+                for ff in fan:
+                    if ff.is_valid:
+                        s += ff.normal
+                return s.normalized() if s.length > 1e-6 else Vector((0.0, 0.0, 1.0))
+            v0_b = bm_new.verts.new(v0.co - _avg_n(fan0_b) * eps)
+            v1_b = bm_new.verts.new(v1.co - _avg_n(fan1_b) * eps)
+            affected = list(fan0_b | fan1_b)
+            rebuilds = []
+            for f in affected:
+                if not f.is_valid:
+                    continue
+                new_vs = []
+                for v in f.verts:
+                    if v == v0 and f in fan0_b:
+                        new_vs.append(v0_b)
+                    elif v == v1 and f in fan1_b:
+                        new_vs.append(v1_b)
+                    else:
+                        new_vs.append(v)
+                rebuilds.append((new_vs, f.material_index))
+            bmesh.ops.delete(bm_new, geom=[f for f in affected if f.is_valid], context="FACES_ONLY")
+            for new_vs, mi in rebuilds:
+                try:
+                    nf = bm_new.faces.new(new_vs)
+                    nf.material_index = mi
+                except ValueError:
+                    pass
+            orphan_e = [oe for oe in bm_new.edges if oe.is_valid and len(oe.link_faces) == 0]
+            if orphan_e:
+                bmesh.ops.delete(bm_new, geom=orphan_e, context="EDGES")
+            orphan_v = [ov for ov in bm_new.verts if ov.is_valid and len(ov.link_edges) == 0]
+            if orphan_v:
+                bmesh.ops.delete(bm_new, geom=orphan_v, context="VERTS")
+            bm_new.normal_update()
+            healed_one = True
+            break
+        if not healed_one:
+            break
+    bmesh.ops.recalc_face_normals(bm_new, faces=bm_new.faces)
+    bm_new.normal_update()
+    op_n = sum(1 for e in bm_new.edges if len(e.link_faces) == 1)
+    nm_n = sum(1 for e in bm_new.edges if len(e.link_faces) >= 3)
+    if op_n == 0 and nm_n == 0:
+        bm.free()
+        return bm_new, True
+    bm_new.free()
+    return bm, False
+
+
+def bool_union_pair(a, b, solver="MANIFOLD", use_self=False, use_hole_tolerant=False):
     mod = a.modifiers.new("U", "BOOLEAN")
+    mod_name = mod.name
     mod.operation = "UNION"
     mod.object = b
     mod.solver = solver
     if solver == "EXACT":
-        mod.use_self = False
-        mod.use_hole_tolerant = False
+        mod.use_self = use_self
+        mod.use_hole_tolerant = use_hole_tolerant
     bpy.context.view_layer.objects.active = a
-    bpy.ops.object.modifier_apply(modifier=mod.name)
+    res = bpy.ops.object.modifier_apply(modifier=mod_name)
+    if res != {"FINISHED"} or mod_name in a.modifiers:
+        if mod_name in a.modifiers:
+            a.modifiers.remove(a.modifiers[mod_name])
+        attempts = [(False, False), (True, True)] if solver != "EXACT" else ([(True, True)] if not (use_self and use_hole_tolerant) else [])
+        ok = False
+        for us, uh in attempts:
+            mod2 = a.modifiers.new("U_EXACT", "BOOLEAN")
+            mod2_name = mod2.name
+            mod2.operation = "UNION"
+            mod2.object = b
+            mod2.solver = "EXACT"
+            mod2.use_self = us
+            mod2.use_hole_tolerant = uh
+            bpy.context.view_layer.objects.active = a
+            res2 = bpy.ops.object.modifier_apply(modifier=mod2_name)
+            if res2 == {"FINISHED"} and mod2_name not in a.modifiers:
+                ok = True
+                break
+            if mod2_name in a.modifiers:
+                a.modifiers.remove(a.modifiers[mod2_name])
+        if not ok:
+            raise RuntimeError(f"Boolean union failed for {a.name} + {b.name}")
+    assert len(a.modifiers) == 0, f"Unapplied modifiers left on {a.name}: {[m.name for m in a.modifiers]}"
     bpy.data.objects.remove(b, do_unlink=True)
     return a
 
@@ -310,7 +666,7 @@ def export_beauty(objs, glb_p, fbx_p):
     for o in objs:
         c_me = o.data.copy()
         bm = bmesh.new(); bm.from_mesh(c_me)
-        bmesh.ops.triangulate(bm, faces=bm.faces, quad_method="BEAUTY", ngon_method="BEAUTY")
+        bmesh.ops.triangulate(bm, faces=bm.faces, quad_method="BEAUTY", ngon_method="EAR_CLIP")
         bm.normal_update(); bm.to_mesh(c_me); bm.free()
         c_o = bpy.data.objects.new(o.name + "_EXP", c_me)
         c_o.matrix_world = o.matrix_world.copy()
@@ -413,15 +769,16 @@ def main():
     out_dir = pathlib.Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     solid_glb = pathlib.Path(args.solid_glb)
-    planes = collect_axis_planes(args.live_glb)
+    planes, bvh_live, live_f_mi, live_f_n, live_bbox = load_live_reference(args.live_glb)
+    live_z_min = live_bbox[4] if live_bbox is not None else None
     if any(planes):
-        print(f"MAIN_{fl}: loaded live planes X={len(planes[0])} Y={len(planes[1])} Z={len(planes[2])}")
+        print(f"MAIN_{fl}: loaded live planes X={len(planes[0])} Y={len(planes[1])} Z={len(planes[2])} z_min={live_z_min}")
 
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.gltf(filepath=str(solid_glb))
     s_objs = [o for o in bpy.data.objects if o.type == "MESH" and len(o.data.polygons) > 0]
     zs_all = [(o.matrix_world @ Vector(c)).z for o in s_objs for c in o.bound_box]
-    z_min, z_max = min(zs_all), max(zs_all)
+    z_min, z_max = (live_z_min if live_z_min is not None else min(zs_all)), max(zs_all)
 
     # Group solid nodes by parent (or prefix)
     groups = collections.defaultdict(list)
@@ -436,17 +793,17 @@ def main():
             groups[key].append(o)
 
     canon_mats = build_canonical_mats()
-    nodes = []
+    stem_groups = collections.defaultdict(list)
+    dirty_nodes = []
+    glass_nodes = []
     skipped_open = 0
+    raw_kept = 0
     for key, lst in sorted(groups.items()):
         bm = bmesh.new()
         for o in lst:
             mats = [m.name if m else "" for m in o.data.materials]
             tmp = bmesh.new(); tmp.from_mesh(o.data); tmp.transform(o.matrix_world)
             tmp.faces.ensure_lookup_table(); tmp.normal_update()
-            if any(planes):
-                for v in tmp.verts:
-                    snap_to_planes(v.co, planes, tol=0.004)
             vm = {v.index: bm.verts.new(v.co) for v in tmp.verts}
             for f in tmp.faces:
                 try:
@@ -458,78 +815,244 @@ def main():
             tmp.free()
         bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=5e-4)
         bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-        bm.edges.ensure_lookup_table(); bm.faces.ensure_lookup_table()
+        bm.normal_update()
+        if key == "Floor_Slab" and live_z_min is not None:
+            dropped_low = drop_detached_low_shells(bm, z_top_max=live_z_min + 0.005)
+            if dropped_low:
+                print(f"  FLOOR_SLAB_DROPPED_LOW_FACES={dropped_low} (z_top_max={live_z_min + 0.005:.4f})")
+        raw_bm = bm.copy()
+        if any(planes):
+            for v in bm.verts:
+                snap_to_planes(v.co, planes, tol=0.0065)
+        if live_z_min is not None:
+            for v in bm.verts:
+                if v.co.z < live_z_min + 0.0001:
+                    v.co.z = live_z_min + 0.0001
+        bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=5e-4)
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
         op = sum(1 for e in bm.edges if len(e.link_faces) == 1)
         nm = sum(1 for e in bm.edges if len(e.link_faces) >= 3)
-        if op > 0 or nm > 0 or len(bm.faces) < 4:
-            skipped_open += 1
+        raw_vol = abs(raw_bm.calc_volume())
+        if op != 0 or nm != 0 or abs(bm.calc_volume()) < raw_vol * 0.9:
+            bm.free()
+            bm = raw_bm
+            if live_z_min is not None:
+                z_bak_bm = bm.copy()
+                for v in bm.verts:
+                    if v.co.z < live_z_min + 0.0001:
+                        v.co.z = live_z_min + 0.0001
+                bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=5e-4)
+                if sum(1 for e in bm.edges if len(e.link_faces) == 1) > 0 or sum(1 for e in bm.edges if len(e.link_faces) >= 3) > 0:
+                    bm.free()
+                    bm = z_bak_bm
+                else:
+                    z_bak_bm.free()
+            bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+            raw_kept += 1
+        else:
+            raw_bm.free()
+        if abs(bm.calc_volume()) < 1e-6:
+            bm.free()
+            continue
+        if bm.calc_volume(signed=True) < 0:
+            bmesh.ops.reverse_faces(bm, faces=bm.faces)
+        op = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+        nm = sum(1 for e in bm.edges if len(e.link_faces) >= 3)
+        if op == 0 and nm > 0:
+            bm, healed = _unpinch_nm_edges(bm, eps=0.0008)
+            if healed:
+                bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+                if bm.calc_volume(signed=True) < 0:
+                    bmesh.ops.reverse_faces(bm, faces=bm.faces)
+                print(f"  UNPINCHED_OK: {key}")
+            op = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+            nm = sum(1 for e in bm.edges if len(e.link_faces) >= 3)
+        all_glass = len(bm.faces) > 0 and all(f.material_index == 5 for f in bm.faces)
         me = bpy.data.meshes.new(key)
         for cm in canon_mats:
             me.materials.append(cm)
         bm.to_mesh(me); bm.free()
         no = bpy.data.objects.new(key, me)
         bpy.context.scene.collection.objects.link(no)
-        nodes.append(no)
+        if all_glass:
+            glass_nodes.append(no)
+        elif op > 0 or nm > 0 or len(no.data.polygons) < 4:
+            skipped_open += 1
+            dirty_nodes.append(no)
+        else:
+            stem_groups[key.split("__")[0]].append(no)
 
-    # Clear original imported objects/empties so only clean `nodes` remain
+    # Clear original imported objects/empties
+    keep_objs = {o for lst in stem_groups.values() for o in lst} | set(dirty_nodes) | set(glass_nodes)
     for o in list(bpy.data.objects):
-        if o not in nodes:
+        if o not in keep_objs:
             bpy.data.objects.remove(o, do_unlink=True)
 
-    print(f"MAIN_{fl}: grouped={len(nodes)} skipped_open={skipped_open} z=[{z_min:.2f},{z_max:.2f}]")
+    print(f"MAIN_{fl}: stems={len(stem_groups)} raw_kept={raw_kept} glass={len(glass_nodes)} dirty_exact={len(dirty_nodes)} z=[{z_min:.2f},{z_max:.2f}]")
 
-    # Separate glass nodes (idx == 5) AND non-manifold nodes so MANIFOLD never sees corrupt input!
-    opaque_nodes, glass_nodes, dirty_nodes = [], [], []
-    for no in nodes:
-        idxs = [0] * len(no.data.polygons)
-        no.data.polygons.foreach_get("material_index", idxs)
-        if idxs and all(i == 5 for i in idxs):
-            glass_nodes.append(no)
-        elif is_closed_2man(no):
-            opaque_nodes.append(no)
-        else:
-            dirty_nodes.append(no)
-    print(f"MAIN_{fl}: closed_opaque={len(opaque_nodes)} glass={len(glass_nodes)} dirty_exact={len(dirty_nodes)}")
+    # Compute dominant walkable floor elevation on Floor_Slab for generalized Z-seam overlap
+    floor_slab_z_top = None
+    if "Floor_Slab" in stem_groups:
+        fs_bins = collections.defaultdict(float)
+        for fso in stem_groups["Floor_Slab"]:
+            tfs = bmesh.new(); tfs.from_mesh(fso.data); tfs.normal_update()
+            for ff in tfs.faces:
+                zc = ff.calc_center_median().z
+                if ff.normal.z > 0.95 and z_min <= zc <= z_min + 2.0:
+                    fs_bins[round(zc, 2)] += ff.calc_area()
+            tfs.free()
+        if fs_bins:
+            floor_slab_z_top = max(fs_bins.items(), key=lambda kv: kv[1])[0]
+    print(f"MAIN_{fl}: floor_slab_z_top={floor_slab_z_top}")
 
-    # Fast balanced binary-tree MANIFOLD union on strictly closed 2-manifold opaque nodes!
-    pool = list(opaque_nodes)
-    lvl = 0
+    # Union each stem's sub-parts (Plinth/Lower/Upper) with 5mm Z-seam overlap before MANIFOLD
+    stem_bms = {}
     bool_fails = 0
-    while len(pool) > 1:
-        nxt = []
-        for i in range(0, len(pool), 2):
-            if i + 1 < len(pool):
-                a, b = pool[i], pool[i + 1]
-                # Pre-check both operands closed
-                ok_ab = is_closed_2man(a) and is_closed_2man(b)
-                solver = "MANIFOLD" if ok_ab else "EXACT"
-                try:
-                    a = bool_union_pair(a, b, solver)
-                except Exception:
-                    try:
-                        a = bool_union_pair(a, b, "EXACT")
-                    except Exception:
-                        bool_fails += 1
-                        nxt.append(a); nxt.append(b); continue
-                nxt.append(a)
-            else:
-                nxt.append(pool[i])
-        pool = nxt
-        lvl += 1
-        print(f"  UNION lvl={lvl} remaining={len(pool)} fails={bool_fails}")
+    for stem, objs in sorted(stem_groups.items()):
+        # Sort sub-parts by z_min so consecutive vertical seams overlap solidly
+        part_ranges = []
+        for po in objs:
+            zs_p = [v.co.z for v in po.data.vertices]
+            part_ranges.append((min(zs_p), max(zs_p), po))
+        part_ranges.sort(key=lambda t: (t[0], t[1]))
+        z_ov_cnt = 0
+        for i in range(len(part_ranges) - 1):
+            lo_zmin, lo_zmax, lo_o = part_ranges[i]
+            hi_zmin, hi_zmax, _ = part_ranges[i + 1]
+            if abs(lo_zmax - hi_zmin) <= 0.015:
+                lift = min(0.010, max(0.005, hi_zmin - lo_zmax + 0.005))
+                if lo_zmax + lift < z_max - 0.02:
+                    tbm = bmesh.new(); tbm.from_mesh(lo_o.data)
+                    for v in tbm.verts:
+                        if abs(v.co.z - lo_zmax) < 0.003:
+                            v.co.z += lift
+                            z_ov_cnt += 1
+                    tbm.to_mesh(lo_o.data); tbm.free(); lo_o.data.update()
+        # Drop non-Floor_Slab stem bottoms -5mm into Floor_Slab so MANIFOLD merges cleanly
+        if stem != "Floor_Slab" and floor_slab_z_top is not None and floor_slab_z_top > z_min + 0.02:
+            s_zmin = part_ranges[0][0]
+            if abs(s_zmin - floor_slab_z_top) <= 0.015 and s_zmin - 0.005 >= z_min + 0.01:
+                for _, _, po in part_ranges:
+                    tbm = bmesh.new(); tbm.from_mesh(po.data)
+                    chg = False
+                    for v in tbm.verts:
+                        if abs(v.co.z - s_zmin) < 0.003:
+                            v.co.z = s_zmin - 0.005
+                            chg = True
+                    if chg:
+                        tbm.to_mesh(po.data); po.data.update()
+                    tbm.free()
+        acc = part_ranges[0][2]
+        for _, _, ot in part_ranges[1:]:
+            try:
+                acc = bool_union_pair(acc, ot, "MANIFOLD")
+            except Exception:
+                bool_fails += 1
+                dirty_nodes.append(ot)
+        bm_s = bmesh.new(); bm_s.from_mesh(acc.data)
+        bpy.data.objects.remove(acc, do_unlink=True)
+        bmesh.ops.recalc_face_normals(bm_s, faces=bm_s.faces)
+        bm_s.normal_update()
+        stem_bms[stem] = bm_s
 
-    # Fold any dirty nodes onto main shell with standard BOOLEAN MANIFOLD after cleanup
+    # Inter-stem 2mm overlap push (vertical AND horizontal interior seams; outer bbox untouched)
+    stems = sorted(stem_bms.keys())
+    bvhs = {s: BVHTree.FromBMesh(stem_bms[s], epsilon=0.0) for s in stems}
+    bboxes = {s: get_bbox(bm_s) for s, bm_s in stem_bms.items()}
+    lx0, lx1, ly0, ly1 = (live_bbox[0], live_bbox[1], live_bbox[2], live_bbox[3]) if live_bbox is not None else (-1e9, 1e9, -1e9, 1e9)
+    stem_vert_n = collections.defaultdict(list)
+    for s in stems:
+        if s == "Floor_Slab":
+            continue
+        bm_s = stem_bms[s]; b0 = bboxes[s]
+        for os_ in stems:
+            if s == os_ or (os_ != "Floor_Slab" and s <= os_):
+                continue
+            ob = bboxes[os_]
+            if not (b0[1] + 0.015 >= ob[0] and b0[0] - 0.015 <= ob[1] and
+                    b0[3] + 0.015 >= ob[2] and b0[2] - 0.015 <= ob[3] and
+                    b0[5] + 0.015 >= ob[4] and b0[4] - 0.015 <= ob[5]):
+                continue
+            obvh = bvhs[os_]
+            for f in bm_s.faces:
+                if f.calc_area() < 1e-5:
+                    continue
+                if os_ == "Floor_Slab" and abs(f.normal.z) >= 0.3:
+                    continue
+                c = f.calc_center_median()
+                loc, onorm, idx, dist = obvh.find_nearest(c, 0.015)
+                if idx is None or onorm.dot(f.normal) > -0.98:
+                    continue
+                sdist = (loc - c).dot(f.normal)
+                if -0.002 <= sdist <= 0.013:
+                    amt = max(0.002, sdist + 0.002)
+                    ax = 0 if (abs(f.normal.x) >= abs(f.normal.y) and abs(f.normal.x) >= abs(f.normal.z)) else (1 if abs(f.normal.y) >= abs(f.normal.z) else 2)
+                    if ax == 0 and any(v.co.x <= lx0 + 0.02 or v.co.x >= lx1 - 0.02 for v in f.verts):
+                        continue
+                    if ax == 1 and any(v.co.y <= ly0 + 0.02 or v.co.y >= ly1 - 0.02 for v in f.verts):
+                        continue
+                    if ax == 2 and any(v.co.z <= z_min + 0.02 or v.co.z >= z_max - 0.02 for v in f.verts):
+                        continue
+                    for v in f.verts:
+                        stem_vert_n[(s, v.index)].append((f.normal.copy(), amt))
+    pushed = 0
+    for s, bm_s in stem_bms.items():
+        bm_s.verts.ensure_lookup_table()
+    for (s, vi), lst in stem_vert_n.items():
+        uniq = []  # list of (normal, max_amt)
+        for nn, amt in lst:
+            matched = False
+            for idx_u, (un, uamt) in enumerate(uniq):
+                if nn.dot(un) > 0.95:
+                    if amt > uamt:
+                        uniq[idx_u] = (un, amt)
+                    matched = True
+                    break
+            if not matched:
+                uniq.append((nn, amt))
+        if len(uniq) == 1:
+            stem_bms[s].verts[vi].co += uniq[0][0] * uniq[0][1]
+            pushed += 1
+        elif len(uniq) <= 3 and all(abs(uniq[i][0].dot(uniq[j][0])) < 0.15 for i in range(len(uniq)) for j in range(i + 1, len(uniq))):
+            for un, uamt in uniq:
+                stem_bms[s].verts[vi].co += un * uamt
+            pushed += 1
+    print(f"MAIN_{fl}: stem_push_verts={pushed}")
+
+    # Build stem objects with Floor_Slab FIRST as clean positive accumulator
+    st_objs = []
+    for s in stems:
+        bm_s = stem_bms[s]
+        bmesh.ops.recalc_face_normals(bm_s, faces=bm_s.faces)
+        me = bpy.data.meshes.new(s + "_p")
+        for cm in canon_mats:
+            me.materials.append(cm)
+        bm_s.to_mesh(me); bm_s.free()
+        o = bpy.data.objects.new(s + "_p", me)
+        bpy.context.scene.collection.objects.link(o)
+        st_objs.append(o)
+    st_objs.sort(key=lambda o: (0 if o.name == "Floor_Slab_p" else 1, o.name))
+    pool = []
+    if st_objs:
+        acc = st_objs[0]
+        for other in st_objs[1:]:
+            try:
+                acc = bool_union_pair(acc, other, "MANIFOLD")
+            except Exception:
+                bool_fails += 1
+                pool.append(other)
+        pool.insert(0, acc)
+    print(f"  STEM_UNION remaining={len(pool)} fails={bool_fails}")
+
+    # Fold dirty nodes onto unioned shell with EXACT solver (use_self=False first)
     if pool and dirty_nodes:
         main_acc = pool[0]
         for dn in dirty_nodes:
             try:
-                main_acc = bool_union_pair(main_acc, dn, "MANIFOLD")
+                main_acc = bool_union_pair(main_acc, dn, "EXACT", use_self=False, use_hole_tolerant=False)
             except Exception:
-                try:
-                    main_acc = bool_union_pair(main_acc, dn, "EXACT")
-                except Exception:
-                    bool_fails += 1
-                    pool.append(dn)
+                bool_fails += 1
+                pool.append(dn)
         pool[0] = main_acc
     else:
         pool.extend(dirty_nodes)
@@ -544,21 +1067,48 @@ def main():
     b_obj = bpy.context.view_layer.objects.active
     b_obj.name = f"MAIN_{fl}_Building"
 
-    # Weld seam splits, fill tiny pinholes, BEAUTY triangulate, collapse zero-area slivers (NO blind face deletion!)
+    # Topology-preserving clean: NEVER run remove_doubles/dissolve_degenerate after MANIFOLD union!
     bm = bmesh.new(); bm.from_mesh(b_obj.data)
-    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=5e-4)
-    open_e = [e for e in bm.edges if len(e.link_faces) == 1]
-    if open_e:
-        bmesh.ops.holes_fill(bm, edges=open_e, sides=12)
-    bmesh.ops.triangulate(bm, faces=bm.faces, quad_method="BEAUTY", ngon_method="BEAUTY")
-    bmesh.ops.dissolve_degenerate(bm, dist=2e-4, edges=list(bm.edges))
+    op_pre = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+    nm_pre = sum(1 for e in bm.edges if len(e.link_faces) >= 3)
+    za_pre = sum(1 for f in bm.faces if f.calc_area() < 1e-6)
+    print(f"  PRE_CLEAN f={len(bm.faces)} op={op_pre} nm={nm_pre} za={za_pre}")
+    bmesh.ops.triangulate(bm, faces=bm.faces, quad_method="BEAUTY", ngon_method="EAR_CLIP")
+    cav_n, cav_f = drop_neg_cavities(bm)
+    if cav_n:
+        print(f"  DROPPED_NEG_CAVITIES={cav_n} faces={cav_f}")
     ref_bb = get_bbox(bm)
-    bm, za_rm = collapse_za_safe(bm, ref_bb)
+    bm, link_rm = collapse_short_edges_link_safe(bm, ref_bb, max_len=0.015, min_dot=0.95)
+    ref_vol = bm.calc_volume(signed=True)
+    bm, za_rm = collapse_za_safe(bm, ref_bb, ref_vol, area_thr=1e-6, max_len=10.0, max_iters=500)
+    bm, sliv_rm = collapse_za_safe(bm, ref_bb, ref_vol, area_thr=2e-4, max_len=0.015, max_iters=200)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.normal_update()
+    op_post = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+    nm_post = sum(1 for e in bm.edges if len(e.link_faces) >= 3)
+    za_post = sum(1 for f in bm.faces if f.calc_area() < 1e-6)
+    print(f"  POST_CLEAN f={len(bm.faces)} op={op_post} nm={nm_post} za={za_post} link_rm={link_rm} za_rm={za_rm} sliv_rm={sliv_rm}")
+    # Refine material indices by projecting onto RGB-classified live BVH (preserves ceilings as slot 2)
+    if bvh_live is not None:
+        proj_hits = 0
+        for f in bm.faces:
+            c = f.calc_center_median()
+            n = f.normal
+            if n.z < -0.9 and c.z > z_min + 0.5:
+                f.material_index = 2
+                continue
+            loc, norm, idx, dist = bvh_live.find_nearest(c, 0.08)
+            if idx is not None and abs(n.dot(live_f_n[idx])) > 0.7 and live_f_mi[idx] != 5:
+                f.material_index = live_f_mi[idx]
+                proj_hits += 1
+        print(f"  LIVE_MAT_PROJ hits={proj_hits}/{len(bm.faces)}")
     bm.to_mesh(b_obj.data); bm.free()
     print(f"  CLEAN za_rm={za_rm}")
     apply_planar_uv(b_obj.data, 1.0)
     used_mats = compact_unused_slots(b_obj)
+    if op_post > 0 or nm_post > 0:
+        b_obj.data.validate(verbose=False)
+    assert len(b_obj.modifiers) == 0, f"Unapplied modifiers before save on {b_obj.name}: {[m.name for m in b_obj.modifiers]}"
 
     # Save & export B (3D_MODEL_ONLY)
     b_blend = out_dir / f"MAIN_{fl}_B_3D_MODEL.blend"

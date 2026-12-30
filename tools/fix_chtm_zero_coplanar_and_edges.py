@@ -769,16 +769,30 @@ def _place_apex_best(bm, apex_vert, base_co, off_dir, tang):
     return best_sc if best_sc is not None else 0
 
 
-def _run_rule_k_pass(bm, poke_apex_verts, max_iters=8):
-    """Rule K poke-pyramid pass with local-collision-tested candidate placement (NO ref-poking!)."""
+def _run_rule_k_pass(bm, poke_apex_verts, max_iters=8, max_entry_hits=250):
+    """Rule K poke-pyramid pass with local-collision-tested candidate placement (NO ref-poking!).
+
+    Includes monotonic hit-count rollback guard and structural bailout (>max_entry_hits)
+    to prevent runaway poke explosions on un-repaired upstream cracks/thin shells.
+    """
+    bm.faces.ensure_lookup_table()
+    bm.normal_update()
+    entry_hits = _find_5pt_hits(bm)
+    if len(entry_hits) > max_entry_hits:
+        print(
+            f"RULE_K_BAILOUT: {len(entry_hits)} hits > {max_entry_hits} limit "
+            f"(fix upstream cracks/thin shells before Rule K poking)"
+        )
+        return bm, 0, 0
     pokes = 0
     shifts = 0
-    for _ in range(max_iters):
+    for it in range(max_iters):
         bm.faces.ensure_lookup_table()
         bm.normal_update()
-        hits = _find_5pt_hits(bm)
+        hits = entry_hits if it == 0 else _find_5pt_hits(bm)
         if not hits:
             break
+        prev_hits = len(hits)
         seen = set()
         todo = []
         for fi, gi, kind, dp, area, garea, c, n in sorted(hits, key=lambda h: (h[4], h[3])):
@@ -802,6 +816,9 @@ def _run_rule_k_pass(bm, poke_apex_verts, max_iters=8):
             seen.add(gi)
         if not todo:
             break
+        iter_bak = bm.copy()
+        iter_pokes = 0
+        iter_shifts = 0
         for tf, ref, off_dir in todo:
             if not tf.is_valid:
                 continue
@@ -814,16 +831,29 @@ def _run_rule_k_pass(bm, poke_apex_verts, max_iters=8):
                 base_co = sum(ring_vs, Vector()) / len(ring_vs) if ring_vs else existing_apex.co.copy()
                 _place_apex_best(bm, existing_apex, base_co, off_dir, tang)
                 poke_apex_verts[existing_apex] = poke_apex_verts[existing_apex] + 1
-                shifts += 1
+                iter_shifts += 1
             else:
                 base_co = tf.calc_center_median().copy()
                 res = bmesh.ops.poke(bm, faces=[tf])
                 for v in res.get("verts", []):
                     _place_apex_best(bm, v, base_co, off_dir, tang)
                     poke_apex_verts[v] = 0
-                pokes += 1
+                iter_pokes += 1
         bm.normal_update()
-    return pokes, shifts
+        after_hits = len(_find_5pt_hits(bm))
+        if after_hits >= prev_hits:
+            print(
+                f"RULE_K_ROLLBACK iter={it}: hits {prev_hits} -> {after_hits} (non-monotonic); "
+                f"restoring previous mesh state and stopping"
+            )
+            bm.free()
+            bm = iter_bak
+            poke_apex_verts.clear()
+            break
+        iter_bak.free()
+        pokes += iter_pokes
+        shifts += iter_shifts
+    return bm, pokes, shifts
 
 
 def _clean_zero_dist_opp_pairs_and_slivers(obj, max_iters=6):
@@ -834,8 +864,15 @@ def _clean_zero_dist_opp_pairs_and_slivers(obj, max_iters=6):
     stats = {"rule_p_del": 0, "collinear_elim": 0, "rule_k_poke": 0, "rule_k_apex_shift": 0, "final_za_elim": 0}
     bm = bmesh.new()
     bm.from_mesh(obj.data)
+    oe_base_init = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+    bm_init_bak = bm.copy()
     bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=5e-4)
     bmesh.ops.dissolve_degenerate(bm, edges=bm.edges, dist=5e-4)
+    if sum(1 for e in bm.edges if len(e.link_faces) == 1) > oe_base_init:
+        bm.free()
+        bm = bm_init_bak
+    else:
+        bm_init_bak.free()
 
     # Pass A — Rule P (batched manifold-safe internal patch delete, up to 3 iters)
     for _ in range(3):
@@ -898,7 +935,7 @@ def _clean_zero_dist_opp_pairs_and_slivers(obj, max_iters=6):
 
     # Pass C — Rule K (poke-pyramid inward/away indent, max_iters=6, dict tracks shift counts)
     poke_apex_verts = {}
-    stats["rule_k_poke"], stats["rule_k_apex_shift"] = _run_rule_k_pass(bm, poke_apex_verts, max_iters=max_iters)
+    bm, stats["rule_k_poke"], stats["rule_k_apex_shift"] = _run_rule_k_pass(bm, poke_apex_verts, max_iters=max_iters)
 
     # Pass D — Final zero-area collinear cleanup
     bm, stats["final_za_elim"] = _elim_collinear_tris(bm, max_ops=30, zero_area_only=True)

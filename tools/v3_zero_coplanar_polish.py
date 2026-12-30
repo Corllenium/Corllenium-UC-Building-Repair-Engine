@@ -39,7 +39,8 @@ def parse_args():
     argv = argv[argv.index("--") + 1 :] if "--" in argv else []
     ap = argparse.ArgumentParser()
     ap.add_argument("--building", required=True, help="Building code, e.g. CHTM, MAIN, EDS")
-    ap.add_argument("--gold-root", required=True, help="Organized gold output root directory")
+    ap.add_argument("--gold-root", default="", help="Organized gold output root directory (optional when --in-dir is set)")
+    ap.add_argument("--in-dir", default="", help="Optional flat input staging dir containing Floor_<FL>/<BLD>_<FL>_{A_FULL_FLOOR,B_3D_MODEL}.blend")
     ap.add_argument("--stage-dir", required=True, help="Isolated staging output directory")
     ap.add_argument("--floors", required=True, help="Comma-separated floor codes, e.g. 4F,5F,6F")
     ap.add_argument("--strict", action="store_true", help="Fail if GLB is not 0/0/0/0")
@@ -126,15 +127,22 @@ def process_variant(blend_path, out_blend, bld, fl, is_a, max_iters=6, strict=Fa
 def main():
     args = parse_args()
     bld = args.building.strip().upper()
-    gold_root = pathlib.Path(args.gold_root)
+    if not args.in_dir and not args.gold_root:
+        raise RuntimeError("Either --gold-root or --in-dir must be provided")
+    gold_root = pathlib.Path(args.gold_root) if args.gold_root else None
+    in_dir = pathlib.Path(args.in_dir) if args.in_dir else None
     stage_dir = pathlib.Path(args.stage_dir)
     stage_dir.mkdir(parents=True, exist_ok=True)
     floors = [f.strip() for f in args.floors.split(",") if f.strip()]
 
     results = []
     for fl in floors:
-        src_a = gold_root / "A_WITH_FULL_FLOOR_UNDER_WALLS" / f"Floor_{fl}" / f"{bld}_{fl}_A_FULL_FLOOR.blend"
-        src_b = gold_root / "B_3D_MODEL_ONLY" / f"Floor_{fl}" / f"{bld}_{fl}_B_3D_MODEL.blend"
+        if in_dir is not None:
+            src_a = in_dir / f"Floor_{fl}" / f"{bld}_{fl}_A_FULL_FLOOR.blend"
+            src_b = in_dir / f"Floor_{fl}" / f"{bld}_{fl}_B_3D_MODEL.blend"
+        else:
+            src_a = gold_root / "A_WITH_FULL_FLOOR_UNDER_WALLS" / f"Floor_{fl}" / f"{bld}_{fl}_A_FULL_FLOOR.blend"
+            src_b = gold_root / "B_3D_MODEL_ONLY" / f"Floor_{fl}" / f"{bld}_{fl}_B_3D_MODEL.blend"
         dst_a = stage_dir / f"Floor_{fl}" / f"{bld}_{fl}_A_FULL_FLOOR.blend"
         dst_b = stage_dir / f"Floor_{fl}" / f"{bld}_{fl}_B_3D_MODEL.blend"
         ra = process_variant(src_a, dst_a, bld, fl, True, max_iters=args.max_iters, strict=False)
