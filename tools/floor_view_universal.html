@@ -1,0 +1,610 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>UC Building Gold V3 · Per-Floor 3D Inspector &amp; QA Report</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  :root {
+    --bg:#07111f; --panel:#0d182a; --hdr:#101c2e; --border:#253a54;
+    --text:#e4eef8; --muted:#97aec7; --accent:#38c7ef; --good:#34d399; --warn:#fbbf24; --bad:#fb7185;
+  }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.35 "Segoe UI",-apple-system,Roboto,sans-serif; overflow:hidden; }
+  .app { display:grid; grid-template-columns:minmax(0,1fr) 440px; grid-template-rows:48px 1fr; height:100vh; }
+  header { grid-column:1/-1; background:var(--hdr); border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; padding:0 10px; gap:6px; white-space:nowrap; overflow:hidden; }
+  .brand { display:flex; align-items:center; gap:6px; font-weight:700; font-size:12.5px; white-space:nowrap; flex-shrink:0; }
+  .pill { font-size:10px; padding:2px 7px; border-radius:99px; background:#0b2c22; color:var(--good); border:1px solid #1d5b46; font-weight:600; }
+  .pill.warn { background:#2e220a; color:#fcd34d; border-color:#785012; }
+  .btns { display:flex; gap:3px; align-items:center; flex-wrap:nowrap; }
+  button, select {
+    background:#16253b; color:var(--text); border:1px solid #304968;
+    border-radius:5px; padding:3px 7px; font-size:11px; font-weight:600; cursor:pointer; font-family:inherit; white-space:nowrap;
+  }
+  button:hover, select:hover { background:#1f3552; border-color:#4b719c; }
+  button.active { background:#0b4259; border-color:var(--accent); color:#8eeaff; }
+  a.navlink { color:#7dd3fc; font-size:11px; text-decoration:none; padding:3px 7px; border:1px solid #244663; border-radius:5px; background:#0d2133; }
+  a.navlink:hover { border-color:var(--accent); }
+  .viewer { display:flex; flex-direction:column; position:relative; overflow:hidden; min-width:0; }
+  .stage { flex:1; display:grid; grid-template-columns:1fr 1fr; position:relative; overflow:hidden; min-height:0; }
+  .stage.single { grid-template-columns:1fr; }
+  .vp { position:relative; width:100%; height:100%; overflow:hidden; min-width:0; }
+  .vp + .vp { border-left:1px solid var(--border); }
+  .vplbl {
+    position:absolute; top:9px; left:9px; z-index:5; pointer-events:none;
+    background:rgba(7,17,31,0.88); border:1px solid var(--border); border-radius:6px;
+    padding:4px 9px; font-size:11.5px; font-weight:700; display:flex; align-items:center; gap:7px;
+  }
+  .vplbl small { font-weight:500; color:var(--muted); font-size:10.5px; }
+  .inspect-bar { height:40px; background:#0a1524; border-top:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; padding:0 12px; gap:8px; font-size:11.5px; }
+  .inspect-bar .grp { display:flex; align-items:center; gap:6px; }
+  .coords { font-family:Consolas,monospace; color:#93c5fd; font-size:11px; }
+  aside { background:var(--panel); border-left:1px solid var(--border); display:flex; flex-direction:column; min-height:0; overflow:hidden; }
+  .side-top { padding:8px 10px; border-bottom:1px solid var(--border); background:#0a1524; display:flex; flex-direction:column; gap:7px; }
+  .side-title { display:flex; align-items:center; justify-content:space-between; gap:6px; }
+  .side-title h2 { margin:0; font-size:13px; }
+  .ctrl-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:11.5px; }
+  .ctrl-row label { display:flex; align-items:center; gap:4px; cursor:pointer; color:#d5e4f5; }
+  .unity-bar { display:grid; grid-template-columns:repeat(4,1fr); gap:4px; font-size:10px; background:#0c1c2e; border:1px solid #1f3c56; border-radius:6px; padding:5px 7px; text-align:center; }
+  .unity-bar b { display:block; font-size:11.5px; color:var(--good); font-variant-numeric:tabular-nums; }
+  .unity-bar b.warn { color:var(--warn); }
+  .unity-bar span { color:var(--muted); }
+  .qa-card { padding:8px 10px; border-bottom:1px solid var(--border); background:#091423; font-size:11.5px; display:flex; flex-direction:column; gap:5px; }
+  .qa-hdr { display:flex; align-items:center; justify-content:space-between; gap:6px; }
+  .qa-badge { font-size:10px; padding:2px 8px; border-radius:99px; font-weight:700; white-space:nowrap; }
+  .qa-badge.approved { background:#0b2c22; color:#34d399; border:1px solid #1d5b46; }
+  .qa-badge.retry { background:#3a1620; color:#fb7185; border:1px solid #881337; }
+  .qa-badge.blocked { background:#3a1620; color:#fca5a5; border:1px solid #991b1b; }
+  .qa-badge.pending { background:#182233; color:#9db1c8; border:1px solid #2d3f58; }
+  .qa-sum { color:#c7d9ec; font-size:11px; line-height:1.35; }
+  .qa-defs { margin:2px 0 0 14px; padding:0; color:#fda4af; font-size:10.5px; line-height:1.3; max-height:84px; overflow-y:auto; }
+  .qa-btn { display:inline-block; align-self:flex-start; text-decoration:none; font-size:11px; font-weight:700; color:#7dd3fc; border:1px solid #26507d; background:#0e2036; padding:3px 9px; border-radius:6px; }
+  .qa-btn:hover { border-color:var(--accent); color:#fff; }
+  .table-wrap { flex:1; overflow-y:auto; min-height:0; }
+  table { width:100%; border-collapse:collapse; font-size:11.5px; }
+  thead th { position:sticky; top:0; z-index:4; background:#081323; color:#b2c8de; font-size:10.5px; font-weight:700; padding:6px 5px; border-bottom:1px solid var(--border); text-align:right; }
+  thead th:first-child { text-align:left; padding-left:9px; }
+  tr.grp-hdr td { background:#0f1d31; color:#8ec2e6; font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:.6px; padding:5px 9px; border-top:1px solid #294260; border-bottom:1px solid #1c2e45; }
+  tr.frow { border-bottom:1px solid #1a2a3f; }
+  tr.frow:hover { background:rgba(56,199,239,0.06); }
+  tr.frow.on { background:rgba(25,58,86,0.65); }
+  tr.frow td { padding:3px 4px; text-align:right; vertical-align:middle; }
+  tr.frow td:first-child { text-align:left; padding-left:9px; }
+  .flbl { display:flex; align-items:center; gap:6px; cursor:pointer; }
+  .flbl input { margin:0; accent-color:var(--accent); cursor:pointer; width:13px; height:13px; flex-shrink:0; }
+  .flbl input:disabled { opacity:.3; cursor:not-allowed; }
+  .dot { width:8px; height:8px; border-radius:50%; flex-shrink:0; }
+  .fsub { display:block; font-size:9.5px; color:var(--muted); }
+  .cnt-btn { min-width:44px; padding:2px 5px; font:600 10.5px/1.3 Consolas,monospace; background:#0b2a3e; border:1px solid #21516e; color:#7de3ff; border-radius:4px; cursor:pointer; }
+  .cnt-btn.zero { background:transparent; border-color:transparent; color:#5b7490; cursor:default; }
+  .cnt-btn.good { background:#0c2d23; border-color:#1c5b46; color:#34d399; }
+  .cnt-btn.warn { background:#2e220a; border-color:#785012; color:#fcd34d; }
+  .cnt-btn.dash { background:transparent; border-color:transparent; color:#48607a; cursor:default; }
+  .side-foot { border-top:1px solid var(--border); background:#081323; padding:6px 10px; font-size:10px; color:var(--muted); display:flex; justify-content:space-between; gap:6px; font-family:Consolas,monospace; }
+  #loading { position:fixed; inset:0; background:rgba(7,17,31,0.92); z-index:50; display:flex; flex-direction:column; gap:10px; align-items:center; justify-content:center; font-size:13.5px; }
+  .spinner { width:26px; height:26px; border:3px solid #263e59; border-top-color:var(--accent); border-radius:50%; animation:sp .7s linear infinite; }
+  @keyframes sp { to { transform:rotate(360deg); } }
+</style>
+<script type="importmap">
+{ "imports": { "three":"../viewer/vendor/build/three.module.js", "three/addons/":"../viewer/vendor/examples/jsm/" } }
+</script>
+</head>
+<body>
+<div id="loading"><div class="spinner"></div><div id="load-msg">Loading floor...</div></div>
+<div class="app">
+  <header>
+    <div class="brand">
+      <span id="hdr-title">CHTM</span>
+      <span class="pill" id="hdr-gate">A: Map · B: Nav</span>
+      <a class="navlink" id="lnk-hub" href="./index.html">← Building Hub</a>
+      <select id="sel-floor" title="Jump to floor"></select>
+    </div>
+    <div class="btns">
+      <button id="m-abgold" class="active">A vs B</button>
+      <button id="m-origa">Orig/A</button>
+      <button id="m-origb">Orig/B</button>
+      <button id="m-a">A Only</button>
+      <button id="m-b">B Only</button>
+      <select id="sel-finish"><option value="tex">Textures</option><option value="clay">Clay</option><option value="uv">UV</option></select>
+      <button id="cam-iso">Iso</button>
+      <button id="cam-top">Top</button>
+      <button id="cam-under">Under</button>
+      <button id="cam-facade">Façade</button>
+      <button id="cam-wall">Seam</button>
+    </div>
+  </header>
+  <div class="viewer">
+    <main class="stage" id="stage">
+      <div class="vp" id="vp-l"><div class="vplbl" id="lbl-l">A · Mapping / Floorplan 3D</div></div>
+      <div class="vp" id="vp-r"><div class="vplbl" id="lbl-r">B · Indoor Navigation (Gold V3)</div></div>
+    </main>
+    <div class="inspect-bar">
+      <span id="inspect-help" style="color:var(--muted)">Click any colored count badge to zoom to a real spot on this floor. Drag to orbit · Scroll to zoom.</span>
+      <div class="grp" id="inspect-nav" style="display:none">
+        <b id="spot-title" style="color:#8eeaff"></b>
+        <button id="spot-prev">Prev</button>
+        <span id="spot-idx">1 / 1</span>
+        <button id="spot-next">Next</button>
+        <span class="coords" id="spot-pos"></span>
+        <button id="spot-wide">Whole floor</button>
+      </div>
+    </div>
+  </div>
+  <aside>
+    <div class="side-top">
+      <div class="side-title">
+        <h2>Error filters <span id="sub-floor" style="font-size:10.5px;font-weight:500;color:var(--muted)"></span></h2>
+        <button id="btn-clear" style="padding:2px 8px;font-size:10.5px">Clear filters</button>
+      </div>
+      <div class="unity-bar">
+        <div><b id="kpi-mats">-</b><span>Mat slots</span></div>
+        <div><b id="kpi-open">-</b><span>Open / Cracks</span></div>
+        <div><b id="kpi-zf">-</b><span>Zero-A / Z-Fight</span></div>
+        <div><b id="kpi-wl">-</b><span>Wire / Loose</span></div>
+      </div>
+      <div class="ctrl-row">
+        <label><input type="checkbox" id="chk-outline" /> Outline</label>
+        <label><input type="checkbox" id="chk-isolate" /> Isolate</label>
+        <label><input type="checkbox" id="chk-xray" /> X-ray</label>
+        <label><input type="checkbox" id="chk-cull" checked title="Matches real Unity FrontSide rendering (prevents DoubleSide 0mm opposing-face Z-fighting)" /> Unity FrontSide</label>
+        <label><input type="checkbox" id="chk-blink" /> Blink</label>
+      </div>
+    </div>
+    <div class="qa-card" id="qa-card">
+      <div class="qa-hdr">
+        <b style="font-size:11.5px;color:#e4eef8">Independent Floor QA</b>
+        <span class="qa-badge pending" id="qa-badge">PENDING</span>
+      </div>
+      <div class="qa-sum" id="qa-sum">Loading QA verdict...</div>
+      <ul class="qa-defs" id="qa-defs" style="display:none"></ul>
+      <a class="qa-btn" id="qa-report-btn" href="#" target="_blank" style="display:none">Open Full QA Visual Report →</a>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Show on all</th>
+            <th style="width:54px">Orig</th>
+            <th style="width:60px">A · Map</th>
+            <th style="width:58px">B · Nav</th>
+          </tr>
+        </thead>
+        <tbody id="filter-tbody"></tbody>
+      </table>
+    </div>
+    <div class="side-foot" id="side-foot">
+      <span>SHA256 loading...</span>
+      <a id="lnk-json" href="#" target="_blank" style="color:#7dd3fc;text-decoration:none">checklist.json</a>
+    </div>
+  </aside>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const BLD_FLOORS = {
+  CHTM: ['1B','2B','3B','4B','4F','5F','6F','7F','8F','9F','9M','RF'],
+  MAIN: ['01','02','03','04','05','06','07','08'],
+  GYM:  ['1F','2F','3F','4F','5F'],
+  PE:   ['1F','2F','3F','4F','5F','6F'],
+  ARCHI:['1F','2F','3F','4F','5F','6F','7F','STAIRS'],
+  BRS:  ['GF','GAME01','2F','3F','4F','5F','6F','7F','8F','9F','10F','12F'],
+  EDS:  ['1F','2F','3F','4F','5F','6F','7F','8F','9F','9M','RF'],
+};
+const BLD_REF = { CHTM:'4F', MAIN:'04', GYM:'1F', PE:'3F', ARCHI:'4F', BRS:'GF', EDS:'4F' };
+const params = new URLSearchParams(location.search);
+const inferredBld = (location.pathname.match(/([A-Z_]+)_ORGANIZED_GOLD_OUTPUT/i) || [])[1];
+const BLD = (params.get('bld') || inferredBld || 'MAIN').toUpperCase();
+const ALL_FLOORS = BLD_FLOORS[BLD] || ['01','02','03','04','05','06','07','08'];
+const REF_FL = BLD_REF[BLD] || ALL_FLOORS[0];
+const FL = (params.get('floor') || REF_FL).toUpperCase();
+const VQ = '?t=' + Date.now();
+
+// 4F now renders directly in floor_view.html using polished R2 BVH 0/0 GLBs (legacy chtm4f_inspector kept read-only)
+
+document.title = `${BLD} ${FL} · Engine V3 Gold & QA Report`;
+document.getElementById('hdr-title').textContent = `${BLD} ${FL}${FL===REF_FL?'★':''} V3`;
+document.getElementById('sub-floor').textContent = `(${BLD} ${FL} · Engine V3 Gold)`;
+document.getElementById('load-msg').textContent = `Loading ${BLD} ${FL} (A · Map, B · Nav, Orig)...`;
+document.getElementById('lnk-json').href = `./viewer_data/${FL}/checklist.json`;
+document.getElementById('lnk-hub').textContent = `← All ${ALL_FLOORS.length}`;
+
+const selFl = document.getElementById('sel-floor');
+ALL_FLOORS.forEach(f => {
+  const op = document.createElement('option');
+  op.value = f; op.textContent = f === REF_FL ? `${f} ★ Ref` : f;
+  if (f === FL) op.selected = true;
+  selFl.appendChild(op);
+});
+selFl.onchange = () => {
+  location.href = `./floor_view.html?bld=${BLD}&floor=${selFl.value}&v=4`;
+};
+
+const GROUPS = [
+  { name: 'Surface checks', rows: [
+    { id:'cracks',          label:'Cracks',                       color:'#ec4899', type:'zero' },
+    { id:'open_edges',      label:'Export open edges',            sub:'Live emerald ribbons — click to zoom', color:'#10de9c', isEdge:true, type:'zero', ov:'ov_B_open_edges.glb' },
+    { id:'blender_open',    label:'Blender open edges',           color:'#22d3ee', type:'zero' },
+    { id:'coplanar_zfight', label:'Coplanar Z-fight overlaps',    sub:'Live red highlights — click to zoom', color:'#ff404d', type:'zero', ov:'ov_B_zfight.glb' },
+    { id:'flicker_diff',    label:'Flicker · different finishes', color:'#ff404d', type:'zero' },
+    { id:'flicker_same',    label:'Flicker · same finish',        color:'#ff9826', type:'zero' },
+    { id:'zfight_rm',       label:'Z-Fight skirts rm (A)',        color:'#ff8c0d', type:'good' },
+    { id:'reversed',        label:'Reversed faces',               color:'#b97cff', type:'cull' },
+    { id:'zero_area',       label:'Zero-area slivers',            color:'#f43f5e', type:'zero' },
+    { id:'wire_edges',      label:'Wire edges',                   color:'#eab308', type:'zero' },
+    { id:'loose',           label:'Loose vertices',               color:'#ffe24d', type:'zero' },
+  ]},
+  { name: 'Coverage', rows: [
+    { id:'under_wall_ok',   label:'A under-wall flooring sheet',  sub:'Required for Unity Map / Floorplan display', color:'#44edd2', type:'bool' },
+    { id:'bbox_drift_mm',   label:'BBox drift (mm)',              color:'#38bdf8', type:'zero' },
+    { id:'broken_uv_sum',   label:'Broken UVs (zero/col/str)',    color:'#f97316', type:'zero' },
+  ]},
+  { name: 'Panel edges (live overlays)', rows: [
+    { id:'flat_splits',     label:'Flat surface splits',          sub:'Coplanar mat borders + hole bridges', color:'#ffb450', isEdge:true, ov:'ov_B_flat_splits.glb' },
+    { id:'diagonals',       label:'Coplanar diagonals',           sub:'True coplanar 2-face diagonals only', color:'#ff662b', isEdge:true, ov:'ov_B_diagonals.glb' },
+    { id:'edges_3plus',     label:'Edges shared by 3+ faces',     color:'#ff7094', isEdge:true, ov:'ov_B_3plus_edges.glb' },
+  ]},
+  { name: 'Unity Mobile & Lag-Fix Checklist (v1.0.7)', rows: [
+    { id:'umr_col_tris',    label:'_COL proxy tris (≤5k)',        sub:'Stops PhysX overload — separate from visual mesh', color:'#38bdf8', type:'good' },
+    { id:'umr_col_slivers', label:'_COL slivers < 5 cm²',         sub:'Kills +42m kick & 30 Hz VoidNet freeze loop', color:'#10de9c', type:'zero' },
+    { id:'umr_wall_solid',  label:'Solid walls & outward _COL',   sub:'Stops wall-passing teleports (open=0, ≥0.20m)', color:'#34d399', type:'bool' },
+    { id:'umr_mat_parity',  label:'Material index mismatches',    sub:'foreach_set parity — kills white-texture wipe', color:'#a78bfa', type:'zero' },
+    { id:'umr_out_tokens',  label:'Outdoor tokens on indoor',     sub:'No sidewalk/road/grass/water — fixes FloorDetector', color:'#22d3ee', type:'zero' },
+    { id:'umr_drift_m',     label:'World-origin drift (m)',       sub:'0.000m lock + isReadable=0, meshComp=2, autoLOD=1', color:'#38c7ef', type:'zero' },
+    { id:'umr_boot_excl',   label:'A excluded from boot scene',   sub:'Lazy-loaded in Resources/MapShowcaseV2 (1.1MB swap)', color:'#44edd2', type:'bool' },
+    { id:'umr_gate',        label:'Unity Mobile 7-Gate Ready',    sub:'See Stage-2 C_COMBINED_BUILDING/combined_report.html', color:'#34d399', type:'bool' },
+  ]},
+  { name: 'Reference layers', rows: [
+    { id:'mats_after',      label:'Material slots (deduped)',     color:'#34d399', type:'good' },
+    { id:'editable_edges',  label:'All editable edges',           color:'#63dae3', isEdge:true, ov:'ov_B_editable_edges.glb' },
+    { id:'render_edges',    label:'Render triangle edges',        sub:'GPU triangles (turn OFF to declutter)', color:'#afabff', isEdge:true, ov:'ov_B_render_edges.glb' },
+    { id:'tris',            label:'Total triangles',              color:'#94a3b8' },
+  ]},
+];
+const ALL_ROWS = GROUPS.flatMap(g => g.rows);
+const ROW_MAP = Object.fromEntries(ALL_ROWS.map(r => [r.id, r]));
+
+function makeCheckerTex() {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 256;
+  const ctx = c.getContext('2d');
+  for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+    ctx.fillStyle = (x + y) % 2 ? '#1e293b' : '#cbd5e1';
+    ctx.fillRect(x * 32, y * 32, 32, 32);
+    ctx.strokeStyle = '#38bdf8'; ctx.strokeRect(x * 32 + 1, y * 32 + 1, 30, 30);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.NearestFilter; t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const uvCheckerMat = new THREE.MeshStandardMaterial({ map: makeCheckerTex(), roughness:0.75, side:THREE.DoubleSide });
+const clayMat = new THREE.MeshStandardMaterial({ color:0xc4cdd8, roughness:0.82, side:THREE.DoubleSide });
+
+function makeEng(el) {
+  const sc = new THREE.Scene(); sc.background = new THREE.Color(0x07111f);
+  const cam = new THREE.PerspectiveCamera(40, Math.max(1, el.clientWidth) / Math.max(1, el.clientHeight), 0.1, 400);
+  cam.position.set(34, 32, 36);
+  const ren = new THREE.WebGLRenderer({ antialias:true, preserveDrawingBuffer:true });
+  ren.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  ren.setSize(el.clientWidth, el.clientHeight);
+  ren.outputColorSpace = THREE.SRGBColorSpace;
+  ren.toneMapping = THREE.ACESFilmicToneMapping;
+  ren.toneMappingExposure = 1.06;
+  el.appendChild(ren.domElement);
+  const ctl = new OrbitControls(cam, ren.domElement);
+  ctl.enableDamping = true; ctl.target.set(0, 2.0, 0); ctl.update();
+  sc.add(new THREE.HemisphereLight(0xeef6ff, 0x6b7f99, 1.15));
+  const d1 = new THREE.DirectionalLight(0xffffff, 1.1); d1.position.set(35, 65, 35); sc.add(d1);
+  const d2 = new THREE.DirectionalLight(0x9ec5fe, 0.65); d2.position.set(-40, 25, -35); sc.add(d2);
+  const d3 = new THREE.DirectionalLight(0xdbeafe, 0.72); d3.position.set(10, -55, -15); sc.add(d3);
+  const grid = new THREE.GridHelper(64, 32, 0x243850, 0x121d2b); grid.position.y = -0.08; sc.add(grid);
+  return { el, sc, cam, ren, ctl, grid };
+}
+const vpL = document.getElementById('vp-l'), vpR = document.getElementById('vp-r');
+const eL = makeEng(vpL), eR = makeEng(vpR);
+let sync = false;
+const bind = (a, b) => a.ctl.addEventListener('change', () => {
+  if (sync) return; sync = true;
+  b.cam.position.copy(a.cam.position); b.cam.quaternion.copy(a.cam.quaternion);
+  b.ctl.target.copy(a.ctl.target); b.ctl.update(); sync = false;
+});
+bind(eL, eR); bind(eR, eL);
+
+const loader = new GLTFLoader();
+const loadG = u => new Promise((res, rej) => loader.load(u, res, undefined, rej));
+const models = {}, ovCache = {}, ovLive = { L:{}, R:{} }, checked = {};
+let activeMode = 'abgold', chkData = null, spotState = null, blinkPhase = true, blinkTimer = null;
+
+function prepModel(root, maxAniso) {
+  const outlines = [];
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    o.userData.origMat = o.material;
+    (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => {
+      if (!m) return;
+      m.side = THREE.DoubleSide;
+      if (m.map) {
+        m.map.colorSpace = THREE.SRGBColorSpace;
+        m.map.wrapS = THREE.RepeatWrapping; m.map.wrapT = THREE.RepeatWrapping;
+        const iw = (m.map.image && (m.map.image.width || m.map.image.naturalWidth)) || 0;
+        const isPx = iw > 0 && iw <= 64;
+        m.map.magFilter = isPx ? THREE.NearestFilter : THREE.LinearFilter;
+        m.map.minFilter = THREE.LinearMipmapLinearFilter;
+        if (maxAniso) m.map.anisotropy = maxAniso;
+        m.map.needsUpdate = true;
+      }
+    });
+    const ln = new THREE.LineSegments(new THREE.EdgesGeometry(o.geometry, 25), new THREE.LineBasicMaterial({ color:0x38bdf8, transparent:true, opacity:0.32 }));
+    ln.visible = false; ln.userData.isOutline = true; o.add(ln); outlines.push(ln);
+  });
+  root.userData.outlines = outlines;
+}
+
+async function ensureOv(id) {
+  const r = ROW_MAP[id]; if (!r || !r.ov) return;
+  const u = `./viewer_data/${FL}/${r.ov}${VQ}`;
+  if (!ovCache[u]) {
+    try { ovCache[u] = (await loadG(u)).scene; }
+    catch { ovCache[u] = null; return; }
+  }
+  const tmpl = ovCache[u]; if (!tmpl) return;
+  for (const vpKey of ['L', 'R']) {
+    if (ovLive[vpKey][id]) { (vpKey==='L'?eL:eR).sc.remove(ovLive[vpKey][id]); delete ovLive[vpKey][id]; }
+    const cl = tmpl.clone(true);
+    cl.traverse(o => {
+      if (o.isMesh) {
+        o.userData.isOv = true;
+        o.material = new THREE.MeshBasicMaterial({
+          color: new THREE.Color(r.color), transparent: !r.isEdge, opacity: r.isEdge ? 1.0 : 0.78,
+          side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+        });
+      }
+    });
+    cl.visible = !!checked[id];
+    (vpKey==='L'?eL:eR).sc.add(cl);
+    ovLive[vpKey][id] = cl;
+  }
+}
+
+function applyDisplay() {
+  const finish = document.getElementById('sel-finish').value;
+  const outline = document.getElementById('chk-outline').checked;
+  const isolate = document.getElementById('chk-isolate').checked;
+  const xray = document.getElementById('chk-xray').checked;
+  const cull = document.getElementById('chk-cull').checked;
+  const anyOv = Object.values(checked).some(Boolean);
+  [eL.sc, eR.sc].forEach(sc => sc.traverse(o => {
+    if (o.userData.isOutline) { o.visible = outline && !isolate; return; }
+    if (o.isMesh && o.userData.origMat && !o.userData.isOv) {
+      o.visible = !(isolate && anyOv);
+      const bm = finish==='tex' ? o.userData.origMat : (finish==='clay' ? clayMat : uvCheckerMat);
+      o.material = bm;
+      (Array.isArray(bm)?bm:[bm]).forEach(m => { if (!m) return; m.side = cull?THREE.FrontSide:THREE.DoubleSide; m.transparent=xray; m.opacity=xray?0.28:1; m.depthWrite=!xray; m.needsUpdate=true; });
+    }
+  }));
+  ALL_ROWS.forEach(r => {
+    const on = !!checked[r.id];
+    const blinkOff = (r.id === 'coplanar_zfight' || r.id === 'open_edges') ? !blinkPhase : false;
+    if (ovLive.L[r.id]) ovLive.L[r.id].visible = on && !blinkOff;
+    if (ovLive.R[r.id]) ovLive.R[r.id].visible = on && !blinkOff;
+    const tr = document.getElementById('tr-'+r.id); if (tr) tr.classList.toggle('on', on);
+  });
+  Object.values(ovLive.L).concat(Object.values(ovLive.R)).forEach(obj => {
+    obj.traverse(o => { if (o.isMesh && o.material) { o.material.depthTest = !xray; o.material.needsUpdate = true; } });
+  });
+}
+
+function buildTable() {
+  const B = chkData.B, A = chkData.A, O = chkData.Orig;
+  const fMeta = chkData.files || {};
+  const uvObj = B.broken_uv || { zero_uv:0, collapsed:0, stretched:0 };
+  const uvSum = (uvObj.zero_uv||0) + (uvObj.collapsed||0) + (uvObj.stretched||0);
+  B.broken_uv_sum = uvSum; A.broken_uv_sum = uvSum; O.broken_uv_sum = null;
+  B.bbox_drift_mm = fMeta.B_drift_mm ?? B.bbox_drift_mm ?? 0; A.bbox_drift_mm = B.bbox_drift_mm; O.bbox_drift_mm = null;
+  A.under_wall_ok = fMeta.A_has_under_wall ? 1 : 0; B.under_wall_ok = null; O.under_wall_ok = null;
+
+  // Populate Unity Mobile & Lag-Fix Checklist (v1.0.7) from unity_mobile_ready receipt
+  const umr = chkData.unity_mobile_ready || null;
+  const umrNull = (k) => { A[k] = null; O[k] = null; };
+  ['umr_col_tris','umr_col_slivers','umr_wall_solid','umr_mat_parity','umr_out_tokens','umr_drift_m','umr_boot_excl','umr_gate'].forEach(umrNull);
+  if (umr) {
+    B.umr_col_tris    = umr.col_tris;
+    B.umr_col_slivers = umr.col_slivers_lt_5cm2;
+    B.umr_wall_solid  = umr.wall_thickness_min_m_ok ? 1 : 0;
+    B.umr_mat_parity  = umr.polygon_material_mismatches;
+    B.umr_out_tokens  = umr.indoor_outdoor_material_token_hits;
+    B.umr_drift_m     = Number(umr.world_origin_drift_m || 0);
+    B.umr_boot_excl   = (umr.unity_import_flags && umr.unity_import_flags.boot_scene_excluded_A) ? 1 : 0;
+    B.umr_gate        = umr.mobile_ready_gate === 'PASS' ? 1 : 0;
+  } else {
+    ['umr_col_tris','umr_col_slivers','umr_wall_solid','umr_mat_parity','umr_out_tokens','umr_drift_m','umr_boot_excl','umr_gate'].forEach(k => { B[k] = null; });
+  }
+
+  const gatePass = B.open_edges===0 && (B.coplanar_zfight||0)===0 && (B.zero_area||0)===0 && (B.wire_edges||0)===0 && (B.loose||0)===0 && uvSum===0 && fMeta.A_has_under_wall;
+  const gp = document.getElementById('hdr-gate');
+  gp.textContent = gatePass ? 'V3 GOLD PASS' : 'NEEDS FIX -> 0';
+  gp.classList.toggle('warn', !gatePass);
+
+  document.getElementById('kpi-mats').textContent = `${B.mats_after} / ${O.mats_after}`;
+  const kOpen = document.getElementById('kpi-open'); kOpen.textContent = `${B.open_edges} / ${B.cracks}`;
+  if (B.open_edges > 0) kOpen.classList.add('warn');
+  document.getElementById('kpi-zf').textContent = `${B.zero_area} / ${B.coplanar_zfight||0}`;
+  if ((B.zero_area||0) > 0 || (B.coplanar_zfight||0) > 0) document.getElementById('kpi-zf').classList.add('warn');
+  document.getElementById('kpi-wl').textContent = `${B.wire_edges} / ${B.loose}`;
+
+  if (fMeta.B_glb_sha) {
+    document.getElementById('side-foot').firstElementChild.textContent = `A:${(fMeta.A_glb_sha||'').slice(0,10)} · B:${fMeta.B_glb_sha.slice(0,10)}`;
+  }
+
+  const ovAvail = chkData.overlays || {};
+  const tb = document.getElementById('filter-tbody'); tb.innerHTML = '';
+  for (const g of GROUPS) {
+    const gh = document.createElement('tr'); gh.className = 'grp-hdr'; gh.innerHTML = `<td colspan="4">${g.name}</td>`; tb.appendChild(gh);
+    for (const r of g.rows) {
+      let hasOv = !!(r.ov || r.type === 'cull');
+      if (r.id === 'open_edges' && ovAvail.open_edges === false) hasOv = false;
+      if (r.id === 'coplanar_zfight' && ovAvail.coplanar_zfight === false) hasOv = false;
+      const tr = document.createElement('tr'); tr.className = 'frow'; tr.id = 'tr-' + r.id;
+      const cell = (obj, k) => {
+        const v = obj[r.id];
+        if (v === undefined || v === null) return `<td><span class="cnt-btn dash">—</span></td>`;
+        if (r.type === 'bool') return `<td><span class="cnt-btn ${v?'good':'warn'}">${v?'YES ✓':'MISSING'}</span></td>`;
+        if (v === 0) return `<td><span class="cnt-btn zero">${r.type==='zero'?'0 ✓':'0'}</span></td>`;
+        const cls = r.type==='good' ? 'cnt-btn good' : (r.type==='zero' && k==='B' ? 'cnt-btn warn' : 'cnt-btn');
+        return `<td><button class="${cls}" data-zoom="${r.id}">${Number(v).toLocaleString()}</button></td>`;
+      };
+      tr.innerHTML = `<td><label class="flbl"><input type="checkbox" id="fc-${r.id}" ${hasOv?'':'disabled'} /><span class="dot" style="background:${r.color};${hasOv?'':'opacity:.4'}"></span><span>${r.label}${r.sub?`<span class="fsub">${r.sub}</span>`:''}</span></label></td>${cell(O,'O')}${cell(A,'A')}${cell(B,'B')}`;
+      tb.appendChild(tr);
+      const cb = tr.querySelector('input');
+      if (hasOv) cb.onchange = async () => {
+        if (r.type === 'cull') { document.getElementById('chk-cull').checked = cb.checked; applyDisplay(); return; }
+        checked[r.id] = cb.checked; if (cb.checked) await ensureOv(r.id); applyDisplay();
+      };
+      tr.querySelectorAll('button[data-zoom]').forEach(btn => btn.onclick = async () => {
+        if (hasOv && r.ov) { checked[r.id] = true; cb.checked = true; await ensureOv(r.id); applyDisplay(); }
+        const list = (chkData.spots && chkData.spots.B && chkData.spots.B[r.id]) || [];
+        if (list.length) { spotState = { id:r.id, list, idx:0 }; showSpot(); }
+      });
+    }
+  }
+}
+
+const spotMarker = new THREE.Mesh(new THREE.SphereGeometry(0.45, 16, 16), new THREE.MeshBasicMaterial({ color:0xffff00, wireframe:true, depthTest:false }));
+spotMarker.visible = false; eR.sc.add(spotMarker);
+function showSpot() {
+  if (!spotState || !spotState.list.length) return;
+  const p = spotState.list[spotState.idx];
+  document.getElementById('inspect-help').style.display = 'none';
+  document.getElementById('inspect-nav').style.display = 'flex';
+  document.getElementById('spot-title').textContent = ROW_MAP[spotState.id]?.label || spotState.id;
+  document.getElementById('spot-idx').textContent = `${spotState.idx+1} / ${spotState.list.length}`;
+  document.getElementById('spot-pos').textContent = `(${p[0].toFixed(2)}, ${p[1].toFixed(2)}, ${p[2].toFixed(2)}) m`;
+  spotMarker.position.set(p[0], p[1], p[2]); spotMarker.visible = true;
+  eL.ctl.target.set(p[0], p[1], p[2]); eL.cam.position.set(p[0]+6.0, p[1]+5.0, p[2]+6.0); eL.ctl.update();
+}
+
+function setMode(mode) {
+  activeMode = mode;
+  ['m-abgold','m-origa','m-origb','m-a','m-b'].forEach(i => document.getElementById(i).classList.remove('active'));
+  const st = document.getElementById('stage');
+  [models.A_L, models.A_R, models.O_L, models.B_R].forEach(o => { if (o) o.visible = false; });
+  const A = chkData.A, B = chkData.B, O = chkData.Orig;
+  const lA = `A · Mapping / Floorplan 3D <small>${A.mats_after} mats · +${A.flooring_area_m2}m² floor · ${A.zfight_rm} skirts rm</small>`;
+  const lB = `B · Indoor Navigation (Gold V3) <small>${B.mats_after} mats · open=${B.open_edges} · ${B.editable_edges.toLocaleString()} edges · ${B.tris.toLocaleString()} tris</small>`;
+  const lO = `Orig · Untouched V3 Source <small>${O.mats_after} mats · ${O.editable_edges.toLocaleString()} edges · ${O.tris.toLocaleString()} tris</small>`;
+  if (mode==='abgold') { document.getElementById('m-abgold').classList.add('active'); st.classList.remove('single'); vpL.style.display=''; vpR.style.display=''; models.A_L.visible=true; models.B_R.visible=true; document.getElementById('lbl-l').innerHTML=lA; document.getElementById('lbl-r').innerHTML=lB; }
+  else if (mode==='origa') { document.getElementById('m-origa').classList.add('active'); st.classList.remove('single'); vpL.style.display=''; vpR.style.display=''; models.O_L.visible=true; models.A_R.visible=true; document.getElementById('lbl-l').innerHTML=lO; document.getElementById('lbl-r').innerHTML=lA; }
+  else if (mode==='origb') { document.getElementById('m-origb').classList.add('active'); st.classList.remove('single'); vpL.style.display=''; vpR.style.display=''; models.O_L.visible=true; models.B_R.visible=true; document.getElementById('lbl-l').innerHTML=lO; document.getElementById('lbl-r').innerHTML=lB; }
+  else if (mode==='a') { document.getElementById('m-a').classList.add('active'); st.classList.add('single'); vpL.style.display='none'; vpR.style.display=''; models.A_R.visible=true; document.getElementById('lbl-r').innerHTML=lA; }
+  else { document.getElementById('m-b').classList.add('active'); st.classList.add('single'); vpL.style.display='none'; vpR.style.display=''; models.B_R.visible=true; document.getElementById('lbl-r').innerHTML=lB; }
+  resize(); applyDisplay();
+}
+function resize() { [eL,eR].forEach(e => { const w=Math.max(1,e.el.clientWidth), h=Math.max(1,e.el.clientHeight); e.cam.aspect=w/h; e.cam.updateProjectionMatrix(); e.ren.setSize(w,h); }); }
+window.addEventListener('resize', resize);
+
+async function init() {
+  chkData = await fetch(`./viewer_data/${FL}/checklist.json?v=${Date.now()}`, {cache:'no-store'}).then(r => r.ok ? r.json() : {A:{},B:{},Orig:{}}).catch(() => ({A:{},B:{},Orig:{}}));
+  buildTable();
+  // Load optional Per-Room / Per-Zone CI table (click any row to zoom directly to that room!)
+  try {
+    const rr = await fetch(`./viewer_data/${FL}/per_room_audit.json?v=${Date.now()}`, {cache:'no-store'});
+    if (rr.ok) {
+      const ra = await rr.json();
+      let ci = null;
+      try { const cr = await fetch(`./viewer_data/${FL}/ci_gate_result.json?v=${Date.now()}`, {cache:'no-store'}); if (cr.ok) ci = await cr.json(); } catch(_) {}
+      const tb = document.getElementById('filter-tbody');
+      const gh = document.createElement('tr'); gh.className = 'grp-hdr';
+      const ciBadge = ci ? (ci.ci_verdict === 'PASS' ? ' · CI PASS ✓' : ' · CI FAIL') : '';
+      gh.innerHTML = `<td colspan="4">Per-Room / Zone Validation (${ra.rooms_pass}/${ra.rooms_total} PASS${ciBadge})</td>`;
+      tb.appendChild(gh);
+      for (const rm of (ra.rooms || [])) {
+        const tr = document.createElement('tr'); tr.className = 'frow';
+        const ok = rm.status === 'PASS';
+        const sub = `${rm.open_edges} open · ${rm.zero_area} zeroA · ${rm.edges_3plus} 3+ · ${rm.a_sheet_up_m2}m² A`;
+        tr.innerHTML = `<td colspan="3"><button class="cnt-btn" style="text-align:left;width:100%;padding:3px 6px;border:none;background:transparent;color:#e4eef8;cursor:pointer;" data-room-zoom="${rm.room_id}"><b style="color:${ok?'#34d399':'#f87171'};">${rm.room_id}</b><span class="fsub">${sub}</span></button></td><td><span class="cnt-btn ${ok?'good':'warn'}">${ok?'PASS ✓':'FAIL'}</span></td>`;
+        tr.querySelector('button').onclick = () => {
+          const g = rm.center_glb_xyz;
+          spotMarker.position.set(g[0], g[1], g[2]); spotMarker.visible = true;
+          eL.ctl.target.set(g[0], g[1], g[2]); eL.cam.position.set(g[0]+10, g[1]+10, g[2]+10); eL.ctl.update();
+          document.getElementById('inspect-help').style.display = 'none';
+          document.getElementById('inspect-nav').style.display = 'flex';
+          document.getElementById('spot-title').textContent = rm.room_id;
+          document.getElementById('spot-idx').textContent = rm.status;
+          document.getElementById('spot-pos').textContent = `(${rm.center_bl_xyz[0].toFixed(1)}, ${rm.center_bl_xyz[1].toFixed(1)}, ${rm.center_bl_xyz[2].toFixed(1)}) m`;
+        };
+        tb.appendChild(tr);
+      }
+    }
+  } catch(_) {}
+  // Load Independent QA verdict card (non-blocking)
+  fetch(`./viewer_data/${FL}/qa_verdict.json?v=${Date.now()}`, {cache:'no-store'})
+    .then(r => r.ok ? r.json() : null)
+    .then(qa => {
+      const bdg = document.getElementById('qa-badge');
+      const sum = document.getElementById('qa-sum');
+      const defs = document.getElementById('qa-defs');
+      const btn = document.getElementById('qa-report-btn');
+      if (!qa) { bdg.className = 'qa-badge pending'; bdg.textContent = 'QA PENDING'; sum.textContent = 'No independent QA verdict published yet for this floor.'; return; }
+      const v = String(qa.verdict || 'PENDING').toUpperCase();
+      bdg.className = 'qa-badge ' + (v === 'APPROVED' ? 'approved' : v === 'RETRY' ? 'retry' : v === 'BLOCKED' ? 'blocked' : 'pending');
+      bdg.textContent = v === 'APPROVED' ? 'QA APPROVED ✓' : v === 'RETRY' ? 'QA RETRY' : v === 'BLOCKED' ? 'QA BLOCKED' : v;
+      sum.textContent = `${qa.auditor || 'QA'} · ${(qa.audited_at_utc || '').slice(0,16).replace('T',' ')} — ${qa.summary || ''}`;
+      if (Array.isArray(qa.defects) && qa.defects.length) {
+        defs.style.display = 'block';
+        defs.innerHTML = qa.defects.map(d => `<li>${String(d).replace(/</g,'&lt;')}</li>`).join('');
+      }
+      if (qa.qa_report_url) { btn.href = qa.qa_report_url; btn.style.display = 'inline-block'; }
+    }).catch(() => {});
+
+  const [gA, gB, gO] = await Promise.all([
+    loadG(`./A_WITH_FULL_FLOOR_UNDER_WALLS/Floor_${FL}/${BLD}_${FL}_A_FULL_FLOOR.glb${VQ}`),
+    loadG(`./B_3D_MODEL_ONLY/Floor_${FL}/${BLD}_${FL}_B_3D_MODEL.glb${VQ}`),
+    loadG(`./viewer_data/${FL}/orig_B.glb${VQ}`).catch(() => null),
+  ]);
+  const maxA = eR.ren.capabilities.getMaxAnisotropy();
+  models.A_L = gA.scene; prepModel(models.A_L, maxA); eL.sc.add(models.A_L);
+  models.A_R = gA.scene.clone(true); prepModel(models.A_R, maxA); models.A_R.visible=false; eR.sc.add(models.A_R);
+  models.O_L = (gO ? gO.scene : gB.scene.clone(true)); prepModel(models.O_L, maxA); models.O_L.visible=false; eL.sc.add(models.O_L);
+  models.B_R = gB.scene; prepModel(models.B_R, maxA); eR.sc.add(models.B_R);
+
+  const box = new THREE.Box3().setFromObject(models.B_R);
+  const ctr = box.getCenter(new THREE.Vector3()), sz = box.getSize(new THREE.Vector3());
+  const dist = Math.max(sz.x, sz.y, sz.z) * 1.15;
+  const resetCam = () => { spotMarker.visible=false; eL.ctl.target.copy(ctr); eL.cam.position.set(ctr.x+dist*0.72, ctr.y+dist*0.62, ctr.z+dist*0.75); eL.ctl.update(); };
+  resetCam();
+
+  setMode('abgold');
+  document.getElementById('loading').style.display = 'none';
+  ['abgold','origa','origb','a','b'].forEach(m => document.getElementById('m-'+m).onclick = () => setMode(m));
+  document.getElementById('sel-finish').onchange = applyDisplay;
+  ['chk-outline','chk-isolate','chk-xray','chk-cull'].forEach(i => document.getElementById(i).onchange = applyDisplay);
+  document.getElementById('chk-blink').onchange = e => {
+    if (e.target.checked && !blinkTimer) blinkTimer = setInterval(() => { blinkPhase=!blinkPhase; applyDisplay(); }, 450);
+    else if (!e.target.checked && blinkTimer) { clearInterval(blinkTimer); blinkTimer=null; blinkPhase=true; applyDisplay(); }
+  };
+  document.getElementById('btn-clear').onclick = () => {
+    ALL_ROWS.forEach(r => { checked[r.id]=false; const cb=document.getElementById('fc-'+r.id); if (cb) cb.checked=false; });
+    document.getElementById('chk-cull').checked=false; spotMarker.visible=false;
+    document.getElementById('inspect-nav').style.display='none'; document.getElementById('inspect-help').style.display=''; applyDisplay();
+  };
+  document.getElementById('spot-prev').onclick = () => { if (!spotState) return; spotState.idx=(spotState.idx-1+spotState.list.length)%spotState.list.length; showSpot(); };
+  document.getElementById('spot-next').onclick = () => { if (!spotState) return; spotState.idx=(spotState.idx+1)%spotState.list.length; showSpot(); };
+  document.getElementById('spot-wide').onclick = resetCam;
+  document.getElementById('cam-iso').onclick = resetCam;
+  document.getElementById('cam-top').onclick = () => { eL.ctl.target.copy(ctr); eL.cam.position.set(ctr.x, ctr.y+dist*1.35, ctr.z+0.5); eL.ctl.update(); };
+  document.getElementById('cam-under').onclick = () => { eL.ctl.target.copy(ctr); eL.cam.position.set(ctr.x+4, ctr.y-dist*0.75, ctr.z+dist*0.45); eL.ctl.update(); };
+  document.getElementById('cam-facade').onclick = () => { eL.ctl.target.copy(ctr); eL.cam.position.set(ctr.x, ctr.y+sz.y*0.6, ctr.z+dist*1.05); eL.ctl.update(); };
+  document.getElementById('cam-wall').onclick = () => { eL.ctl.target.copy(ctr); eL.cam.position.set(ctr.x+8, ctr.y+12, ctr.z-12); eL.ctl.update(); };
+}
+(function anim() {
+  requestAnimationFrame(anim);
+  eL.ctl.update(); eR.ctl.update();
+  eL.grid.visible = eL.cam.position.y >= 0.0;
+  eR.grid.visible = eR.cam.position.y >= 0.0;
+  if (vpL.style.display!=='none') eL.ren.render(eL.sc, eL.cam);
+  if (vpR.style.display!=='none') eR.ren.render(eR.sc, eR.cam);
+})();
+init().catch(e => { document.getElementById('load-msg').textContent = 'Error: ' + e.message; console.error(e); });
+</script>
+</body>
+</html>
