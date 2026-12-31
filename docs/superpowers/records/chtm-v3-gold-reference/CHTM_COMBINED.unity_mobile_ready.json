@@ -1,0 +1,123 @@
+{
+  "schema": "corllenium.unity_mobile_ready.v1",
+  "building": "CHTM",
+  "floors_combined": [
+    "4B",
+    "3B",
+    "2B",
+    "1B",
+    "4F",
+    "5F",
+    "6F",
+    "7F",
+    "8F",
+    "9F",
+    "9M",
+    "RF"
+  ],
+  "preview_mode": false,
+  "visual_tris": 74743,
+  "mats_before_dedupe": 193,
+  "visual_unique_materials": 30,
+  "visual_glb_materials": 30,
+  "double_sided_opaque_mats": 0,
+  "glass_alpha_modes": {
+    "C4F_A_M01_minecraft_glass_white_-1": "BLEND"
+  },
+  "shell_double_sided_opaque_mats": 0,
+  "shell_glass_alpha_modes": {
+    "C4F_A_M01_minecraft_glass_white_-1": "BLEND"
+  },
+  "polygon_material_mismatches": 0,
+  "exterior_shell_exported": true,
+  "exterior_shell_tris": 12439,
+  "exterior_shell_mats": 19,
+  "exterior_shell_polys_blender": 5636,
+  "col_tris": 54539,
+  "col_slivers_lt_5cm2": 0,
+  "indoor_outdoor_material_token_hits": 0,
+  "world_origin_drift_m": 0.0,
+  "campus_anchor_xyz": [
+    -49.894745,
+    -589.304108,
+    35.200081
+  ],
+  "floor_offsets_xyz": {
+    "4B": [
+      -4e-06,
+      -6e-06,
+      0.0
+    ],
+    "3B": [
+      8e-06,
+      -0.499155,
+      4.999989
+    ],
+    "2B": [
+      -4e-06,
+      -3.500126,
+      9.999981
+    ],
+    "1B": [
+      -4e-06,
+      -3.062006,
+      14.999969
+    ],
+    "4F": [
+      4.499998,
+      -6.998985,
+      19.999958
+    ],
+    "5F": [
+      4.499998,
+      -6.499805,
+      24.750019
+    ],
+    "6F": [
+      4.499998,
+      -4.62413,
+      28.999947
+    ],
+    "7F": [
+      4.499998,
+      -4.62413,
+      33.999931
+    ],
+    "8F": [
+      4.499998,
+      -4.62413,
+      38.999916
+    ],
+    "9F": [
+      4.499998,
+      -4.62413,
+      43.999916
+    ],
+    "9M": [
+      4.499998,
+      -4.62413,
+      48.999901
+    ],
+    "RF": [
+      3.999996,
+      -4.998686,
+      53.999886
+    ]
+  },
+  "unity_import_flags": {
+    "isReadable": 0,
+    "meshCompression": 2,
+    "generateMeshLods": 1,
+    "boot_scene_excluded_A": true
+  },
+  "mobile_ready_gate": "PASS",
+  "files": {
+    "CHTM_COMBINED_GOLD_V3.blend": "8ac7b28a35bdd08bd83c1021ad121679e52cd08da6b5fd3ad9400fdf717cb2f1",
+    "CHTM_COMBINED_GOLD_V3.fbx": "9bb427ba4217a87de0b508b769351734cda166bc57d2b3f9bcd8d4873af3ef72",
+    "CHTM_COMBINED_GOLD_V3.glb": "4bb90e92ebe897c2e1ef2a656eae2f3527989a4c0273128bd1ba9904a0fcdc9d",
+    "CHTM_EXTERIOR_SHELL.fbx": "bb0a7678021bd03f52bdec05a45cdeb913c205d1d3d5a414b39343d48ac9e111",
+    "CHTM_EXTERIOR_SHELL.glb": "35e186030c3cbf90e521ab78f7dd22bdcf3a8754db5b62d0dd7b64aa062d1fdf",
+    "CHTM_COMBINED_GOLD_V3_COL.fbx": "f5ea4b3f387d563d0973391535a6d1b7db7959bc69018acf84d7e716d64d9a45",
+    "CHTM_COMBINED_GOLD_V3_COL.glb": "bdc07b85696d56eaa0242fe170824393d5c641b20034641e5f0f782ce11a4b82"
+  }
+}

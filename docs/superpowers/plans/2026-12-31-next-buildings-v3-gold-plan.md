@@ -1,0 +1,128 @@
+# Next-Buildings Engine V3 Gold Plan (`MAIN` → `GYM` → `PE` → `ARCHI` → `BRS`)
+
+- **Date:** `2026-12-31`
+- **CHTM Baseline:** **`v3.0.0-chtm-final`** (OWNER APPROVED — 12/12 A+B + Output C PASS, `AUDIT_SEAMS_TOTAL=0`, Autopilot `7dbdf05e` paused)
+- **Out-of-Scope / Protected:**
+  - **`EDS` (`UCBU-5`):** Owned exclusively by **PC 5** — do NOT edit here.
+  - **`MAIN_INFRA` (`UCBU-8`):** Strictly **ON HOLD** (read-only canonical PBR texture reference for `MAIN` `01–08`).
+  - **Cold Source Archives:** NEVER modify `Z:\PC-4-STORAGE\UC MODELS\FINALIZE FIX UC BUILDING MODELS V3 OUTPUT\`.
+
+---
+
+## 1. Universal 3-Output Standard (Mandatory for EVERY Building)
+
+Every building MUST ship all three outputs matching the finalized `CHTM v3.0.0-chtm-final` standard before being tagged `v3.0.0-<bld>-final`:
+
+| Output | Folder | Unity `6000.7.1f1` Role | Mandatory Hard Gates |
+| :--- | :--- | :--- | :--- |
+| **Output A** | `A_WITH_FULL_FLOOR_UNDER_WALLS/Floor_<FL>/` | Mapping & 3D floorplan cutaways (lazy-loaded in `Resources/MapShowcaseV2`, 0 MB boot cost) | Continuous compact 2D-grid under-wall flooring (`6 cm` inset, `res_zf=0`), `area(A) > area(B)`, `SHA256(A) != SHA256(B)`, `broken_uv=0/0/0`, `open_edges=0` on building shell, `bvh=0/0` |
+| **Output B** | `B_3D_MODEL_ONLY/Floor_<FL>/` | Per-floor indoor navigation blocks + low-poly `_COL` physics proxy | **NO** under-wall sheet; `open_edges=0`, `zero_area=0`, canonical 5-pt BVH `same/opp = 0/0` promoted **WITHOUT `--allow-bvh-override`**, `broken_uv=0/0/0`, `unused_mats=0`, **0 walkable diagonal floor/stair seams (`V3-BAD-030`)**, `doubleSided=False` on opaque solids, `BLEND` on glass, `0` outdoor material tokens (`sidewalk/road/asphalt/tarmac/grass/water`), `0.000 m` world-origin drift, `_COL.{fbx,glb}` with `0` slivers `<5 cm²`, `unity_mobile_ready.json` (`mobile_ready_gate: PASS`), `CI_PASS` |
+| **Output C** | `C_COMBINED_BUILDING/` | Whole stacked building for indoor nav + hollow `VIEWS_26` exterior shell for outdoor rendering | Unlocked **only after N/N floors pass A & B**. Built via `tools/build_combined_building_v3.py`: `<BLD>_COMBINED_GOLD_V3.{blend,fbx,glb}`, `<BLD>_COMBINED_GOLD_V3_COL.{fbx,glb}`, `<BLD>_EXTERIOR_SHELL.{fbx,glb}`, `<BLD>_COMBINED.unity_mobile_ready.json`, `SHA256SUMS.txt`, live `combined_report.html`, updated `ALL_BUILDINGS_GOLD_HUB`, VPS `MISMATCHES=0`, `Z:` cold archive, Git tag `v3.0.0-<bld>-final` |
+
+---
+
+## 2. Per-Floor Execution Rules & Quality Gates
+
+1. **Single-Owner Blender Lock:** `max_concurrent_tasks=1` on Blender jobs. Always run Blender 5.1 with `--factory-startup --python-exit-code 1` and D: drive `TEMP/TMP/TMPDIR/PYTHONPYCACHEPREFIX`.
+2. **Nothing Visible Deleted:** Always run 6-direction ray parity vs untouched floor baseline before promotion. Reject any `solid_rebuild` fallback that drops walls, canopies, beams, or stairs (as caught on `MAIN 1F`).
+3. **Engine V3 + `BAD.md` Loop:** Any recurring defect or probe blind spot gets logged in `05/BAD.md` (`OPEN → GATED → FIXED`) with a deterministic check first (e.g. `V3-BAD-030` diagonal floor/stair seam audit).
+4. **Maker / Checker Cross-Model QA:**
+   - **Maker:** Building verifier (`UC-<BLD> Floor Verifier`) builds, polishes, promotes, updates `<BLD>_GOLD_MANIFEST.json`, renders EEVEE QA PNGs (`iso_se`, `iso_nw`, `top`, `A_underwall_top`, stair/seam close-ups).
+   - **Checker:** `UC-Independent Floor QA` (`325dcb06`, now running online **Codex `794dc67b`** after Claude subscription auth block was fixed) independently audits PNGs + GLB metrics before closing `done`.
+5. **Manifest Hygiene:** Always update top-level `has_organized_A`, `has_organized_B`, `a_files`, `b_files`, `metrics`, and `floors_with_organized_ab` so VPS dashboards stay accurate automatically.
+
+---
+
+## 3. Building-by-Building Execution Plan
+
+### Phase 1 — `MAIN` (ACTIVE NOW · `UCBU-7` · `UC-MAIN Floor Verifier` · 8 Floors)
+
+- **Texture Rule:** ALL floors `01–08` adapt unified **`MAIN_INFRA`** PBR textures (`PBR_ARCH_uc_ext_harrison_white`, `uc_floor_ceramic_40cm`, `uc_plinth_uc_darkgreen`, `uc_ceiling_6f_cove_drywall`, `uc_stone_granite_grey`, `glass_architectural_clear`). Zero `ltcolored6`. Keep `MAIN_INFRA` itself read-only / ON HOLD.
+
+| Floor | Issue | Current Status | Source / Required Fix | Required Outputs |
+| :--- | :--- | :--- | :--- | :--- |
+| `01` (`1F`) | `UCBU-39` | **`done` (GOLD_READY)** | Rebuilt from untouched `MAIN_1F.glb` (`ac7d9cb04c`); `CI_PASS 100/100`, TRUE `0/0/0/0`, `A=8b9c6f091d`, `B=1a38a3fc7d`, `COL=d171ab2c26` | A + B + `_COL` live on VPS |
+| `02` (`2F`) | `UCBU-7` | **`done` (GOLD_READY)** | `CI_PASS 100/100`, TRUE `0/0/0/0`, `A=a818fa5444`, `B=e0338d8115` | A + B + `_COL` live on VPS |
+| `03` (`3F`) | `UCBU-40` | **`done` (GOLD_READY)** | `CI_PASS 95/100`, TRUE `0/0/0/0`, `A=77f9ffd784`, `B=398062aa19`, `COL=365c892249` (minor note: west red-clay canopy & north parapet `+17mm` logged) | A + B + `_COL` live on VPS |
+| `04` (`4F★`) | `UCBU-7` | **`done` (GOLD_REF)** | Golden Reference locked: `CI_PASS 95/100`, TRUE `0/0/0/0`, `A=f20f54ac6e`, `B=26e98c2c2f` | A + B + `_COL` live on VPS |
+| `05` (`5F`) | `UCBU-41` | **`todo` (LIVE NOW)** | Source `01_input_floors/MAIN_5F.glb` (`2.24 MB`). Check any `solid_v2` against ray parity, apply unified `MAIN_INFRA` PBR, 0 diagonal seams, TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
+| `06` (`6F`) | `UCBU-42` | `backlog` | Source `MAIN_6F.{blend,glb}` + existing staged report; apply unified `MAIN_INFRA` PBR, TRUE `0/0/0/0`, 0 diagonal seams | A + B + `_COL` + receipt + QA |
+| `07` (`7F`) | `UCBU-43` | `backlog` | Source `MAIN_7F.{blend,glb}`; apply unified `MAIN_INFRA` PBR, TRUE `0/0/0/0`, 0 diagonal seams | A + B + `_COL` + receipt + QA |
+| `08` (Roof) | `UCBU-44` | `backlog` | **MANDATORY:** use current-game `UC_Buildings_v58.fbx` / `MAIN_8F.glb` (`10,113` tris). Preserve exact roof silhouette + unified `MAIN_INFRA` PBR, TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
+| **Output C** | `UCBU-7` | Locked until `8/8` | Run `build_combined_building_v3.py --building MAIN` across `01..08`, verify stack alignment, VPS `MISMATCHES=0`, archive to `Z:`, tag **`v3.0.0-main-final`** | `MAIN_COMBINED_GOLD_V3` + `_EXTERIOR_SHELL` + `_COL` |
+
+---
+
+### Phase 2 — `GYM` (Quickest Next Win · `UCBU-6` / `UCBU-15` · `UC-GYM Floor Verifier` · 5 Floors)
+
+- **Why Next:** Smallest stack (`5` floors), all `5/5` inputs & `5/5` comparison reports already staged, and isolated `gym-fix-20261227` exists for audit (`UCBU-15`).
+- **Texture Rule:** Keep authentic GYM textures (court floor, bleachers/balcony, walls, roof). Never swap to CHTM white tiles.
+
+| Floor | Current State | Key Fix / Audit Focus | Required Outputs |
+| :--- | :--- | :--- | :--- |
+| `1F` | `REPORT_STAGED` | Audit `gym-fix-20261227` vs untouched baseline; establish GYM Golden Ref floor (usually `1F` or `2F`); fix open edges, court/wall Z-fighting, stair seams | A + B + `_COL` + receipt + QA |
+| `2F` | `REPORT_STAGED` | Preserve balcony/bleacher rails & opening cutouts; TRUE `0/0/0/0`, 0 outdoor tokens | A + B + `_COL` + receipt + QA |
+| `3F` | `REPORT_STAGED` | Align floor-to-floor perimeter & stairwells; TRUE `0/0/0/0`, 0 diagonal seams | A + B + `_COL` + receipt + QA |
+| `4F` | `REPORT_STAGED` | Check mezzanine/upper trusses (no deleted visible struts); TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
+| `5F` | `REPORT_STAGED` | Roof/ceiling cap watertightness & exterior silhouette parity; TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
+| **Output C** | Locked until `5/5` | `build_combined_building_v3.py --building GYM`, VPS `MISMATCHES=0`, archive `Z:`, tag **`v3.0.0-gym-final`** | `GYM_COMBINED_GOLD_V3` + `_EXTERIOR_SHELL` + `_COL` |
+
+---
+
+### Phase 3 — `PE` (`UCBU-9` · `UC-PE Floor Verifier` · 6 Floors)
+
+- **Inventory:** All `6/6` inputs ready; R3 comparison reports already staged for `3F`, `4F`, `5F`.
+- **Texture Rule:** Keep authentic PE textures (never swap to CHTM white tiles). Pay special attention to **0 outdoor material tokens** on open courts/decks so Unity `FloorDetector` never triggers false aerial view.
+
+| Floor | Current State | Key Fix / Audit Focus | Required Outputs |
+| :--- | :--- | :--- | :--- |
+| `1F` | `INPUT_READY` | Full baseline audit vs untouched source; ground-floor thresholds & stair bases; TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
+| `2F` | `INPUT_READY` | Stair landings & corridor floor uniformity; 0 diagonal seams; TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
+| `3F` | `REPORT_STAGED` | Consume R3 comparison findings; lock as candidate PE Golden Reference floor | A + B + `_COL` + receipt + QA |
+| `4F` | `REPORT_STAGED` | Consume R3 comparison findings; court/deck/wall parity; TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
+| `5F` | `REPORT_STAGED` | Consume R3 comparison findings; upper deck/railing integrity; TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
+| `6F` | `INPUT_READY` | Roof/top enclosure watertightness & silhouette parity; TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
+| **Output C** | Locked until `6/6` | `build_combined_building_v3.py --building PE`, VPS `MISMATCHES=0`, archive `Z:`, tag **`v3.0.0-pe-final`** | `PE_COMBINED_GOLD_V3` + `_EXTERIOR_SHELL` + `_COL` |
+
+---
+
+### Phase 4 — `ARCHI` (`UCBU-2` / `UCBU-12..14` · `UC-ARCHI Floor Verifier` · 8 Units)
+
+- **Critical Source-Lineage Rule:** Respect the exact per-tier source split — do NOT overwrite V2 game models with raw CKPT-17.
+- **Texture Rule:** Keep authentic ARCHI textures.
+
+| Unit | Issue | Current State | Source Lineage & Key Fix Focus | Required Outputs |
+| :--- | :--- | :--- | :--- | :--- |
+| `1F` | `UCBU-14` | `INPUT_READY` | **Retain V2 game model + V3 fix**; TRUE `0/0/0/0`, 0 outdoor tokens | A + B + `_COL` + receipt + QA |
+| `2F` | `UCBU-14` | `INPUT_READY` | **Retain V2 game model + V3 fix**; TRUE `0/0/0/0`, 0 diagonal seams | A + B + `_COL` + receipt + QA |
+| `3F` | `UCBU-14` | `INPUT_READY` | **Retain V2 game model + V3 fix**; TRUE `0/0/0/0`, 0 diagonal seams | A + B + `_COL` + receipt + QA |
+| `4F` | `UCBU-13` | `REPORT_STAGED` (`in_review`) | **CKPT-17 V3 fix** (no destructive rebuild); verify against original, TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
+| `5F` | `UCBU-13` | `REPORT_STAGED` (`in_review`) | **CKPT-17 V3 fix**; verify against original, TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
+| `6F` | `UCBU-13` | `REPORT_STAGED` (`in_review`) | **CKPT-17 V3 fix**; verify against original, TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
+| `7F` (+ Roof) | `UCBU-12` | `REPORT_STAGED` (`in_review`) | **Trial 14 + Roof fix**; preserve exact roof silhouette, TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
+| `STAIRS` | `UCBU-2` | `INPUT_READY` | Shared stairwell unit — exact vertical alignment to `1F–7F`, 0 diagonal stair-landing seams | A + B + `_COL` + receipt + QA |
+| **Output C** | `UCBU-2` | Locked until `8/8` | `build_combined_building_v3.py --building ARCHI`, VPS `MISMATCHES=0`, archive `Z:`, tag **`v3.0.0-archi-final`** | `ARCHI_COMBINED_GOLD_V3` + `_EXTERIOR_SHELL` + `_COL` |
+
+---
+
+### Phase 5 — `BRS` (`UCBU-3` · `UC-BRS Floor Verifier` · 12 Floors)
+
+- **Inventory:** All `12/12` inputs and `12/12` staged comparison reports already exist (`GF` has G23 validation; `GAME01` is a game-source floor).
+- **Texture Rule:** Keep authentic BRS textures; preserve `GAME01` alignment with deployed game coordinates.
+
+| Floor | Current State | Key Fix / Audit Focus | Required Outputs |
+| :--- | :--- | :--- | :--- |
+| `GF` | `REPORT_STAGED` | Existing G23 validation baseline; ground thresholds, 0 outdoor tokens, TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
+| `GAME01` | `REPORT_STAGED` | **Game-source floor** — preserve exact deployed geometry/alignment; TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
+| `2F`–`10F` (9 floors) | `REPORT_STAGED` | Lock 1 Golden Reference floor first (e.g. `4F` or `5F`), then clear floors sequentially to TRUE `0/0/0/0`, 0 diagonal floor/stair seams, compact `A` under-wall slab, `_COL` `0` slivers | A + B + `_COL` + receipt + QA (×9) |
+| `12F` | `REPORT_STAGED` | Top floor / roof watertightness & exterior silhouette parity; TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
+| **Output C** | Locked until `12/12` | `build_combined_building_v3.py --building BRS`, VPS `MISMATCHES=0`, archive `Z:`, tag **`v3.0.0-brs-final`** | `BRS_COMBINED_GOLD_V3` + `_EXTERIOR_SHELL` + `_COL` |
+
+---
+
+### Phase 6 — Campus Assembly (`06`) & Unity Mobile Import (`17`)
+
+After each building reaches `v3.0.0-<bld>-final` (including `EDS` from PC 5):
+1. Integrate **Output C** + **`_EXTERIOR_SHELL`** + **`_COL`** into `06-Environment-Authoring` and trim exterior sidewalk/road `_COL` to a clean **`2–5 cm` seam** (or `5 cm` drop under ramps) at every doorway threshold.
+2. Import **Output A** strictly per-floor (lazy-loaded in Unity `Resources/MapShowcaseV2`, `boot_scene_excluded_A=true`).
+3. Verify Unity import flags: `isReadable=0`, `meshCompression=2`, `generateMeshLods=1`, zero `VoidNet` kicks, and green `FloorDetector` indoor/outdoor transitions.
