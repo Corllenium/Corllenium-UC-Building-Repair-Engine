@@ -192,7 +192,7 @@ const BLD_FLOORS = {
   BRS:  ['GF','GAME01','2F','3F','4F','5F','6F','7F','8F','9F','10F','12F'],
   EDS:  ['1F','2F','3F','4F','5F','6F','7F','8F','9F','9M','RF'],
 };
-const BLD_REF = { CHTM:'4F', MAIN:'04', GYM:'1F', PE:'3F', ARCHI:'4F', BRS:'GF', EDS:'4F' };
+const BLD_REF = { CHTM:'4F', MAIN:'04', GYM:'1F', PE:'3F', ARCHI:'4F', BRS:'5F', EDS:'4F' };
 const params = new URLSearchParams(location.search);
 const inferredBld = (location.pathname.match(/([A-Z_]+)_ORGANIZED_GOLD_OUTPUT/i) || [])[1];
 const BLD = (params.get('bld') || inferredBld || 'MAIN').toUpperCase();

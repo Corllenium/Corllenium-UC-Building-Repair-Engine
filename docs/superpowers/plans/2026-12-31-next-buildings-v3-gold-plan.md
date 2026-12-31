@@ -1,9 +1,10 @@
-# Next-Buildings Engine V3 Gold Plan (`MAIN` → `BRS` → `GYM` → `PE` → `ARCHI`)
+# Next-Buildings Engine V3 Gold Plan (`MAIN` → `BRS` → `GYM` → `PE`) · PC 5: `EDS` + `ARCHI`
 
 - **Date:** `2026-12-31`
 - **CHTM Baseline:** **`v3.0.0-chtm-final`** (OWNER APPROVED — 12/12 A+B + Output C PASS, `AUDIT_SEAMS_TOTAL=0`, `UCBU-4` + `UCBU-17..27` ALL `done`, Autopilot `7dbdf05e` paused)
-- **Out-of-Scope / Protected:**
+- **Out-of-Scope / Delegated / Protected:**
   - **`EDS` (`UCBU-5` / `UCBU-28..38`):** Removed/cancelled from PC 1 Multica & `UC-EDS Floor Verifier` archived — **handled exclusively on PC 5**.
+  - **`ARCHI` (`UCBU-2` / `UCBU-12..14`):** **Delegated to PC 5** — full per-floor recovery & handoff spec at [`docs/superpowers/handoffs/2026-12-31-pc5-archi-v3-gold-handoff.md`](../handoffs/2026-12-31-pc5-archi-v3-gold-handoff.md).
   - **`MAIN_INFRA` (`UCBU-8`):** Strictly **ON HOLD** (read-only canonical PBR texture reference for `MAIN` `01–08`).
   - **Cold Source Archives:** NEVER modify `Z:\PC-4-STORAGE\UC MODELS\FINALIZE FIX UC BUILDING MODELS V3 OUTPUT\`.
 
@@ -48,23 +49,33 @@ Every building MUST ship all three outputs matching the finalized `CHTM v3.0.0-c
 | `05` (`5F`) | `UCBU-41` | **`todo` (LIVE NOW)** | Source `01_input_floors/MAIN_5F.glb` (`2.24 MB`). Check any `solid_v2` against ray parity, apply unified `MAIN_INFRA` PBR, 0 diagonal seams, TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
 | `06` (`6F`) | `UCBU-42` | `backlog` | Source `MAIN_6F.{blend,glb}` + existing staged report; apply unified `MAIN_INFRA` PBR, TRUE `0/0/0/0`, 0 diagonal seams | A + B + `_COL` + receipt + QA |
 | `07` (`7F`) | `UCBU-43` | `backlog` | Source `MAIN_7F.{blend,glb}`; apply unified `MAIN_INFRA` PBR, TRUE `0/0/0/0`, 0 diagonal seams | A + B + `_COL` + receipt + QA |
-| `08` (Roof) | `UCBU-44` | `backlog` | **MANDATORY:** use current-game `UC_Buildings_v58.fbx` / `MAIN_8F.glb` (`10,113` tris). Preserve exact roof silhouette + unified `MAIN_INFRA` PBR, TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
+| `08` (Roof) | `UCBU-44` | `backlog` (SOURCE LOCKED) | **MANDATORY current-game source:** `UC_Buildings_v58.fbx` (`12d6e418...`) → **`Main_8th_Floor_obj`** (`10,113` tris, `Z=68.20..78.35 m`). `01_input_floors/MAIN_8F.glb` (`5,971` tris, `757e127140`) is quad-simplified secondary ref only. Keep `Main_8th_Floor_Hall_Roof_Lighting` (`269,292` tris) OUT of structural `Floor_08`. Unified `MAIN_INFRA` PBR, TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
 | **Output C** | `UCBU-7` | Locked until `8/8` | Run `build_combined_building_v3.py --building MAIN` across `01..08`, verify stack alignment, VPS `MISMATCHES=0`, archive to `Z:`, tag **`v3.0.0-main-final`** | `MAIN_COMBINED_GOLD_V3` + `_EXTERIOR_SHELL` + `_COL` |
 
 ---
 
 ### Phase 2 — `BRS` (PREPARED & NEXT AFTER `MAIN` · `UCBU-3` / `UCBU-45..56` · `UC-BRS Floor Verifier` · 12 Floors)
 
-- **Inventory:** All `12/12` inputs (`.blend` + `.glb`) and `12/12` legacy comparison reports already staged; all 12 Multica backlog tickets created under `UCBU-3` (`UCBU-45..56`, **`backlog`** until `MAIN` finishes); modern QA dashboard live at `https://uc-model-output.dev-environment.site/BRS_ORGANIZED_GOLD_OUTPUT/index.html`.
+- **Golden Reference Floor:** **`BRS 5F ★` (`UCBU-50`)** — updated from earlier `GF` candidate!
+- **Inventory:** All `12/12` inputs (`.blend` + `.glb`) and `12/12` legacy comparison reports staged; all 12 Multica tickets (`UCBU-45..56`, **`backlog`** until `MAIN` finishes) updated with exact verified source mapping; live QA dashboard at `https://uc-model-output.dev-environment.site/BRS_ORGANIZED_GOLD_OUTPUT/index.html`.
+- **CRITICAL `+1` Source Offset Warning:** In `UC_Buildings_v58.fbx` (`12d6e418...`) and `01_input_floors/BRS_*`, **every floor from `GF`–`10F` is numbered `+1` higher than its display label!** For example, `01_input_floors/BRS_5F.glb` is **`4F`** (`BRS_5th_floor_obj`), while **`BRS 5F ★` Golden Reference** is **`BRS_6th_floor_obj`** (`01_input_floors/BRS_6F.glb` / `MapShowcaseV2/BRS/BRS_Floor_5F.glb`). Always follow the table below!
 - **Texture Rule:** Keep authentic BRS textures; preserve `GAME01` alignment with deployed game coordinates.
 
-| Floor | Issue | Current State | Key Fix / Audit Focus | Required Outputs |
-| :--- | :--- | :--- | :--- | :--- |
-| `GF` (`BRS_1F`) | `UCBU-45` | `backlog` (Golden Ref cand) | Existing G23 validation baseline; ground thresholds, 0 outdoor tokens, TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
-| `GAME01` (`BRS_11F`) | `UCBU-46` | `backlog` (Game Source) | **Game-source floor** — preserve exact deployed geometry/alignment; TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
-| `2F`–`10F` (9 floors) | `UCBU-47..55` | `backlog` | Drive sequentially to TRUE `0/0/0/0`, 0 diagonal floor/stair seams, compact `A` under-wall slab, `_COL` `0` slivers | A + B + `_COL` + receipt + QA (×9) |
-| `12F` (`BRS_12F`) | `UCBU-56` | `backlog` | Top floor / roof watertightness & exterior silhouette parity; TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
-| **Output C** | `UCBU-3` | Locked until `12/12` | `build_combined_building_v3.py --building BRS`, VPS `MISMATCHES=0`, archive `Z:`, tag **`v3.0.0-brs-final`** | `BRS_COMBINED_GOLD_V3` + `_EXTERIOR_SHELL` + `_COL` |
+| Floor | Issue | Exact `UC_Buildings_v58.fbx` Object | `01_input_floors` | `MapShowcaseV2` GLB | Z Range (m) | Tris | Role / Status |
+| :--- | :--- | :--- | :--- | :--- | :--- | ---: | :--- |
+| **`GF`** | `UCBU-45` | `BRS_2nd_floor_obj` | `BRS_2F` | `BRS_Floor_GF.glb` (`00236b8ace`) | `38.20..43.20` | `13,891` | `backlog` · G23 baseline (follows `5F ★`) |
+| **`GAME01`** | `UCBU-46` | `BRS_1st_floor_obj` | `BRS_1F` | — (sub-GF) | `32.20..38.20` | `2,932` | `backlog` · Sub-GF game-source floor |
+| `2F` | `UCBU-47` | `BRS_3rd_floor_obj` | `BRS_3F` | `BRS_Floor_2F.glb` (`a08db02232`) | `43.20..53.45` | `16,596` | `backlog` |
+| `3F` | `UCBU-48` | `BRS_4th_floor_obj` | `BRS_4F` | `BRS_Floor_3F.glb` (`5e963eeab9`) | `48.09..54.20` | `18,759` | `backlog` |
+| `4F` | `UCBU-49` | `BRS_5th_floor_obj` | **`BRS_5F`** (trap!) | `BRS_Floor_4F.glb` (`0073ad9c53`) | `54.20..59.20` | `20,288` | `backlog` |
+| **`5F ★`** | **`UCBU-50`** | **`BRS_6th_floor_obj`** | **`BRS_6F`** (`69096663e5`) | **`BRS_Floor_5F.glb`** (`bb285324c9`) | **`59.19..64.20`** | **`16,061`** | **`backlog` · ★ GOLDEN REFERENCE** |
+| `6F` | `UCBU-51` | `BRS_7th_floor_obj` | `BRS_7F` | `BRS_Floor_6F.glb` (`4d7727db82`) | `64.18..69.20` | `17,944` | `backlog` |
+| `7F` | `UCBU-52` | `BRS_8th_floor_obj` | `BRS_8F` | `BRS_Floor_7F.glb` (`2b311a9b17`) | `69.18..74.20` | `17,783` | `backlog` |
+| `8F` | `UCBU-53` | `BRS_9th_floor_obj` | `BRS_9F` | `BRS_Floor_8F.glb` (`078881e513`) | `74.17..79.20` | `18,411` | `backlog` |
+| `9F` | `UCBU-54` | `BRS_10th_floor_obj` | `BRS_10F` | `BRS_Floor_9F.glb` (`0e2c220f1b`) | `79.17..84.20` | `18,696` | `backlog` |
+| `10F` | `UCBU-55` | `BRS_11th_floor_obj` | `BRS_11F` | `BRS_Floor_10F.glb` (`c1816efb66`) | `84.20..90.20` | `11,208` | `backlog` |
+| `12F` | `UCBU-56` | `BRS_12th_floor_obj` | `BRS_12F` | — (roof) | `90.20..96.79` | `4,036` | `backlog` · Roof / top floor |
+| **Output C** | `UCBU-3` | All `12/12` combined | — | — | — | — | Locked until `12/12` → tag **`v3.0.0-brs-final`** |
 
 ---
 
@@ -101,22 +112,11 @@ Every building MUST ship all three outputs matching the finalized `CHTM v3.0.0-c
 
 ---
 
-### Phase 5 — `ARCHI` (`UCBU-2` / `UCBU-12..14` · `UC-ARCHI Floor Verifier` · 8 Units)
+### Phase 5 — `ARCHI` (DELEGATED TO PC 5 · `UCBU-2` / `UCBU-12..14` · 8 Units)
 
-- **Critical Source-Lineage Rule:** Respect the exact per-tier source split — do NOT overwrite V2 game models with raw CKPT-17.
-- **Texture Rule:** Keep authentic ARCHI textures.
-
-| Unit | Issue | Current State | Source Lineage & Key Fix Focus | Required Outputs |
-| :--- | :--- | :--- | :--- | :--- |
-| `1F` | `UCBU-14` | `INPUT_READY` | **Retain V2 game model + V3 fix**; TRUE `0/0/0/0`, 0 outdoor tokens | A + B + `_COL` + receipt + QA |
-| `2F` | `UCBU-14` | `INPUT_READY` | **Retain V2 game model + V3 fix**; TRUE `0/0/0/0`, 0 diagonal seams | A + B + `_COL` + receipt + QA |
-| `3F` | `UCBU-14` | `INPUT_READY` | **Retain V2 game model + V3 fix**; TRUE `0/0/0/0`, 0 diagonal seams | A + B + `_COL` + receipt + QA |
-| `4F` | `UCBU-13` | `REPORT_STAGED` (`in_review`) | **CKPT-17 V3 fix** (no destructive rebuild); verify against original, TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
-| `5F` | `UCBU-13` | `REPORT_STAGED` (`in_review`) | **CKPT-17 V3 fix**; verify against original, TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
-| `6F` | `UCBU-13` | `REPORT_STAGED` (`in_review`) | **CKPT-17 V3 fix**; verify against original, TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
-| `7F` (+ Roof) | `UCBU-12` | `REPORT_STAGED` (`in_review`) | **Trial 14 + Roof fix**; preserve exact roof silhouette, TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
-| `STAIRS` | `UCBU-2` | `INPUT_READY` | Shared stairwell unit — exact vertical alignment to `1F–7F`, 0 diagonal stair-landing seams | A + B + `_COL` + receipt + QA |
-| **Output C** | `UCBU-2` | Locked until `8/8` | `build_combined_building_v3.py --building ARCHI`, VPS `MISMATCHES=0`, archive `Z:`, tag **`v3.0.0-archi-final`** | `ARCHI_COMBINED_GOLD_V3` + `_EXTERIOR_SHELL` + `_COL` |
+- **Owner:** **PC 5** (alongside `EDS`). Complete per-floor recovery, source lineage, legacy A/B un-inversion, and V3 Gold contract live at [`docs/superpowers/handoffs/2026-12-31-pc5-archi-v3-gold-handoff.md`](../handoffs/2026-12-31-pc5-archi-v3-gold-handoff.md).
+- **Critical Source-Lineage Rule:** `1F–3F` retain V2 custom-modeled game models (`UCBU-14`, do NOT revert to CKPT-17); `4F–7F` recover against untouched `UC_Buildings_v58.fbx` `Arch_{4F..7F}` and un-invert legacy A/B; `Emergency Stairs` (`Architecture_emergency_stairs`, `61,432` tris) uses shared emergency-stair step/landing textures.
+- **PC 1 Queue:** PC 1 focuses strictly on `MAIN` → `BRS` → `GYM` → `PE`.
 
 ---
 
