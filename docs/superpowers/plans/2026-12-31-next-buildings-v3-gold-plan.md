@@ -1,9 +1,9 @@
-# Next-Buildings Engine V3 Gold Plan (`MAIN` → `GYM` → `PE` → `ARCHI` → `BRS`)
+# Next-Buildings Engine V3 Gold Plan (`MAIN` → `BRS` → `GYM` → `PE` → `ARCHI`)
 
 - **Date:** `2026-12-31`
-- **CHTM Baseline:** **`v3.0.0-chtm-final`** (OWNER APPROVED — 12/12 A+B + Output C PASS, `AUDIT_SEAMS_TOTAL=0`, Autopilot `7dbdf05e` paused)
+- **CHTM Baseline:** **`v3.0.0-chtm-final`** (OWNER APPROVED — 12/12 A+B + Output C PASS, `AUDIT_SEAMS_TOTAL=0`, `UCBU-4` + `UCBU-17..27` ALL `done`, Autopilot `7dbdf05e` paused)
 - **Out-of-Scope / Protected:**
-  - **`EDS` (`UCBU-5`):** Owned exclusively by **PC 5** — do NOT edit here.
+  - **`EDS` (`UCBU-5` / `UCBU-28..38`):** Removed/cancelled from PC 1 Multica & `UC-EDS Floor Verifier` archived — **handled exclusively on PC 5**.
   - **`MAIN_INFRA` (`UCBU-8`):** Strictly **ON HOLD** (read-only canonical PBR texture reference for `MAIN` `01–08`).
   - **Cold Source Archives:** NEVER modify `Z:\PC-4-STORAGE\UC MODELS\FINALIZE FIX UC BUILDING MODELS V3 OUTPUT\`.
 
@@ -53,9 +53,24 @@ Every building MUST ship all three outputs matching the finalized `CHTM v3.0.0-c
 
 ---
 
-### Phase 2 — `GYM` (Quickest Next Win · `UCBU-6` / `UCBU-15` · `UC-GYM Floor Verifier` · 5 Floors)
+### Phase 2 — `BRS` (PREPARED & NEXT AFTER `MAIN` · `UCBU-3` / `UCBU-45..56` · `UC-BRS Floor Verifier` · 12 Floors)
 
-- **Why Next:** Smallest stack (`5` floors), all `5/5` inputs & `5/5` comparison reports already staged, and isolated `gym-fix-20261227` exists for audit (`UCBU-15`).
+- **Inventory:** All `12/12` inputs (`.blend` + `.glb`) and `12/12` legacy comparison reports already staged; all 12 Multica backlog tickets created under `UCBU-3` (`UCBU-45..56`, **`backlog`** until `MAIN` finishes); modern QA dashboard live at `https://uc-model-output.dev-environment.site/BRS_ORGANIZED_GOLD_OUTPUT/index.html`.
+- **Texture Rule:** Keep authentic BRS textures; preserve `GAME01` alignment with deployed game coordinates.
+
+| Floor | Issue | Current State | Key Fix / Audit Focus | Required Outputs |
+| :--- | :--- | :--- | :--- | :--- |
+| `GF` (`BRS_1F`) | `UCBU-45` | `backlog` (Golden Ref cand) | Existing G23 validation baseline; ground thresholds, 0 outdoor tokens, TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
+| `GAME01` (`BRS_11F`) | `UCBU-46` | `backlog` (Game Source) | **Game-source floor** — preserve exact deployed geometry/alignment; TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
+| `2F`–`10F` (9 floors) | `UCBU-47..55` | `backlog` | Drive sequentially to TRUE `0/0/0/0`, 0 diagonal floor/stair seams, compact `A` under-wall slab, `_COL` `0` slivers | A + B + `_COL` + receipt + QA (×9) |
+| `12F` (`BRS_12F`) | `UCBU-56` | `backlog` | Top floor / roof watertightness & exterior silhouette parity; TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
+| **Output C** | `UCBU-3` | Locked until `12/12` | `build_combined_building_v3.py --building BRS`, VPS `MISMATCHES=0`, archive `Z:`, tag **`v3.0.0-brs-final`** | `BRS_COMBINED_GOLD_V3` + `_EXTERIOR_SHELL` + `_COL` |
+
+---
+
+### Phase 3 — `GYM` (`UCBU-6` / `UCBU-15` · `UC-GYM Floor Verifier` · 5 Floors)
+
+- **Why:** Small stack (`5` floors), all `5/5` inputs & `5/5` comparison reports already staged, and isolated `gym-fix-20261227` exists for audit (`UCBU-15`).
 - **Texture Rule:** Keep authentic GYM textures (court floor, bleachers/balcony, walls, roof). Never swap to CHTM white tiles.
 
 | Floor | Current State | Key Fix / Audit Focus | Required Outputs |
@@ -69,7 +84,7 @@ Every building MUST ship all three outputs matching the finalized `CHTM v3.0.0-c
 
 ---
 
-### Phase 3 — `PE` (`UCBU-9` · `UC-PE Floor Verifier` · 6 Floors)
+### Phase 4 — `PE` (`UCBU-9` · `UC-PE Floor Verifier` · 6 Floors)
 
 - **Inventory:** All `6/6` inputs ready; R3 comparison reports already staged for `3F`, `4F`, `5F`.
 - **Texture Rule:** Keep authentic PE textures (never swap to CHTM white tiles). Pay special attention to **0 outdoor material tokens** on open courts/decks so Unity `FloorDetector` never triggers false aerial view.
@@ -86,7 +101,7 @@ Every building MUST ship all three outputs matching the finalized `CHTM v3.0.0-c
 
 ---
 
-### Phase 4 — `ARCHI` (`UCBU-2` / `UCBU-12..14` · `UC-ARCHI Floor Verifier` · 8 Units)
+### Phase 5 — `ARCHI` (`UCBU-2` / `UCBU-12..14` · `UC-ARCHI Floor Verifier` · 8 Units)
 
 - **Critical Source-Lineage Rule:** Respect the exact per-tier source split — do NOT overwrite V2 game models with raw CKPT-17.
 - **Texture Rule:** Keep authentic ARCHI textures.
@@ -104,19 +119,6 @@ Every building MUST ship all three outputs matching the finalized `CHTM v3.0.0-c
 | **Output C** | `UCBU-2` | Locked until `8/8` | `build_combined_building_v3.py --building ARCHI`, VPS `MISMATCHES=0`, archive `Z:`, tag **`v3.0.0-archi-final`** | `ARCHI_COMBINED_GOLD_V3` + `_EXTERIOR_SHELL` + `_COL` |
 
 ---
-
-### Phase 5 — `BRS` (`UCBU-3` · `UC-BRS Floor Verifier` · 12 Floors)
-
-- **Inventory:** All `12/12` inputs and `12/12` staged comparison reports already exist (`GF` has G23 validation; `GAME01` is a game-source floor).
-- **Texture Rule:** Keep authentic BRS textures; preserve `GAME01` alignment with deployed game coordinates.
-
-| Floor | Current State | Key Fix / Audit Focus | Required Outputs |
-| :--- | :--- | :--- | :--- |
-| `GF` | `REPORT_STAGED` | Existing G23 validation baseline; ground thresholds, 0 outdoor tokens, TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
-| `GAME01` | `REPORT_STAGED` | **Game-source floor** — preserve exact deployed geometry/alignment; TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
-| `2F`–`10F` (9 floors) | `REPORT_STAGED` | Lock 1 Golden Reference floor first (e.g. `4F` or `5F`), then clear floors sequentially to TRUE `0/0/0/0`, 0 diagonal floor/stair seams, compact `A` under-wall slab, `_COL` `0` slivers | A + B + `_COL` + receipt + QA (×9) |
-| `12F` | `REPORT_STAGED` | Top floor / roof watertightness & exterior silhouette parity; TRUE `0/0/0/0` | A + B + `_COL` + receipt + QA |
-| **Output C** | Locked until `12/12` | `build_combined_building_v3.py --building BRS`, VPS `MISMATCHES=0`, archive `Z:`, tag **`v3.0.0-brs-final`** | `BRS_COMBINED_GOLD_V3` + `_EXTERIOR_SHELL` + `_COL` |
 
 ---
 
