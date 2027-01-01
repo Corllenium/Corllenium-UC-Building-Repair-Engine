@@ -17,13 +17,22 @@
 > - **`4F, 5F, 6F, 7F` + `7F Roof/Ceiling`** → Lossless clean SketchUp 5 (`capms r5.skp` / `architecture_r5_imported.blend`), rigidly transformed (`det=+1`, `(x,y,z) -> (-x+247.716, -y-562.911, z+30.200)`) to align `< 1 mm` directly on top of `1F–3F`. Exact millimeter & triangle match to Dashboard `skp_ref.obj`.
 > - **`03_V2_PBR_MATERIAL_REF_4F_to_7F/`** → PBR material donor reference **ONLY** (`PBR_ARCH_*`). **NEVER** use these 4 `.blend` files for `4F–7F` geometry.
 
-- **Primary Fetch Path (NAS `Z:` — READ-ONLY):** `Z:\PC-4-STORAGE\Corllenium UC\shared_assets\ARCHI_PC5_STARTING_PACK\`
-- **1-Click Full ZIP (`149.03 MB` · `28` source files · `30/30` verified `Z_MISMATCHES=0`):**
-  - `Z:\PC-4-STORAGE\Corllenium UC\shared_assets\ARCHI_PC5_STARTING_PACK\ARCHI_PC5_STARTING_PACK.zip`
-  - ZIP SHA-256: `ba54ab72335a5ab5cebfde29a8e0fa03eceec05bb60b05c87c5036af9d9fc28b`
-  - Manifest: `Z:\PC-4-STORAGE\Corllenium UC\shared_assets\ARCHI_PC5_STARTING_PACK\SHA256SUMS.txt`
-- **Local-First Workflow (PC 5):** Copy `ARCHI_PC5_STARTING_PACK\` from `Z:` to PC 5's **fast local SSD**, verify all `30` entries against `SHA256SUMS.txt`, run ALL Blender 5.1 repairs / 6-dir ray parity / V3 Gold gates / Output A, B, C / QA reports **100% locally**, and **only** mirror verified final outputs back to `Z:\PC-4-STORAGE\Corllenium UC\outputs\ARCHI_V3_GOLD_FINAL_<YYYYMMDD>\`.
-- **VPS Mirror Status:** Temporarily held pending Hostinger VPS (`uc-model-output.dev-environment.site`) snapshot restore; fetch from `Z:` above until PC 1 confirms VPS is back online.
+- **Primary Fetch Path — Google Drive (`userdeveloper554@gmail.com`):**
+  - **Starting Pack Folder (`ARCHI_PC5_STARTING_PACK`, `32` verified files):** https://drive.google.com/drive/folders/1ApQzcZM49KnTAceQxWxFEq-VBXvPMi9w
+  - **1-Click Full ZIP (`149.03 MB` / `156,270,400` bytes):** `1fTF-JArP_U2kptxKfLrkSbJKTJLFopQ9`
+    - Download: `gdrive readonly download 1fTF-JArP_U2kptxKfLrkSbJKTJLFopQ9`
+    - ZIP SHA-256: `ba54ab72335a5ab5cebfde29a8e0fa03eceec05bb60b05c87c5036af9d9fc28b`
+  - **Manifest (`SHA256SUMS.txt`):** `1whB8Bq0RVPhYUFn0WDEVdbW-ctwfa0kV`
+  - **Emergency Stair Textures (`04_SHARED_STAIR_TEXTURES`):** https://drive.google.com/drive/folders/1_VwTZMwWbwpcsphBxM5ZfHCFY3mlaVq7
+    - `UC_Interior_EmergencyStair_Step.png`: `1bJp2xYiBTmHfYv3Trly1WDqswJ1qE6xN`
+    - `UC_Interior_EmergencyStair_Landing.png`: `1olK6McHXboyVepiZNcVNojQZcHnNPmI8`
+- **Return Drop Folders — Google Drive (`PC 5 → PC 4`):**
+  - **Root (`PC5_FINISHED_V3_GOLD_OUTPUTS`):** https://drive.google.com/drive/folders/1dXXomUQgvhlJVy6wUrw9Ri_4P35CdacG
+  - **Finished `EDS` (`EDS_V3_GOLD_FINAL`):** https://drive.google.com/drive/folders/13Ma5poia1y-Q23IjfF8YSGSd3jcveEAg
+  - **Finished `ARCHI` (`ARCHI_V3_GOLD_FINAL`):** https://drive.google.com/drive/folders/1pjW_-iNJCqn9e6gvkKl7qhEbxUITrJum
+- **LAN Mirror (Optional Fallback — NAS `Z:`, READ-ONLY):** `Z:\PC-4-STORAGE\Corllenium UC\shared_assets\ARCHI_PC5_STARTING_PACK\` (`Z_CHECKED=30 Z_MISMATCHES=0`)
+- **Local-First Workflow (PC 5):** Fetch `ARCHI_PC5_STARTING_PACK.zip` + `SHA256SUMS.txt` + emergency stair PNGs from Google Drive to PC 5's **fast local SSD**, verify all entries against `SHA256SUMS.txt`, run ALL Blender 5.1 repairs / 6-dir ray parity / V3 Gold gates / Output A, B, C / QA reports **100% locally**, then upload verified final output ZIPs + manifests + QA reports straight into the Google Drive Return Drop folders above so **PC 4** can pull, verify, and archive them into `E:` & `Z:`.
+- **VPS Mirror Status:** Temporarily held pending Hostinger VPS (`uc-model-output.dev-environment.site`) snapshot restore; use Google Drive above (or `Z:` LAN fallback) until PC 1 confirms VPS is back online.
 - **Pack Contents:**
   - `01_V2_CURRENT_GAME_1F_to_3F_and_STAIRS/` — `ARCH_1F`, `ARCH_2F`, `ARCH_3F`, `ARCH_STAIRS` (`.blend` + `.glb`, `v5.8.14`)
   - `02_SKETCHUP5_CLEAN_IMPORT_4F_to_7F_AND_ROOF_CEILING/` — `ARCH_4F_r5_clean`, `ARCH_5F_r5_clean`, `ARCH_6F_r5_clean`, `ARCH_7F_r5_clean`, `ARCH_7F_ROOF_CEILING_r5_clean`, `ARCH_7F_FULL_WITH_ROOF_r5_clean` (`.blend` + `.glb`), `ARCH_4F_to_7F_ALL_UNMERGED_PARTS_r5_campus_aligned.blend` (`67` objs, `68,821` tris, `30` packed textures), and raw `capms_r5.skp` (`62.67 MB`)
@@ -86,9 +95,14 @@ Read these skills/rules in `01-Corllenium-Agent-Hub` before touching any mesh:
 
 ---
 
-## 4. Dashboard & Reporting Protocol
+## 4. Main Site, Dashboard & Return Submission Protocol (`EDS` + `ARCHI`)
 
-- Update `ARCHI_ORGANIZED_GOLD_OUTPUT/ARCHI_GOLD_MANIFEST.json` (`has_organized_A`, `has_organized_B`, `a_files`, `b_files`, `metrics`, `floors_with_organized_ab`).
-- Publish per-floor self-contained HTML QA reports (`reports/ARCHI_<FL>_qa.html`) and `viewer_data/<FL>/qa_verdict.json` to VPS `https://uc-model-output.dev-environment.site/ARCHI_ORGANIZED_GOLD_OUTPUT/index.html` (`MISMATCHES=0`) **once PC 1 confirms VPS snapshot restore is complete**.
-- Archive verified final output to `Z:\PC-4-STORAGE\Corllenium UC\outputs\ARCHI_V3_GOLD_FINAL_<DATE>\` and tag **`v3.0.0-archi-final`**.
+- **Main Site & Live Roadmap Sync (`https://corllenium.ai.dev-environment.site/`):**
+  - Update `/roadmap/` & `/tasks/` via `01-Corllenium-Agent-Hub/bin/report-work.ps1` and Multica (`UCBU-5` for **`EDS`**, `UCBU-2`/`UCBU-12`/`UCBU-13`/`UCBU-14` for **`ARCHI`**). If PC 5 lacks main-site / dashboard / Multica credentials, ask the owner immediately before closing out.
+- **`EDS` Submission (Immediate — Already Finished on PC 5):**
+  - Upload finished `EDS_ORGANIZED_GOLD_OUTPUT` (Outputs A, B, `_COL`, `unity_mobile_ready.json`, Output C combined, updated `EDS_GOLD_MANIFEST.json` with `floors_with_organized_ab: 11`, `reports/EDS_<FL>_qa.html`, `viewer_data/<FL>/qa_verdict.json`, `SHA256SUMS.txt`) straight into Google Drive folder **`EDS_V3_GOLD_FINAL`** (`13Ma5poia1y-Q23IjfF8YSGSd3jcveEAg`) so **PC 4** pulls it into `E:` & `Z:` and refreshes `EDS_ORGANIZED_GOLD_OUTPUT/index.html` & `ALL_BUILDINGS_GOLD_HUB/index.html`.
+- **`ARCHI` Submission (When All 8/8 Units + Output C Pass):**
+  - Update `ARCHI_ORGANIZED_GOLD_OUTPUT/ARCHI_GOLD_MANIFEST.json` (`has_organized_A`, `has_organized_B`, `a_files`, `b_files`, `metrics`, `floors_with_organized_ab`), per-floor HTML QA reports (`reports/ARCHI_<FL>_qa.html`), `viewer_data/<FL>/qa_verdict.json`, and `SHA256SUMS.txt`.
+  - Upload verified `ARCHI_V3_GOLD_FINAL_<YYYYMMDD>.zip` + `ARCHI_GOLD_MANIFEST.json` + `SHA256SUMS.txt` straight into Google Drive folder **`ARCHI_V3_GOLD_FINAL`** (`1pjW_-iNJCqn9e6gvkKl7qhEbxUITrJum`) for **PC 4** to pull, verify, and archive to `E:` & `Z:\PC-4-STORAGE\Corllenium UC\outputs\ARCHI_V3_GOLD_FINAL_<DATE>\` (and tag **`v3.0.0-archi-final`**).
+  - Publish to VPS `https://uc-model-output.dev-environment.site/ARCHI_ORGANIZED_GOLD_OUTPUT/index.html` (`MISMATCHES=0`) **once PC 1 confirms VPS snapshot restore is complete**.
 - Note: Do **not** touch `MAIN`, `BRS`, `CHTM`, or `MAIN_INFRA`.
