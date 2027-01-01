@@ -10,6 +10,24 @@
 
 ---
 
+## 0. Owner-Locked ARCHI V2 Source Pack (All 8 Units: `1F–7F` + `STAIRS` + Whole Building)
+
+> **Owner Update (`2027-01-01`):** Start **ALL `ARCHI` floors (`1F–7F` + `STAIRS`)** from the verified **Corllenium Dashboard V2 source pack** below (with `UC_Buildings_v58.fbx` kept as the untouched 6-direction ray-parity truth). Do **NOT** revert any floor to raw CKPT-17 or older inverted V3 trials.
+
+- **Download Page (Individual Files + Checksums):** https://uc-model-output.dev-environment.site/ALL_BUILDINGS_GOLD_HUB/archi_v2_source_pack/index.html
+- **1-Click Full ZIP (`86.45 MB` · `24` model files):** https://uc-model-output.dev-environment.site/ALL_BUILDINGS_GOLD_HUB/archi_v2_source_pack/ARCHI_V2_SOURCE_PACK.zip
+  - ZIP SHA-256: `ecef1aa506bdfbdf5a8acbd0de27dfb23600c8bfab3b9003fd5479e389149ded`
+- **SHA-256 Manifest:** https://uc-model-output.dev-environment.site/ALL_BUILDINGS_GOLD_HUB/archi_v2_source_pack/SHA256SUMS.txt
+- **NAS Mirror (`Z:`):** `Z:\PC-4-STORAGE\Corllenium UC\shared_assets\ARCHI_V2_SOURCE_PACK\`
+- **VPS Upload Parity:** Verified `VPS_CHECKED=29 MISMATCHES=0`
+- **Contents:**
+  - `v2_dashboard_per_floor_glb/` — `ARCH_1F.glb`..`ARCH_7F.glb`, `ARCH_STAIRS.glb` (`v5.8.14`, identical to `01_input_floors/` & `05_ENGINE_V3_AND_SIEGE_DISPLAY/01_engine_v3_display_glbs/`)
+  - `v2_dashboard_per_floor_blend/` — `ARCH_1F.blend`..`ARCH_7F.blend`, `ARCH_STAIRS.blend`
+  - `v2_dashboard_whole/` — `ARCHI.glb` (`sha10 2914a740ff`, `112,705` tris, `14` mats — Siege / Corllenium Dashboard whole building)
+  - `mapshowcase_v2_glb/` — `ARCHI_Floor_1F.glb`..`ARCHI_Floor_7F.glb` (`MapShowcaseV2` parity references)
+
+---
+
 ## 1. Quick Start on PC 5 (Pull Latest Engine V3 First)
 
 ```powershell
