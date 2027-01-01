@@ -10,21 +10,25 @@
 
 ---
 
-## 0. Owner-Locked ARCHI V2 Source Pack (All 8 Units: `1F–7F` + `STAIRS` + Whole Building)
+## 0. Owner-Verified ARCHI Split Starting Pack (`ARCHI_PC5_STARTING_PACK`)
 
-> **Owner Update (`2027-01-01`):** Start **ALL `ARCHI` floors (`1F–7F` + `STAIRS`)** from the verified **Corllenium Dashboard V2 source pack** below (with `UC_Buildings_v58.fbx` kept as the untouched 6-direction ray-parity truth). Do **NOT** revert any floor to raw CKPT-17 or older inverted V3 trials.
+> **Owner Update (`2027-01-01`):** Verified directly against the original Corllenium Dashboard (`02-Corllenium-Siege`), current-game `UC_Buildings_v58.fbx`, and `capms r5.skp` (`skp_ref.obj`).
+> - **`1F, 2F, 3F, STAIRS`** → Current-game V2 (`v5.8.14`) — exact match to `UC_Buildings_v58.fbx` & Dashboard Stage 4. Do **NOT** revert to raw CKPT-17 and do **NOT** use older `MapShowcaseV2` GLBs.
+> - **`4F, 5F, 6F, 7F` + `7F Roof/Ceiling`** → Lossless clean SketchUp 5 (`capms r5.skp` / `architecture_r5_imported.blend`), rigidly transformed (`det=+1`, `(x,y,z) -> (-x+247.716, -y-562.911, z+30.200)`) to align `< 1 mm` directly on top of `1F–3F`. Exact millimeter & triangle match to Dashboard `skp_ref.obj`.
+> - **`03_V2_PBR_MATERIAL_REF_4F_to_7F/`** → PBR material donor reference **ONLY** (`PBR_ARCH_*`). **NEVER** use these 4 `.blend` files for `4F–7F` geometry.
 
-- **Download Page (Individual Files + Checksums):** https://uc-model-output.dev-environment.site/ALL_BUILDINGS_GOLD_HUB/archi_v2_source_pack/index.html
-- **1-Click Full ZIP (`86.45 MB` · `24` model files):** https://uc-model-output.dev-environment.site/ALL_BUILDINGS_GOLD_HUB/archi_v2_source_pack/ARCHI_V2_SOURCE_PACK.zip
-  - ZIP SHA-256: `ecef1aa506bdfbdf5a8acbd0de27dfb23600c8bfab3b9003fd5479e389149ded`
-- **SHA-256 Manifest:** https://uc-model-output.dev-environment.site/ALL_BUILDINGS_GOLD_HUB/archi_v2_source_pack/SHA256SUMS.txt
-- **NAS Mirror (`Z:`):** `Z:\PC-4-STORAGE\Corllenium UC\shared_assets\ARCHI_V2_SOURCE_PACK\`
-- **VPS Upload Parity:** Verified `VPS_CHECKED=29 MISMATCHES=0`
-- **Contents:**
-  - `v2_dashboard_per_floor_glb/` — `ARCH_1F.glb`..`ARCH_7F.glb`, `ARCH_STAIRS.glb` (`v5.8.14`, identical to `01_input_floors/` & `05_ENGINE_V3_AND_SIEGE_DISPLAY/01_engine_v3_display_glbs/`)
-  - `v2_dashboard_per_floor_blend/` — `ARCH_1F.blend`..`ARCH_7F.blend`, `ARCH_STAIRS.blend`
-  - `v2_dashboard_whole/` — `ARCHI.glb` (`sha10 2914a740ff`, `112,705` tris, `14` mats — Siege / Corllenium Dashboard whole building)
-  - `mapshowcase_v2_glb/` — `ARCHI_Floor_1F.glb`..`ARCHI_Floor_7F.glb` (`MapShowcaseV2` parity references)
+- **Primary Fetch Path (NAS `Z:` — READ-ONLY):** `Z:\PC-4-STORAGE\Corllenium UC\shared_assets\ARCHI_PC5_STARTING_PACK\`
+- **1-Click Full ZIP (`149.03 MB` · `28` source files · `30/30` verified `Z_MISMATCHES=0`):**
+  - `Z:\PC-4-STORAGE\Corllenium UC\shared_assets\ARCHI_PC5_STARTING_PACK\ARCHI_PC5_STARTING_PACK.zip`
+  - ZIP SHA-256: `ba54ab72335a5ab5cebfde29a8e0fa03eceec05bb60b05c87c5036af9d9fc28b`
+  - Manifest: `Z:\PC-4-STORAGE\Corllenium UC\shared_assets\ARCHI_PC5_STARTING_PACK\SHA256SUMS.txt`
+- **Local-First Workflow (PC 5):** Copy `ARCHI_PC5_STARTING_PACK\` from `Z:` to PC 5's **fast local SSD**, verify all `30` entries against `SHA256SUMS.txt`, run ALL Blender 5.1 repairs / 6-dir ray parity / V3 Gold gates / Output A, B, C / QA reports **100% locally**, and **only** mirror verified final outputs back to `Z:\PC-4-STORAGE\Corllenium UC\outputs\ARCHI_V3_GOLD_FINAL_<YYYYMMDD>\`.
+- **VPS Mirror Status:** Temporarily held pending Hostinger VPS (`uc-model-output.dev-environment.site`) snapshot restore; fetch from `Z:` above until PC 1 confirms VPS is back online.
+- **Pack Contents:**
+  - `01_V2_CURRENT_GAME_1F_to_3F_and_STAIRS/` — `ARCH_1F`, `ARCH_2F`, `ARCH_3F`, `ARCH_STAIRS` (`.blend` + `.glb`, `v5.8.14`)
+  - `02_SKETCHUP5_CLEAN_IMPORT_4F_to_7F_AND_ROOF_CEILING/` — `ARCH_4F_r5_clean`, `ARCH_5F_r5_clean`, `ARCH_6F_r5_clean`, `ARCH_7F_r5_clean`, `ARCH_7F_ROOF_CEILING_r5_clean`, `ARCH_7F_FULL_WITH_ROOF_r5_clean` (`.blend` + `.glb`), `ARCH_4F_to_7F_ALL_UNMERGED_PARTS_r5_campus_aligned.blend` (`67` objs, `68,821` tris, `30` packed textures), and raw `capms_r5.skp` (`62.67 MB`)
+  - `03_V2_PBR_MATERIAL_REF_4F_to_7F/` — `ARCH_4F..7F_v5.8.14.blend` (**MATERIAL DONOR ONLY**) + `README_MATERIAL_REF_ONLY.txt`
+- *(Superseded folder `Z:\PC-4-STORAGE\Corllenium UC\shared_assets\ARCHI_V2_SOURCE_PACK\` has been cleared and holds only a redirect notice to `ARCHI_PC5_STARTING_PACK\`.)*
 
 ---
 
@@ -47,30 +51,25 @@ Read these skills/rules in `01-Corllenium-Agent-Hub` before touching any mesh:
 
 ## 2. Exact Per-Floor Source & Recovery Matrix (8 Units)
 
-Untouched current-game master FBX:
-- `UC_Buildings_v58.fbx` (SHA-256 `12d6e4180600f4973c13f08ee462de01552cb52047602b0cbe4a2b72075f873b`)
-- PC 1 copy: `E:\Corllenium model backup\01_DEPLOYED_PRODUCTION\03_Unity_FBX_And_Textures\UC_Buildings_v58.fbx`
-
-| Unit | Multica Ticket | Source Rule | Untouched `UC_Buildings_v58.fbx` Object | `01_input_floors` (v5.8.14) | `MapShowcaseV2` GLB | Exact Recovery & Repair Instructions |
+| Unit | Multica Ticket | Starting Folder in `ARCHI_PC5_STARTING_PACK` | Exact Starting Files | Tris / Mats / Objs | Campus Z (Height) | Exact Repair Instructions |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`1F`** | `UCBU-14` | **`v2_custom_modeled`** (keep V2!) | `Arch_1F` (`10,807` tris, `Z=30.18..36.01 m`) | `ARCH_1F.{blend,glb}` (`sha10 fb3a4e2990`, `6,429` tris) | `ARCHI_Floor_1F.glb` (`sha10 17e669e0ce`, `16,440` tris) | **Do NOT revert to raw CKPT-17.** Start from the custom-modeled V2 game floor; verify 6-dir ray parity vs untouched `Arch_1F`; run Engine V3 directly to TRUE `0/0/0/0`, compact A under-wall slab, 0 diagonal seams. |
-| **`2F`** | `UCBU-14` | **`v2_custom_modeled`** (keep V2!) | `Arch_2F` (`15,565` tris, `Z=34.18..40.95 m`) | `ARCH_2F.{blend,glb}` (`sha10 48c6fc9bb2`, `9,669` tris) | `ARCHI_Floor_2F.glb` (`sha10 fff0092c01`, `13,824` tris) | Same as `1F` — keep custom V2 model, do NOT revert to CKPT-17; run Engine V3 to TRUE `0/0/0/0`. |
-| **`3F`** | `UCBU-14` | **`v2_custom_modeled`** (keep V2!) | `Arch_3F` (`19,538` tris, `Z=40.18..45.95 m`) | `ARCH_3F.{blend,glb}` (`sha10 a7a0a6106a`, `11,304` tris) | `ARCHI_Floor_3F.glb` (`sha10 8174a9c177`, `11,875` tris) | Same as `1F` — keep custom V2 model, do NOT revert to CKPT-17; run Engine V3 to TRUE `0/0/0/0`. |
-| **`4F`** | `UCBU-13` | **Original `Arch_4F` recovery + V3** | `Arch_4F` (`21,564` tris, `Z=45.18..51.18 m`) | `ARCH_4F.{blend,glb}` (`sha10 e8147d2ff5`, `12,415` tris) | `ARCHI_Floor_4F.glb` (`sha10 d4ef8b74ab`, `12,223` tris) | Survey OBJ: `05/data/v3pairs24/trials19/survey/ARCHI-4F/source.obj`. Reference prior trial `4F t17` (`archi-4f6f-20261228/archi-4f/t17`) ONLY after recovering any missing/clipped original faces against untouched `Arch_4F`. **Un-invert legacy A/B** so **A = under-wall mapping**, **B = structural nav only**. |
-| **`5F`** | `UCBU-13` | **Original `Arch_5F` recovery + V3** | `Arch_5F` (`20,622` tris, `Z=50.20..56.20 m`) | `ARCH_5F.{blend,glb}` (`sha10 83b66a4487`, `11,681` tris) | `ARCHI_Floor_5F.glb` (`sha10 ecdbd99123`, `12,070` tris) | Survey OBJ: `05/data/v3pairs24/trials19/survey/ARCHI-5F/source.obj`. Reference `5F p7-04-verified` (`archi-4f6f-20261228/archi-5f/p7-04-verified`) with 6-dir ray parity against untouched `Arch_5F`. **Un-invert legacy A/B**. |
-| **`6F`** | `UCBU-13` | **Original `Arch_6F` recovery + V3** | `Arch_6F` (`19,766` tris, `Z=55.20..61.20 m`) | `ARCH_6F.{blend,glb}` (`sha10 ef1952086a`, `11,533` tris) | `ARCHI_Floor_6F.glb` (`sha10 94ca2038b0`, `11,534` tris) | Survey OBJ: `05/data/v3pairs24/trials19/survey/ARCHI-6F/source.obj`. Reference `6F t14` (`archi-4f6f-20261228/archi-6f/t14`) with 6-dir ray parity against untouched `Arch_6F`. **Un-invert legacy A/B**. |
-| **`7F + Roof`** | `UCBU-12` | **Original `Arch_7F` recovery + `t17` fixes** | `Arch_7F` (`28,997` tris, `Z=59.82..68.38 m`) | `ARCH_7F.{blend,glb}` (`sha10 984b6456c4`, `16,190` tris) | `ARCHI_Floor_7F.glb` (`sha10 46683c8806`, `15,177` tris) | Survey OBJ: `05/data/v3pairs24/trials19/survey/ARCHI-7F/source.obj`. Preserve exact roof silhouette + verified `t17` fixes (`05/V3 Engine Out Rebuild/Floor isolation/cells/ARCHI-7F/data/v3pairs24/trials24/archi-7f/t17`: `D1` `33,807→0` gap px, `D2` `6→0` cracks, `D3` UVs). Resolve the **34 remaining dual-exposure front reversals** (`21 P9_DECK` + `13 walls`) cleanly, **un-invert legacy A/B**, and hit TRUE `0/0/0/0`. |
-| **`Emergency Stairs`** | `UCBU-2` | **Shared stairwell (`ARCH_STAIRS`)** | `Architecture_emergency_stairs` (`61,432` tris, `Z=38.74..62.09 m`) | `ARCH_STAIRS.{blend,glb}` (`sha10 a89412eef7`, `33,484` tris) | Not in `MapShowcaseV2` | Preserve exact vertical alignment across `1F–7F` landings. Apply CHTM shared **emergency stair** textures (`UC_Interior_EmergencyStair_Step.png` & `UC_Interior_EmergencyStair_Landing.png`) — flooring/treads/landings ONLY, do NOT recolor stairwell walls! TRUE `0/0/0/0`, `0` diagonal stair-landing seams. |
+| **`1F`** | `UCBU-14` | `01_V2_CURRENT_GAME_1F_to_3F_and_STAIRS/` | `ARCH_1F_v5.8.14.blend` / `ARCH_1F.glb` | `6,429` tris · `6` PBR mats | `30.18..36.01 m` | Exact current-game `v5.8.14` V2 model (`UC_Buildings_v58.fbx` `Arch_1F`). Do **NOT** revert to raw CKPT-17 or use `MapShowcaseV2`. Run 6-dir ray parity vs untouched starting file; build V3 Gold A + B + `_COL` to TRUE `0/0/0/0`, `0` diagonal seams. |
+| **`2F`** | `UCBU-14` | `01_V2_CURRENT_GAME_1F_to_3F_and_STAIRS/` | `ARCH_2F_v5.8.14.blend` / `ARCH_2F.glb` | `9,669` tris · `7` PBR mats | `34.18..40.95 m` | Same as `1F` — exact `v5.8.14` V2 model; TRUE `0/0/0/0`, `0` diagonal seams. |
+| **`3F`** | `UCBU-14` | `01_V2_CURRENT_GAME_1F_to_3F_and_STAIRS/` | `ARCH_3F_v5.8.14.blend` / `ARCH_3F.glb` | `11,304` tris · `8` PBR mats | `40.18..45.95 m` | Same as `1F` — exact `v5.8.14` V2 model; TRUE `0/0/0/0`, `0` diagonal seams. |
+| **`4F`** | `UCBU-13` | `02_SKETCHUP5_CLEAN_IMPORT_4F_to_7F_AND_ROOF_CEILING/` | `ARCH_4F_r5_clean.{blend,glb}` | `15,497` tris · `12` mats · `11` objs | `45.181..50.200 m` | Clean campus-aligned SketchUp 5 (`capms r5.skp`, exact mm match to Dashboard `skp_ref.obj`). Keep intact floor slabs, walls & ceiling soffits (`quartz_block_bottom`). Transfer `PBR_ARCH_*` materials from `03_V2_PBR_MATERIAL_REF_4F_to_7F/ARCH_4F_v5.8.14.blend` (material donor only!). Ensure **A = under-wall mapping**, **B = structural nav only**. |
+| **`5F`** | `UCBU-13` | `02_SKETCHUP5_CLEAN_IMPORT_4F_to_7F_AND_ROOF_CEILING/` | `ARCH_5F_r5_clean.{blend,glb}` | `14,234` tris · `13` mats · `14` objs | `50.200..55.200 m` | Same as `4F` — clean SketchUp 5 geometry + PBR transfer from `03_V2_PBR_MATERIAL_REF_4F_to_7F/ARCH_5F_v5.8.14.blend`. 6-dir ray parity vs untouched `ARCH_5F_r5_clean`. |
+| **`6F`** | `UCBU-13` | `02_SKETCHUP5_CLEAN_IMPORT_4F_to_7F_AND_ROOF_CEILING/` | `ARCH_6F_r5_clean.{blend,glb}` | `14,658` tris · `10` mats · `10` objs | `55.200..60.700 m` | Same as `4F` — clean SketchUp 5 geometry + PBR transfer from `03_V2_PBR_MATERIAL_REF_4F_to_7F/ARCH_6F_v5.8.14.blend`. 6-dir ray parity vs untouched `ARCH_6F_r5_clean`. |
+| **`7F + Roof/Ceiling`** | `UCBU-12` | `02_SKETCHUP5_CLEAN_IMPORT_4F_to_7F_AND_ROOF_CEILING/` | `ARCH_7F_r5_clean.{blend,glb}` + `ARCH_7F_ROOF_CEILING_r5_clean.{blend,glb}` (or `ARCH_7F_FULL_WITH_ROOF_r5_clean.{blend,glb}`) | `7F`: `23,666t` (`24` objs, `12` mats) · `Roof`: `766t` (`8` objs, `2` mats) · `Full`: `24,432t` (`32` objs, `13` mats) | `7F`: `59.825..68.143 m` · `Roof`: `64.950..68.385 m` · `Full`: `59.825..68.385 m` | Clean SketchUp 5 geometry preserving all `8` exact roof/ceiling slabs (`Floor:Concrete 250mm:1672187` × 7 + `child_9`, `766` tris). Transfer `PBR_ARCH_*` materials from `03_V2_PBR_MATERIAL_REF_4F_to_7F/ARCH_7F_v5.8.14.blend` (material donor only!). 6-dir ray parity vs untouched `ARCH_7F_FULL_WITH_ROOF_r5_clean`. |
+| **`Emergency Stairs`** | `UCBU-2` | `01_V2_CURRENT_GAME_1F_to_3F_and_STAIRS/` | `ARCH_STAIRS_v5.8.14.blend` / `ARCH_STAIRS.glb` | `33,484` tris · `5` mats | `38.74..62.09 m` | Preserve exact vertical alignment across `1F–7F` landings. Apply shared **emergency stair** textures (`UC_Interior_EmergencyStair_Step.png` & `UC_Interior_EmergencyStair_Landing.png`) — flooring/treads/landings ONLY, do NOT recolor stairwell walls! TRUE `0/0/0/0`, `0` diagonal stair-landing seams. |
 
 **Existing PC 1 Audit Artifacts (read-only reference):**
 - `D:\SOFTWARE\AI TOOLS SETUP\python-runtime\archi-ucbu16-audit-20261228\ARCHI_AB_REPAIR_BLUEPRINT.json`
 - `D:\SOFTWARE\AI TOOLS SETUP\python-runtime\archi-ucbu16-audit-20261228\ARCHI_LIVE_MAPSHOWCASE_BVH_BASELINE.json`
 - `D:\PROJECTS\05-Corllenium-UC-Building-Repair-Engine\V3 Engine Out Rebuild\ARCHI\{4F,5F,6F,7F}\`
 
-**Shared Stair Textures (same pack sent for `EDS`):**
-- VPS: `https://uc-model-output.dev-environment.site/ALL_BUILDINGS_GOLD_HUB/shared_stair_textures/index.html`
+**Shared Stair Textures (same pack sent for `EDS` — READ-ONLY on `Z:`):**
 - NAS (`Z:`): `Z:\PC-4-STORAGE\Corllenium UC\shared_textures\UC_Stair_Textures_v3\`
-- Files: `UC_Interior_MainStair_{Step,Landing}.png`, `UC_Interior_EmergencyStair_{Step,Landing}.png`
+- Files: `UC_Interior_MainStair_{Step,Landing}.png`, `UC_Interior_EmergencyStair_{Step,Landing}.png` (use EmergencyStair PNGs on `ARCH_STAIRS` treads/landings ONLY)
 
 **Cold Archive (READ-ONLY — NEVER MODIFY):**
 - `Z:\PC-4-STORAGE\UC MODELS\FINALIZE FIX UC BUILDING MODELS V3 OUTPUT\ARCHI\`
@@ -90,6 +89,6 @@ Untouched current-game master FBX:
 ## 4. Dashboard & Reporting Protocol
 
 - Update `ARCHI_ORGANIZED_GOLD_OUTPUT/ARCHI_GOLD_MANIFEST.json` (`has_organized_A`, `has_organized_B`, `a_files`, `b_files`, `metrics`, `floors_with_organized_ab`).
-- Publish per-floor self-contained HTML QA reports (`reports/ARCHI_<FL>_qa.html`) and `viewer_data/<FL>/qa_verdict.json` to VPS `https://uc-model-output.dev-environment.site/ARCHI_ORGANIZED_GOLD_OUTPUT/index.html` (`MISMATCHES=0`).
+- Publish per-floor self-contained HTML QA reports (`reports/ARCHI_<FL>_qa.html`) and `viewer_data/<FL>/qa_verdict.json` to VPS `https://uc-model-output.dev-environment.site/ARCHI_ORGANIZED_GOLD_OUTPUT/index.html` (`MISMATCHES=0`) **once PC 1 confirms VPS snapshot restore is complete**.
 - Archive verified final output to `Z:\PC-4-STORAGE\Corllenium UC\outputs\ARCHI_V3_GOLD_FINAL_<DATE>\` and tag **`v3.0.0-archi-final`**.
 - Note: Do **not** touch `MAIN`, `BRS`, `CHTM`, or `MAIN_INFRA`.
